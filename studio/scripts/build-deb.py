@@ -187,7 +187,7 @@ fi
 
 # 3. Install bounded GPU power/clock helper for the service user (best-effort)
 if [[ -f "$OPT_ROOT/scripts/configure-gpu-helper.py" ]]; then
-  "$OPT_ROOT/env/bin/python" "$OPT_ROOT/scripts/configure-gpu-helper.py" --user "$SERVICE_USER" --mode auto || \
+  PYTHONDONTWRITEBYTECODE=1 "$OPT_ROOT/env/bin/python" "$OPT_ROOT/scripts/configure-gpu-helper.py" --user "$SERVICE_USER" --mode auto || \
     echo "1Cat Studio: GPU control helper setup skipped (no NVIDIA driver detected yet)."
 fi
 
@@ -342,7 +342,22 @@ def stage_deb_tree(bundle_dir: Path, pkg_root: Path, *, arch: str = "amd64") -> 
 
     opt_dir = pkg_root / "opt" / "onecat-studio"
     opt_dir.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(bundle_dir, opt_dir, symlinks=True)
+    shutil.copytree(
+        bundle_dir,
+        opt_dir,
+        symlinks=True,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    # Normalize world-readable permissions so the non-root 'onecat' service user
+    # can always read/copy bundled Python and assets regardless of build umask.
+    for item in [opt_dir, *opt_dir.rglob("*")]:
+        if item.is_symlink():
+            continue
+        mode = item.stat().st_mode & 0o777
+        if item.is_dir():
+            item.chmod(mode | 0o555)
+        else:
+            item.chmod((mode | 0o444) | (0o111 if mode & 0o100 else 0))
 
     rewrite_relocatable_env(
         opt_dir,

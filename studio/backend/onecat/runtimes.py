@@ -642,12 +642,18 @@ def install(job: Job):
         bundled_python = find_bundled_python(release["python"])
         if bundled_python is not None:
             local_python_root = folder / "python"
-            bundled_dist = bundled_python.parents[1]
+            resolved_py = bundled_python.resolve()
+            bundled_dist = resolved_py.parents[1]
             target_dist = local_python_root / bundled_dist.name
             if not target_dist.exists():
                 local_python_root.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(bundled_dist, target_dist, symlinks=True)
-            found = str(target_dist / "bin" / bundled_python.name)
+                shutil.copytree(
+                    bundled_dist,
+                    target_dist,
+                    symlinks=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
+            found = str(target_dist / "bin" / resolved_py.name)
         else:
             run_command(
                 job, [uv, "python", "install", "--no-bin", release["python"]], env=env, cwd=folder
