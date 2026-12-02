@@ -713,12 +713,35 @@ def create_app() -> FastAPI:
         from .catalog import capabilities, validate_features
 
         omitted = {"kv_cache_dtype", "speculative_config"} - payload.model_fields_set
+        previous = db.get("profiles", data["id"], {})
         if omitted:
-            previous = db.get("profiles", data["id"], {})
             same = previous.get("runtime_id") == data["runtime_id"] and previous.get("model_path") == data["model_path"]
             defaults = {} if same and omitted <= previous.keys() else capabilities(data["model_path"], data["runtime_id"])
             for field in omitted:
                 data[field] = previous[field] if same and field in previous else defaults.get("default_" + field)
+
+        # If a user edits auto-managed launch parameters on an auto_profile preset,
+        # switch to custom mode so build_argv honors their explicit overrides instead
+        # of silently discarding them.
+        auto_managed_fields = (
+            "max_model_len",
+            "max_num_seqs",
+            "max_num_batched_tokens",
+            "kv_cache_dtype",
+            "gpu_memory_utilization",
+            "dtype",
+            "attention_backend",
+            "enable_prefix_caching",
+        )
+        if previous.get("auto_profile") and data.get("auto_profile"):
+            edited_auto_field = any(
+                field in payload.model_fields_set and data.get(field) != previous.get(field)
+                for field in auto_managed_fields
+            )
+            if edited_auto_field:
+                data["auto_profile"] = False
+                if data.get("source") == "auto-default":
+                    data["source"] = "custom"
 
         validate_features(data, default_fields=Profile.model_fields.keys() - payload.model_fields_set)
         db.put("profiles", data["id"], data)

@@ -473,7 +473,58 @@ def preflight_profile(
         parsed = json.loads(marker)
     except ValueError:
         return {"supported": False, "reason": "preflight_malformed"}
-    return {"supported": True, **parsed}
+    return _adjust_preflight_for_owned_engine({"supported": True, **parsed})
+
+
+def _adjust_preflight_for_owned_engine(result: dict) -> dict:
+    """Do not flag Studio's own running vLLM workers as foreign GPU occupiers."""
+    admission = result.get("admission")
+    hardware = result.get("hardware")
+    if not isinstance(admission, dict) or not isinstance(hardware, dict):
+        return result
+    issues = admission.get("issues")
+    if not isinstance(issues, list):
+        return result
+    owned = owned_pids()
+    if not owned:
+        return result
+    gpu_pids: set[int] = set()
+    for card in hardware.get("gpus") or []:
+        for proc in card.get("processes") or []:
+            if isinstance(proc.get("pid"), int):
+                gpu_pids.add(proc["pid"])
+    if not gpu_pids or not gpu_pids.issubset(owned):
+        return result
+    updated_issues = []
+    replaced = False
+    for issue in issues:
+        if isinstance(issue, dict) and issue.get("code") == "foreign_gpu_vram_occupied":
+            replaced = True
+            updated_issues.append(
+                {
+                    "severity": "info",
+                    "code": "studio_engine_will_replace",
+                    "message": (
+                        "切换或重启模型时，Studio 会自动卸载当前运行中的模型并释放显存 / "
+                        "Studio will automatically unload its active model to free VRAM before launching."
+                    ),
+                }
+            )
+        else:
+            updated_issues.append(issue)
+    if not replaced:
+        return result
+    severities = {str(item.get("severity") or "").lower() for item in updated_issues if isinstance(item, dict)}
+    new_status = "reject" if "reject" in severities else "warn" if "warn" in severities else "ok"
+    return {
+        **result,
+        "replaces_active_engine": True,
+        "admission": {
+            **admission,
+            "status": new_status,
+            "issues": updated_issues,
+        },
+    }
 
 
 def supported_extra_args(args: list[str], flags) -> list[str]:

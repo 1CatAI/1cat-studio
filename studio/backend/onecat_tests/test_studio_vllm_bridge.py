@@ -336,3 +336,88 @@ def test_supported_marks_oversized_weights_not_fitting_vram(monkeypatch):
     small = [x for x in items if 0 < (x.get("bytes") or 0) < 30 * 1024**3]
     assert big and all(x["fits_vram"] is False for x in big)
     assert small and all(x["fits_vram"] is True for x in small)
+
+
+def test_editing_auto_profile_flips_to_custom_mode_and_honors_overrides(client, tmp_path, monkeypatch):
+    model_dir = tmp_path / "Qwen3.8-27B-NVFP4"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(
+        json.dumps({"model_type": "qwen3_5", "max_position_embeddings": 262144})
+    )
+    (model_dir / "model.safetensors").write_bytes(b"weights")
+    db.put(
+        "runtimes",
+        "rt-155",
+        {
+            "id": "rt-155",
+            "name": "1Cat-vLLM 1.5.5",
+            "python_path": sys.executable,
+            "validated": True,
+            "environment": {},
+            "capabilities": {
+                "distribution_version": "1.5.5",
+                "serve_flags": ["--enable-auto-tool-choice", "--tool-call-parser"],
+                "studio_bridge": {"zero_env_auto_profile": True, "preflight_admission": False},
+            },
+        },
+    )
+    devices = [
+        {"index": i, "uuid": f"GPU-00000000-0000-0000-0000-00000000000{i}", "compute_capability": [7, 0]}
+        for i in range(4)
+    ]
+    monkeypatch.setattr(gpu, "snapshot", lambda: {"gpus": devices})
+    monkeypatch.setattr(gpu, "selected_devices", lambda uuids: devices[: len(uuids)])
+
+    created = client.post("/api/profiles/quick-launch", json={"model_path": str(model_dir)}).json()["profile"]
+    assert created["auto_profile"] is True
+    assert created["tool_calling"] is True
+    assert created["tool_parser"] == "qwen3_coder"
+
+    # Simulate ProfileEditor changing max_model_len & max_num_seqs while leaving auto_profile=True
+    edited_payload = {
+        **created,
+        "max_model_len": 65536,
+        "max_num_seqs": 8,
+    }
+    edited_payload.pop("tool_calling", None)
+    edited_payload.pop("tool_parser", None)
+    resp = client.post("/api/profiles", json=edited_payload)
+    assert resp.status_code == 200, resp.text
+    saved = resp.json()
+    assert saved["auto_profile"] is False
+    assert saved["max_model_len"] == 65536
+    assert saved["max_num_seqs"] == 8
+    assert saved["tool_calling"] is True
+    assert saved["tool_parser"] == "qwen3_coder"
+
+    argv = engine.build_argv(saved, db.get("runtimes", "rt-155"), 8000, None)
+    assert "--max-model-len" in argv and "65536" in argv
+    assert "--max-num-seqs" in argv and "8" in argv
+
+
+def test_preflight_downgrades_owned_engine_vram_occupation(monkeypatch):
+    sample = {
+        "supported": True,
+        "hardware": {
+            "gpus": [
+                {"index": 0, "processes": [{"pid": 141300, "used_mib": 14736.0}]},
+                {"index": 1, "processes": [{"pid": 141297, "used_mib": 14716.0}]},
+            ]
+        },
+        "admission": {
+            "status": "reject",
+            "issues": [{"severity": "reject", "code": "foreign_gpu_vram_occupied", "message": "Foreign"}],
+        },
+    }
+    # When all GPU PIDs belong to Studio's own active engine, downgrade to ok + info note
+    monkeypatch.setattr(engine, "owned_pids", lambda: {141300, 141297})
+    adjusted = engine._adjust_preflight_for_owned_engine(sample)
+    assert adjusted["replaces_active_engine"] is True
+    assert adjusted["admission"]["status"] == "ok"
+    assert adjusted["admission"]["issues"][0]["code"] == "studio_engine_will_replace"
+
+    # When an external process occupies a GPU, keep reject untouched
+    monkeypatch.setattr(engine, "owned_pids", lambda: {141300})
+    untouched = engine._adjust_preflight_for_owned_engine(sample)
+    assert untouched["admission"]["status"] == "reject"
+    assert untouched["admission"]["issues"][0]["code"] == "foreign_gpu_vram_occupied"

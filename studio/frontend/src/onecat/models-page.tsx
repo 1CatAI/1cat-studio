@@ -282,8 +282,23 @@ export function ProfileEditor({
     setDraftId(null);
   }
   function set<K extends keyof Profile>(key: K, value: Profile[K]) {
-    setP((prev) => ({ ...prev, [key]: value }));
+    const manualKeys = new Set<keyof Profile>([
+      "max_model_len",
+      "max_num_seqs",
+      "kv_cache_dtype",
+      "gpu_memory_utilization",
+      "dtype",
+      "attention_backend",
+      "enable_prefix_caching",
+    ]);
+    setP((prev) => ({
+      ...prev,
+      [key]: value,
+      ...(prev.auto_profile && manualKeys.has(key) && prev[key] !== value ? { auto_profile: false } : {}),
+    }));
   }
+  const selectedRuntime = runtimes?.items.find((r) => r.id === p.runtime_id);
+  const supportsAutoProfile = !!selectedRuntime?.capabilities?.studio_bridge?.zero_env_auto_profile;
   const canSave = !saving && !!caps && !needsDraft && !!p.name && !!p.model_path && !!p.runtime_id && !!p.gpu_uuids.length;
   const activeProfile = activeEngine?.profile_id === p.id ? activeEngine?.profile : undefined;
   const changed = activeProfile ? [
@@ -334,6 +349,24 @@ export function ProfileEditor({
       title={modelId ? modelLabel(initial) : t("模型运行设置", "Model settings")}
     >
       {!!changed.length && <p className="oc-profile-change" role="status">{t("重启后应用", "Apply on restart")}: {changed.map(([label, before, after]) => `${label} ${before} → ${after}`).join(" · ")}</p>}
+      {supportsAutoProfile && (
+        <div className="oc-panel" style={{ padding: "12px 14px", marginBottom: 14 }}>
+          <label className="oc-toggle-row" style={{ margin: 0 }}>
+            <Checkbox
+              checked={!!p.auto_profile}
+              onCheckedChange={(checked) => set("auto_profile", checked === true)}
+            />
+            <span>
+              <strong>{t("由 1Cat-vLLM 自动调优（零参数模式）", "Auto-tune via 1Cat-vLLM (zero-config)")}</strong>
+              <small className="oc-muted" style={{ display: "block", marginTop: 2 }}>
+                {p.auto_profile
+                  ? t("启动时按本机 GPU 显存与拓扑自动选择上下文、KV 量化与加速策略；修改下方参数将自动切换为自定义模式。", "Automatically selects context, KV cache, and acceleration for your GPUs; editing parameters below switches to custom mode.")
+                  : t("当前为自定义参数模式，将按下方填写的数值启动。", "Custom mode: launches with the explicit parameters configured below.")}
+              </small>
+            </span>
+          </label>
+        </div>
+      )}
       <div ref={transitionRef} className="oc-form-grid">
         <NumberField
           label={t("最大上下文 tokens", "Context limit (tokens)")}
@@ -792,6 +825,8 @@ export function ModelsPage() {
                       {p.served_model_name} · TP{p.tensor_parallel_size} ·{" "}
                       {p.max_model_len.toLocaleString()} context ·{" "}
                       {accelerationLabel(p) || t("基础推理", "Target only")}
+                      {p.auto_profile ? ` · ${t("自动调优", "Auto-tuned")}` : ""}
+                      {p.tool_calling ? ` · ${t("工具调用", "Tools")}` : ""}
                     </p>
                     {settings?.autostart_profile === p.id && (
                       <p className="oc-status-good">{t("已选为开机加载预设", "Selected for boot loading")}</p>

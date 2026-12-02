@@ -280,9 +280,11 @@ export function Action({
           timer.current = setTimeout(() => setState("idle"), 1400);
         }
       }}>
-      <Phase phase={state} className="oc-action-icon">
-        {state === "busy" ? <LoaderCircle className="animate-spin" /> : state === "success" ? <Check /> : state === "failed" ? <X /> : icon}
-      </Phase>
+      {(state !== "idle" || icon) && (
+        <Phase phase={state} className="oc-action-icon">
+          {state === "busy" ? <LoaderCircle className="animate-spin" /> : state === "success" ? <Check /> : state === "failed" ? <X /> : icon}
+        </Phase>
+      )}
       {nodes}
     </Button>
   );
