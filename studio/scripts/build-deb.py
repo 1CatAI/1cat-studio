@@ -36,8 +36,8 @@ DEFAULT_ENV_FILE = """# 1Cat Studio system configuration
 # Kept separate from /var/lib/onecat-studio which is root-owned by onecat-gpu-helper.
 ONECAT_STUDIO_HOME=/var/lib/onecat-studio-data
 
-# Web & OpenAI-compatible API port (default: 8888)
-ONECAT_STUDIO_PORT=8888
+# Optional: force Web & OpenAI-compatible API port (leave commented to use the port set in Studio Settings, default 8888)
+# ONECAT_STUDIO_PORT=8888
 
 # Enable China domestic mirrors by default (PyPI/PyTorch + runtime catalog fallback)
 ONECAT_DOMESTIC_MIRRORS=1
@@ -136,7 +136,7 @@ Environment=ONECAT_DOMESTIC_MIRRORS=1
 Environment=PYTHONPATH=/opt/onecat-studio/studio/backend
 EnvironmentFile=-/etc/default/onecat-studio
 ExecStartPre=-/opt/onecat-studio/env/bin/python -m onecat.portable_gpu --wait-seconds 30
-ExecStart=/bin/bash -lc 'exec /opt/onecat-studio/run --port "${ONECAT_STUDIO_PORT:-8888}"'
+ExecStart=/bin/bash -lc 'if [[ -n "${ONECAT_STUDIO_PORT:-}" ]]; then exec /opt/onecat-studio/run --port "$ONECAT_STUDIO_PORT"; else exec /opt/onecat-studio/run; fi'
 Restart=on-failure
 RestartSec=3
 KillMode=process

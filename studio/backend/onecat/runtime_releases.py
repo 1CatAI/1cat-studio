@@ -150,13 +150,29 @@ def _checksums(release: dict) -> dict:
             asset.get("browser_download_url", ""), name
         ):
             continue
-        with requests.get(asset["browser_download_url"], timeout=(5, 15), stream=True) as response:
-            response.raise_for_status()
-            payload = bytearray()
-            for chunk in response.iter_content(8192):
-                payload.extend(chunk)
-                if len(payload) > 256 * 1024:
-                    raise ValueError("Release checksum file exceeds 256 KiB")
+        checksum_urls = []
+        proxied = wheel_download_url(asset["browser_download_url"])
+        if proxied:
+            checksum_urls.append(proxied)
+        if asset["browser_download_url"] not in checksum_urls:
+            checksum_urls.append(asset["browser_download_url"])
+        payload = bytearray()
+        last_err: Exception | None = None
+        for checksum_url in checksum_urls:
+            try:
+                payload.clear()
+                with requests.get(checksum_url, timeout=(5, 15), stream=True) as response:
+                    response.raise_for_status()
+                    for chunk in response.iter_content(8192):
+                        payload.extend(chunk)
+                        if len(payload) > 256 * 1024:
+                            raise ValueError("Release checksum file exceeds 256 KiB")
+                last_err = None
+                break
+            except requests.RequestException as exc:
+                last_err = exc
+        if last_err is not None:
+            raise last_err
         for line in payload.decode("utf-8").splitlines():
             match = re.fullmatch(r"([a-fA-F0-9]{64})[ \t]+\*?(.+)", line.strip())
             if match:

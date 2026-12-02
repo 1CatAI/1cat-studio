@@ -84,7 +84,7 @@ export function DialogContent({ className = "", children, ...props }: ComponentP
       {children}
       <DialogControl.Close asChild>
         <Button variant="ghost" size="icon-sm" data-slot="dialog-close" className="oc-kit-dialog-close">
-          <X /><span className="sr-only">Close</span>
+          <X /><span className="sr-only">关闭 / Close</span>
         </Button>
       </DialogControl.Close>
     </DialogControl.Content>

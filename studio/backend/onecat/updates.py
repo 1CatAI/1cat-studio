@@ -110,7 +110,7 @@ def fetch(force: bool = False) -> dict:
     request = Request(
         url, headers={"User-Agent": "onecat-studio-ota/1", "Cache-Control": "no-cache"}
     )
-    with urlopen(request, timeout=15) as response:
+    with urlopen(request, timeout=5) as response:
         manifest = protocol.verify(protocol.parse_manifest(response.read(65537)))
     ledger_path = updates_root() / "channel-history.json"
     with (updates_root() / "channel.lock").open("a") as lock:
@@ -138,6 +138,7 @@ def busy_reason() -> str | None:
 
 def check(force: bool = False) -> dict:
     current = deployment()
+    is_deb = current["mode"] == "deb"
     result = {
         "current": current["version"],
         "deployment": current,
@@ -150,9 +151,16 @@ def check(force: bool = False) -> dict:
         "verified": False,
         "status": read_status(),
         "error": None,
-        "blocked_reason": busy_reason(),
-        "supported": protocol.supported_host(),
+        "blocked_reason": (
+            "当前通过 Ubuntu .deb 安装，请下载新版 .deb 或使用 apt 升级 / "
+            "Managed by Ubuntu .deb package; upgrade via apt or a newer .deb release"
+            if is_deb
+            else busy_reason()
+        ),
+        "supported": protocol.supported_host() and not is_deb,
     }
+    if is_deb and not db.settings().get("update_channel"):
+        return result
     try:
         manifest = fetch(force)
         result.update(

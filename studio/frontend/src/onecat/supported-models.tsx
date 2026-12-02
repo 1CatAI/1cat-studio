@@ -21,6 +21,7 @@ type Support = {
   catalog_id: string | null;
   downloadable: boolean;
   compatible: boolean;
+  fits_vram?: boolean;
   reasons: string[];
   recommendations: string[];
   bytes: number | null;
@@ -66,9 +67,11 @@ export async function modelDefaults(catalogId: string, modelId?: string) {
 export function SupportedModels({
   onConfigure,
   downloadedOnly = false,
+  hasLocalModels = false,
 }: {
   onConfigure: (profile: Profile) => void;
   downloadedOnly?: boolean;
+  hasLocalModels?: boolean;
 }) {
   const t = useText();
   const translate = (text: string) => {
@@ -104,8 +107,11 @@ export function SupportedModels({
     hasDownload ? "/api/jobs" : null,
     1000,
   );
-  const machineMatches = (item: Support) => item.reasons.every(reason => reason.startsWith("需要运行环境 / Requires runtime:"));
+  const machineMatches = (item: Support) =>
+    item.fits_vram !== false &&
+    item.reasons.every(reason => reason.startsWith("需要运行环境 / Requires runtime:"));
   const machineCount = all.filter(machineMatches).length;
+  const downloadedCatalogCount = all.filter(item => !!item.model_id).length;
   const filtered = all.filter(
     (item) =>
       (!downloadedOnly || !!item.model_id) &&
@@ -149,10 +155,15 @@ export function SupportedModels({
         <div>
           <h2>{downloadedOnly ? t("已下载 · 随时启动", "Downloaded · Ready to launch") : t("为这台机器选择模型", "Find a model for this machine")}</h2>
           <p className="oc-muted">
-            {t(
-              `${all.length} 个版本 · ${machineCount} 个适合本机`,
-              `${all.length} versions · ${machineCount} hardware matches`,
-            )}
+            {downloadedOnly
+              ? t(
+                  `已下载 ${downloadedCatalogCount} 个验证目录模型${hasLocalModels ? " · 下方显示本地导入模型" : ""}`,
+                  `${downloadedCatalogCount} verified catalog downloads${hasLocalModels ? " · local imports below" : ""}`,
+                )
+              : t(
+                  `${all.length} 个版本 · ${machineCount} 个适合本机`,
+                  `${all.length} versions · ${machineCount} hardware matches`,
+                )}
           </p>
         </div>
       </div>
@@ -301,7 +312,7 @@ export function SupportedModels({
           );
         })}
       </div>
-      {data && !downloadable.length && (
+      {data && !downloadable.length && !(downloadedOnly && hasLocalModels && !query && !family && !publisher) && (
         <div className="oc-library-empty">
           <Empty title={scope === "machine" && !downloadedOnly && machineCount === 0 ? t("当前硬件暂未匹配已验证配置", "No verified configuration matches this hardware yet") : t("没有符合筛选条件的配置", "No configurations match these filters")}
             description={scope === "machine" && !downloadedOnly && machineCount === 0 ? t("切换到「全部支持」，查看显存、显卡数量和运行环境要求。", "Switch to All supported to see GPU, memory and runtime requirements.") : t("试试清除搜索或切换模型系列。", "Try clearing search or changing the family filter.")} />

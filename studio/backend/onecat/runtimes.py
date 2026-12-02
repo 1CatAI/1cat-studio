@@ -631,7 +631,16 @@ def install(job: Job):
             if wheel.is_file():
                 with wheel.open("rb") as stream:
                     cached = hashlib.file_digest(stream, "sha256").hexdigest() == asset["sha256"]
-            if not cached:
+            if cached:
+                wheel_size = wheel.stat().st_size
+                job.update(
+                    "downloading_runtime",
+                    100,
+                    downloaded_bytes=wheel_size,
+                    expected_bytes=wheel_size,
+                    bytes_per_second=0,
+                )
+            else:
                 download_asset_with_fallback(job, asset, wheel)
             paths.append(wheel)
         env = {**os.environ, "UV_PYTHON_INSTALL_DIR": str(folder / "python")}

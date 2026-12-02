@@ -96,9 +96,14 @@ export function RuntimeInstaller() {
 			<div className="oc-row">
 				<div>
 					<h2>
-						{t("从 GitHub Releases 安装", "Install from GitHub Releases")}
+						{t("在线安装 1Cat-vLLM 推理引擎", "Install 1Cat-vLLM Runtime")}
 					</h2>
-					<p className="oc-muted">1CatAI / 1Cat-vLLM</p>
+					<p className="oc-muted">
+						{t(
+							"1CatAI / 1Cat-vLLM · 自动优选国内镜像加速",
+							"1CatAI / 1Cat-vLLM · Automatic mirror acceleration",
+						)}
+					</p>
 				</div>
 				<Action
 					variant="ghost"

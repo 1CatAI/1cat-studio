@@ -637,7 +637,7 @@ export function ModelsPage() {
           <SupportedModels onConfigure={setEditor} />
         </TabsContent>
         <TabsContent value="local">
-          <SupportedModels onConfigure={setEditor} downloadedOnly />
+          <SupportedModels onConfigure={setEditor} downloadedOnly hasLocalModels={!!models?.items.some(m => !m.catalog_id || m.role === "draft")} />
           {!models?.items.length ? (
             <Empty
               title={t("添加第一个模型", "Add your first model")}
@@ -648,12 +648,29 @@ export function ModelsPage() {
             />
           ) : (
             <div className="oc-model-grid">
-              {models.items.filter(m => !m.catalog_id || m.role === "draft").map((m) => (
+              {models.items.filter(m => !m.catalog_id || m.role === "draft").map((m) => {
+                const isRunning = engine?.state === "ready" && engine?.profile?.model_path === m.path;
+                const isStarting = engine?.state === "loading" && engine?.profile?.model_path === m.path;
+                const hasValidatedRuntime = !!runtimes?.items.some((r) => r.validated);
+                return (
                 <article className="oc-model-card" key={m.id}>
-                  <span className="oc-kicker">
-                    {m.model_type || "MODEL"} ·{" "}
-                    {String(m.quantization).toUpperCase()}
-                  </span>
+                  <div className="oc-row">
+                    <span className="oc-kicker">
+                      {m.model_type || "MODEL"} ·{" "}
+                      {String(m.quantization).toUpperCase()}
+                    </span>
+                    {isRunning && (
+                      <span className="oc-status-good">
+                        <Check size={14} />
+                        {t("运行中", "Running")}
+                      </span>
+                    )}
+                    {isStarting && (
+                      <span className="oc-status-warn">
+                        {t("启动中", "Starting")}
+                      </span>
+                    )}
+                  </div>
                   <h2>{modelLabel(m.name)}</h2>
                   <p className="oc-muted oc-path">{m.path}</p>
                   <div className="oc-card-meta">
@@ -665,14 +682,31 @@ export function ModelsPage() {
                           ? t("已验证", "Verified")
                           : m.local_verified
                             ? t("本机已验证", "Validated locally")
-                            : t(
-                                "本地导入 · 未验证",
-                                "Local import · unverified",
-                              )}
+                            : isRunning
+                              ? t("本地导入 · 运行就绪", "Local import · Ready")
+                              : t(
+                                  "本地导入",
+                                  "Local import",
+                                )}
                     </span>
                   </div>
                   <div className="oc-actions">
+                    {isRunning ? (
+                      <Button asChild>
+                        <Link to="/chat">{t("开始聊天", "Chat now")}</Link>
+                      </Button>
+                    ) : (
+                      <Action
+                        disabled={!hasValidatedRuntime || m.role === "draft" || !!engine?.maintenance}
+                        run={() => mutation("/api/profiles/quick-launch", { model_id: m.id })}
+                        success={t("正在按本机硬件自动配置并启动模型", "Auto-configuring and starting model")}
+                      >
+                        <Play />
+                        {t("一键自动启动", "Auto-launch")}
+                      </Action>
+                    )}
                     <Action
+                      variant="outline"
                       disabled={
                         (!m.catalog_id && !runtimes?.items.length) ||
                         m.role === "draft"
@@ -689,11 +723,12 @@ export function ModelsPage() {
                         } else setEditor(newProfile(m, runtimes!.items[0].id));
                       }}
                     >
-                      <Plus />
-                      {t("创建启动预设", "Create profile")}
+                      <Settings2 />
+                      {t("自定义预设", "Custom profile")}
                     </Action>
                     <Action
                       variant="ghost"
+                      disabled={isRunning || isStarting}
                       run={() =>
                         mutation("/api/models/" + m.id, undefined, "DELETE")
                       }
@@ -707,7 +742,8 @@ export function ModelsPage() {
                     </Action>
                   </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
           )}
           {!runtimes?.items.length && (
@@ -903,6 +939,8 @@ export function ModelsPage() {
             await mutation("/api/models/import", { path });
             setImportOpen(false);
             setPath("");
+            setTab("local");
+            refreshData();
           }}
           success={t("模型已导入", "Model imported")}
         >

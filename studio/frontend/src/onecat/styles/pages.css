@@ -1509,6 +1509,10 @@
   padding-top: 14px;
   min-height: 54px;
 }
+.oc-support-footer > .oc-muted {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .oc-support-footer button {
   min-height: 38px;
 }

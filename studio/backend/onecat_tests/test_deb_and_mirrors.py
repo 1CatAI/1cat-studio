@@ -213,6 +213,17 @@ def test_updates_detects_deb_mode_and_blocks_user_ota(tmp_path, monkeypatch):
     monkeypatch.setattr(updates, "APP_ROOT", fake_opt)
     assert updates.deployment()["mode"] == "deb"
     assert updates.deployment()["version"] == "0.5.2-abcdef1234"
+    # check() should return immediately in deb mode without network I/O
+    monkeypatch.setattr(
+        updates,
+        "fetch",
+        lambda force=False: (_ for _ in ()).throw(AssertionError("deb check must not fetch OTA channel")),
+    )
+    info = updates.check(force=True)
+    assert info["supported"] is False
+    assert info["error"] is None
+    assert info["deployment"]["mode"] == "deb"
+    assert ".deb" in (info["blocked_reason"] or "")
 
 
 def test_parse_release_detects_pep440_plus_cu128_without_prose_cuda():

@@ -14,7 +14,7 @@ import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
 import { Textarea } from "@/onecat/ui";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/onecat/ui";
-import { useQuery, mutation, type Runtime, type GPU, type Job } from "./api";
+import { useQuery, mutation, type Engine, type Model, type Runtime, type GPU, type Job } from "./api";
 import { Page, Field, Action, ErrorNotice, bytes, useText } from "./common";
 
 export function SetupPage() {
@@ -29,7 +29,12 @@ export function SetupPage() {
     "/api/runtimes",
     3000,
   );
+  const { data: models } = useQuery<{ items: Model[] }>("/api/models/list", 5000);
+  const { data: engine } = useQuery<Engine>("/api/inference/status", 3000);
   const { data: agent } = useQuery<{ installed: boolean; sandbox_ready: boolean; version: string; source: string }>("/api/agent/status");
+  const hasRuntime = !!runtimes?.items.some((r) => r.validated);
+  const hasModel = !!models?.items.length;
+  const isReady = engine?.state === "ready";
   const [name, setName] = useState("1Cat-vLLM"),
     [python, setPython] = useState(""),
     [cwd, setCwd] = useState(""),
@@ -39,13 +44,39 @@ export function SetupPage() {
   return (
     <Page
       title={t("开始使用 1Cat Studio", "Set up 1Cat Studio")}
+      action={
+        isReady ? (
+          <Button asChild>
+            <Link to="/chat">
+              {t("模型已就绪，进入对话", "Model ready · Open chat")}
+              <ArrowRight />
+            </Link>
+          </Button>
+        ) : hasRuntime ? (
+          <Button variant="outline" asChild>
+            <Link to="/models">
+              {t("前往模型库", "Go to models")}
+              <ArrowRight />
+            </Link>
+          </Button>
+        ) : undefined
+      }
     >
       <ErrorNotice error={error} />
       <GPUControls showWhen="incomplete" />
       <div className="oc-steps">
-        <span className="active">1 · {t("运行环境", "Runtime")}</span>
-        <span>2 · {t("添加模型", "Add model")}</span>
-        <span>3 · {t("启动与聊天", "Start & chat")}</span>
+        <span className={!hasRuntime ? "active" : "oc-status-good"}>
+          {hasRuntime && <Check size={14} style={{ display: "inline", marginRight: 4, verticalAlign: "-2px" }} />}
+          1 · {t("运行环境", "Runtime")}
+        </span>
+        <Link to="/models" className={hasRuntime && !hasModel ? "active" : hasModel ? "oc-status-good" : undefined}>
+          {hasModel && <Check size={14} style={{ display: "inline", marginRight: 4, verticalAlign: "-2px" }} />}
+          2 · {t("添加模型", "Add model")}
+        </Link>
+        <Link to="/chat" className={hasModel && !isReady ? "active" : isReady ? "oc-status-good" : undefined}>
+          {isReady && <Check size={14} style={{ display: "inline", marginRight: 4, verticalAlign: "-2px" }} />}
+          3 · {t("启动与聊天", "Start & chat")}
+        </Link>
       </div>
       <Tabs defaultValue="install">
         <TabsList>

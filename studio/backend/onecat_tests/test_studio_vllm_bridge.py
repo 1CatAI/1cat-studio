@@ -218,3 +218,121 @@ def test_attach_from_env_binds_running_vllm(state, monkeypatch):
     assert attached["profile"]["gpu_uuids"] == ["GPU-aaa", "GPU-bbb"]
     assert attached["onecat_status"]["inference"]["decode_tps"] == 520.0
     assert db.get("engine", "active")["attached_by_vllm"] is True
+
+
+def test_local_qwen3_auto_profile_enables_tool_calling_and_clean_logs(tmp_path, monkeypatch):
+    from onecat import catalog
+
+    model_dir = tmp_path / "Qwen3.8-27B-QUASAR-NVFP4"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "qwen3_5",
+                "architectures": ["Qwen3_5ForConditionalGeneration"],
+                "max_position_embeddings": 262144,
+            }
+        )
+    )
+    (model_dir / "model.safetensors").write_bytes(b"weights")
+    db.put(
+        "runtimes",
+        "rt-v155",
+        {
+            "id": "rt-v155",
+            "name": "1Cat-vLLM 1.5.5",
+            "python_path": "/opt/rt/bin/python",
+            "validated": True,
+            "release": {"version": "1.5.5"},
+            "capabilities": {
+                "vllm_version": "0.19.1",
+                "distribution_version": "1.5.5",
+                "prompt_token_details": True,
+                "serve_flags": [
+                    "--enable-auto-tool-choice",
+                    "--tool-call-parser",
+                    "--disable-uvicorn-access-log",
+                ],
+                "studio_bridge": {
+                    "zero_env_auto_profile": True,
+                    "preflight_admission": True,
+                    "status_endpoint": True,
+                },
+            },
+        },
+    )
+    db.put(
+        "models",
+        "m-local",
+        {
+            "id": "m-local",
+            "name": "Qwen3.8-27B-QUASAR-NVFP4",
+            "path": str(model_dir),
+            "source": "local",
+            "bytes": 19 * 1024**3,
+            "quantization": "compressed-tensors",
+            "max_context": 262144,
+            "role": "target",
+        },
+    )
+    monkeypatch.setattr(
+        "onecat.gpu.snapshot",
+        lambda: {
+            "gpus": [
+                {
+                    "uuid": f"GPU-00000000-0000-0000-0000-00000000000{i}",
+                    "index": i,
+                    "compute_capability": [7, 0],
+                    "memory_total_mib": 16384,
+                }
+                for i in range(4)
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        "onecat.engine.preflight_profile",
+        lambda *a, **kw: {
+            "supported": True,
+            "max_model_len": 262144,
+            "kv_cache_dtype": "int8_per_token_head",
+            "speculative": {"method": "mtp", "num_speculative_tokens": 4},
+        },
+    )
+    profile = catalog.create_auto_profile("m-local")
+    assert profile["auto_profile"] is True
+    assert profile["tool_calling"] is True
+    assert profile["tool_parser"] == "qwen3_coder"
+    assert profile["max_model_len"] == 262144
+    assert profile["kv_cache_dtype"] == "int8_per_token_head"
+    assert profile["speculative_config"] == {"method": "mtp", "num_speculative_tokens": 4}
+
+    argv = engine.build_argv(profile, db.get("runtimes", "rt-v155"), 8000, None)
+    assert "--enable-auto-tool-choice" in argv
+    assert "--tool-call-parser" in argv
+    assert "qwen3_coder" in argv
+    assert "--disable-uvicorn-access-log" in argv
+    assert "--enable-prompt-tokens-details" in argv
+
+
+def test_supported_marks_oversized_weights_not_fitting_vram(monkeypatch):
+    from onecat import catalog
+
+    monkeypatch.setattr(
+        "onecat.gpu.snapshot",
+        lambda: {
+            "gpus": [
+                {
+                    "uuid": f"GPU-00000000-0000-0000-0000-00000000000{i}",
+                    "index": i,
+                    "compute_capability": [7, 0],
+                    "memory_total_mib": 16384,
+                }
+                for i in range(4)
+            ]
+        },
+    )
+    items = catalog.supported()["items"]
+    big = [x for x in items if (x.get("bytes") or 0) > 64 * 1024**3]
+    small = [x for x in items if 0 < (x.get("bytes") or 0) < 30 * 1024**3]
+    assert big and all(x["fits_vram"] is False for x in big)
+    assert small and all(x["fits_vram"] is True for x in small)

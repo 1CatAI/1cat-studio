@@ -246,6 +246,11 @@ export type Runtime = {
     torch_version: string;
     cuda_version: string;
     source_snapshot?: string;
+    studio_bridge?: {
+      zero_env_auto_profile?: boolean;
+      preflight_admission?: boolean;
+      status_endpoint?: boolean;
+    };
   };
 };
 export type Model = {
@@ -297,6 +302,7 @@ export type Profile = {
   vision_enabled?: boolean;
   max_images?: number;
   vision_processor_kwargs?: Record<string, unknown>;
+  auto_profile?: boolean;
 };
 export type Engine = {
   acceleration?: { enabled: number; total: number; paths: Record<string, { enabled: boolean; reason: string | null }>; compile_cache?: { enabled: boolean; reason: string | null } } | null;

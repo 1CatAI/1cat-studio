@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import fnmatch
+import getpass
 import hashlib
 import json
+import os
 import re
 import shutil
 import threading
@@ -37,14 +39,35 @@ def search(query: str, runtime_id=None, all_verified=False) -> list[dict]:
 def inspect_model(path: str, source: str = "local", repo_id: str | None = None) -> dict:
     folder = Path(path).expanduser().resolve()
     config_file = folder / "config.json"
-    if not config_file.is_file():
-        raise ValueError("Select a model directory containing config.json")
+    try:
+        has_config = config_file.is_file()
+    except PermissionError:
+        has_config = False
+        user = getpass.getuser()
+        raise ValueError(
+            f"权限不足：当前服务用户 {user} 无法访问该目录，请检查上级目录权限（如 chmod o+x）"
+            f"或将模型放入 {state_root() / 'models'} / "
+            f"Permission denied for service user '{user}'; grant execute/read access or move weights into {state_root() / 'models'}"
+        )
+    if not has_config:
+        # On Ubuntu 24.04, /home/<user> defaults to 0750; surface permission issues clearly.
+        parent = folder
+        while parent != parent.parent:
+            if parent.exists() and not os.access(parent, os.R_OK | os.X_OK):
+                user = getpass.getuser()
+                raise ValueError(
+                    f"权限不足：服务用户 {user} 无法读取 {parent}（Ubuntu 默认家目录为 0750），"
+                    f"请执行 chmod o+x {parent} 或将模型放入 {state_root() / 'models'} / "
+                    f"Permission denied: service user '{user}' cannot read {parent}"
+                )
+            parent = parent.parent
+        raise ValueError("未找到 config.json，请选择完整的模型目录 / Select a model directory containing config.json")
     if config_file.stat().st_size > 10 * 1024 * 1024:
         raise ValueError("Model configuration is unexpectedly large")
     config = json.loads(config_file.read_text())
     weights = list(folder.glob("*.safetensors")) or list(folder.glob("*.bin"))
     if not weights:
-        raise ValueError("No safetensors or PyTorch model weights found")
+        raise ValueError("目录中未找到 .safetensors 或 .bin 权重文件 / No safetensors or PyTorch model weights found")
     existing = next((m for m in db.all_records("models") if m["path"] == str(folder)), None)
     quant = config.get("quantization_config") or {}
     info = {

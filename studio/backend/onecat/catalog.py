@@ -107,6 +107,15 @@ def recommendations(item, devices=None):
     devices = gpu.snapshot()["gpus"] if devices is None else devices
     chosen = recommended_devices(devices, topology)
     notes = []
+    weight_bytes = sum(f["bytes"] for f in item.get("files", []))
+    total_vram_bytes = sum((d.get("memory_total_mib") or 0) * 1024 * 1024 for d in devices)
+    if weight_bytes and total_vram_bytes and weight_bytes > total_vram_bytes * 0.95:
+        w_gb = weight_bytes / (1024**3)
+        v_gb = total_vram_bytes / (1024**3)
+        notes.append(
+            f"模型权重约 {w_gb:.1f} GB，超出本机总显存 {v_gb:.0f} GB，无法直接加载 / "
+            f"Model weights (~{w_gb:.1f} GB) exceed total GPU VRAM ({v_gb:.0f} GB)"
+        )
     if len(chosen) < topology["count"]:
         notes.append(
             f"验证配置使用 {topology['count']} 张显卡，本机仅 {len(chosen)} 张 / "
@@ -204,14 +213,22 @@ def supported():
             notes = launch_defaults(checkpoint["id"], model["id"], devices=devices)[
                 "recommendations"
             ]
+        weight_bytes = sum(f["bytes"] for f in checkpoint["files"]) if checkpoint else None
+        total_vram_bytes = sum((d.get("memory_total_mib") or 0) * 1024 * 1024 for d in devices)
+        fits_vram = (
+            True
+            if not weight_bytes or not total_vram_bytes
+            else (weight_bytes * 1.05 <= total_vram_bytes)
+        )
         result.append(
             {
                 **item,
                 "downloadable": bool(checkpoint),
                 "compatible": bool(checkpoint) and not reasons,
+                "fits_vram": fits_vram,
                 "reasons": reasons,
                 "recommendations": notes,
-                "bytes": sum(f["bytes"] for f in checkpoint["files"]) if checkpoint else None,
+                "bytes": weight_bytes,
                 "recommended": checkpoint.get("recommended", {}) if checkpoint else None,
                 "gpu": checkpoint["gpu"] if checkpoint else None,
                 "model_id": model["id"] if model else None,
@@ -432,7 +449,47 @@ def create_auto_profile(model_id, *, runtime_id=None, tensor_parallel_size=None,
         ),
         None,
     )
+    caps = capabilities(model["path"], runtime["id"])
+    tool_parser = caps.get("tool_parser")
+    preflight_max_len = None
+    preflight_kv = None
+    preflight_spec = None
+    if has_zero_env:
+        try:
+            from .engine import preflight_profile
+
+            pf = preflight_profile(
+                model["path"],
+                runtime,
+                tensor_parallel_size=len(selected),
+            )
+            if pf.get("supported"):
+                rec = pf.get("recommended") or pf.get("plan") or pf
+                if isinstance(rec.get("max_model_len"), int) and rec["max_model_len"] > 0:
+                    preflight_max_len = rec["max_model_len"]
+                if isinstance(rec.get("kv_cache_dtype"), str) and rec["kv_cache_dtype"]:
+                    preflight_kv = rec["kv_cache_dtype"]
+                spec = rec.get("speculative_config") or rec.get("speculative")
+                if isinstance(spec, dict) and spec.get("method"):
+                    preflight_spec = spec
+        except Exception:
+            pass
+    if preflight_spec is None and caps.get("default_speculative_config"):
+        preflight_spec = caps["default_speculative_config"]
     if existing:
+        patch = {}
+        if tool_parser and not existing.get("tool_calling"):
+            patch["tool_calling"] = True
+            patch["tool_parser"] = tool_parser
+        if preflight_max_len and existing.get("max_model_len") == 32768:
+            patch["max_model_len"] = preflight_max_len
+        if preflight_kv and existing.get("kv_cache_dtype") in {"", "auto"}:
+            patch["kv_cache_dtype"] = preflight_kv
+        if preflight_spec and not existing.get("speculative_config"):
+            patch["speculative_config"] = preflight_spec
+        if patch:
+            existing = {**existing, **patch}
+            db.put("profiles", existing["id"], existing)
         return existing
     profile = Profile(
         id=profile_id,
@@ -444,6 +501,11 @@ def create_auto_profile(model_id, *, runtime_id=None, tensor_parallel_size=None,
         portable_gpu_binding=True,
         tensor_parallel_size=len(selected),
         dtype="half" if any(d.get("compute_capability") == [7, 0] for d in selected) else "auto",
+        kv_cache_dtype=preflight_kv or caps.get("default_kv_cache_dtype") or "auto",
+        max_model_len=preflight_max_len or int(model.get("max_context") or 32768),
+        speculative_config=preflight_spec,
+        tool_calling=bool(tool_parser),
+        tool_parser=tool_parser,
         auto_profile=has_zero_env,
         source="auto-default",
     ).model_dump()
@@ -662,14 +724,19 @@ def _model_capabilities(path, runtime_id, runtime):
                     else "当前本地验证没有图片输入 / Local validation has no image input",
                 )
                 return result
+    inferred_parser = _infer_local_tool_parser(folder, runtime)
     return {
         "verified": False,
         "vision": False,
         "max_images": 0,
-        "tool_parser": None,
+        "tool_parser": inferred_parser,
         "tool_reason": (
-            "当前检查点与运行环境尚未验证工具调用 / "
-            "Tool calling is not validated for this checkpoint and runtime"
+            ""
+            if inferred_parser
+            else (
+                "当前检查点与运行环境尚未验证工具调用 / "
+                "Tool calling is not validated for this checkpoint and runtime"
+            )
         ),
         "accelerators": [],
         "mtp_token_options": [],
@@ -683,6 +750,39 @@ def _model_capabilities(path, runtime_id, runtime):
         ),
         "recommended": {},
     }
+
+
+def _infer_local_tool_parser(folder: Path, runtime: dict) -> str | None:
+    """Infer a compatible vLLM tool-call parser for locally imported checkpoints."""
+    caps = (runtime or {}).get("capabilities") or {}
+    bridge = caps.get("studio_bridge") or {}
+    serve_flags = caps.get("serve_flags") or []
+    if not (bridge.get("zero_env_auto_profile") or "--tool-call-parser" in serve_flags):
+        return None
+    cfg_path = folder / "config.json"
+    if not cfg_path.is_file():
+        return None
+    try:
+        cfg = json.loads(cfg_path.read_text())
+    except (OSError, ValueError):
+        return None
+    model_type = str(cfg.get("model_type") or "").lower()
+    text_type = str((cfg.get("text_config") or {}).get("model_type") or "").lower()
+    archs = " ".join(str(a).lower() for a in (cfg.get("architectures") or []))
+    if (
+        model_type in {"qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3", "qwen3_moe", "qwen3_next", "qwen4_exp", "qwen4_exp_text"}
+        or text_type in {"qwen3_5_text", "qwen3_5_moe_text", "qwen3", "qwen4_exp_text"}
+        or "qwen3" in archs
+        or "qwen4" in archs
+    ):
+        return "qwen3_coder"
+    if model_type in {"qwen2", "qwen2_moe", "qwen2_vl", "qwen2_5_vl"} or "qwen2" in archs:
+        return "hermes"
+    if model_type in {"glm4", "glm4_moe", "glm4_moe_lite"} or "glm4" in archs:
+        return "glm45"
+    if "deepseek" in model_type or "deepseek" in archs:
+        return "deepseek_v3"
+    return None
 
 
 def validate_features(profile, *, default_fields=()):

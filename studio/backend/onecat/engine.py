@@ -529,7 +529,16 @@ def build_argv(profile: dict, runtime: dict, port: int, api_key: str | None) -> 
             command.append("--enforce-eager")
         if p.speculative_config:
             command += ["--speculative-config", json.dumps(p.speculative_config)]
+        if capabilities.get(
+            "prompt_token_details",
+            runtime.get("release", {}).get("capabilities", {}).get("prompt_token_details", False),
+        ):
+            command.append("--enable-prompt-tokens-details")
+        if p.tool_calling and p.tool_parser:
+            command += ["--enable-auto-tool-choice", "--tool-call-parser", p.tool_parser]
         flags = capabilities.get("serve_flags")
+        if flags and "--disable-uvicorn-access-log" in flags:
+            command.append("--disable-uvicorn-access-log")
         return command + supported_extra_args(p.extra_args, flags)
     command = [
         runtime["python_path"],
@@ -589,6 +598,8 @@ def build_argv(profile: dict, runtime: dict, port: int, api_key: str | None) -> 
     if p.vision_enabled and p.vision_processor_kwargs:
         command += ["--mm-processor-kwargs", json.dumps(p.vision_processor_kwargs)]
     flags = (runtime.get("capabilities") or {}).get("serve_flags")
+    if flags and "--disable-uvicorn-access-log" in flags:
+        command.append("--disable-uvicorn-access-log")
     return command + supported_extra_args(p.extra_args, flags)
 
 
@@ -848,6 +859,20 @@ def start(job: Job, profile_id: str):
                 )
                 if healthy(data, client):
                     job.check_cancelled()
+                    onecat_info = read_onecat_status(data, client)
+                    resolved_profile = dict(profile)
+                    if onecat_info and isinstance(onecat_info.get("model"), dict):
+                        m = onecat_info["model"]
+                        if isinstance(m.get("max_model_len"), int) and m["max_model_len"] > 0:
+                            resolved_profile["max_model_len"] = m["max_model_len"]
+                        if isinstance(m.get("kv_cache_dtype"), str) and m["kv_cache_dtype"]:
+                            resolved_profile["kv_cache_dtype"] = m["kv_cache_dtype"]
+                        if isinstance(m.get("speculative"), dict) and m["speculative"].get("method"):
+                            resolved_profile["speculative_config"] = m["speculative"]
+                        if isinstance(m.get("enable_prefix_caching"), bool):
+                            resolved_profile["enable_prefix_caching"] = m["enable_prefix_caching"]
+                        if profile.get("auto_profile") and profile.get("source") == "auto-default":
+                            db.put("profiles", profile_id, resolved_profile)
                     patch_instance(
                         data,
                         {
@@ -856,7 +881,9 @@ def start(job: Job, profile_id: str):
                             "ready_at": time.time(),
                             "error": None,
                             "health_failures": 0,
+                            "profile": resolved_profile,
                             "acceleration": read_acceleration(data, client),
+                            "onecat_status": onecat_info,
                         },
                     )
                     job.update("ready", 100)

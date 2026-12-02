@@ -6,13 +6,14 @@ import {
   createRouter,
   Link,
   RouterProvider,
+  useNavigate,
 } from "@tanstack/react-router";
-import { LoaderCircle } from "lucide-react";
+import { Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
 import { TooltipProvider } from "@/onecat/ui";
 import { Toaster } from "sonner";
-import { useQuery, mutation } from "./api";
+import { useQuery, mutation, type Engine, type Model, type Profile, type Runtime } from "./api";
 import { ErrorNotice, Field, useText } from "./common";
 import { Shell } from "./workspace-shell";
 import { SetupPage } from "./setup";
@@ -25,11 +26,48 @@ import { SettingsPage, applyTheme } from "./settings-page";
 const CreativePage = lazy(() => import("./creative/page"));
 const CanvasPage = lazy(() => import("./canvas/page"));
 
+function HomeEntry() {
+  const navigate = useNavigate();
+  const { data: engine } = useQuery<Engine>("/api/inference/status");
+  const { data: runtimes } = useQuery<{ items: Runtime[] }>("/api/runtimes");
+  const { data: models } = useQuery<{ items: Model[] }>("/api/models/list");
+  const { data: profiles } = useQuery<{ items: Profile[] }>("/api/profiles");
+  const ready =
+    engine?.state === "ready" ||
+    engine?.state === "loading" ||
+    !!profiles?.items.length ||
+    (!!runtimes?.items.some((r) => r.validated) && !!models?.items.length);
+  const needsModel =
+    !ready && !!runtimes?.items.some((r) => r.validated);
+  useEffect(() => {
+    if (ready) {
+      void navigate({ to: "/chat", replace: true });
+    } else if (needsModel && models !== undefined && profiles !== undefined) {
+      void navigate({ to: "/models", replace: true });
+    }
+  }, [ready, needsModel, models, profiles, navigate]);
+  if (ready || (needsModel && models !== undefined && profiles !== undefined)) {
+    return (
+      <div className="oc-empty">
+        <LoaderCircle className="animate-spin" />
+      </div>
+    );
+  }
+  if (runtimes === undefined) {
+    return (
+      <div className="oc-empty">
+        <LoaderCircle className="animate-spin" />
+      </div>
+    );
+  }
+  return <SetupPage />;
+}
+
 const rootRoute = createRootRoute({ component: Shell });
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  component: SetupPage,
+  component: HomeEntry,
 });
 const chatRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -126,6 +164,8 @@ export function App() {
     return () => window.removeEventListener("onecat:auth-expired", refresh);
   }, [refresh]);
   const [password, setPassword] = useState(""),
+    [confirmPassword, setConfirmPassword] = useState(""),
+    [showPassword, setShowPassword] = useState(false),
     [busy, setBusy] = useState(false),
     [loginError, setLoginError] = useState("");
   useEffect(() => {
@@ -168,6 +208,10 @@ export function App() {
             className="oc-login"
             onSubmit={async (e) => {
               e.preventDefault();
+              if (!data.initialized && password !== confirmPassword) {
+                setLoginError(t("两次输入的密码不一致", "Passwords do not match"));
+                return;
+              }
               setBusy(true);
               setLoginError("");
               try {
@@ -176,9 +220,15 @@ export function App() {
                   { password },
                 );
                 setPassword("");
+                setConfirmPassword("");
                 refresh();
               } catch (error) {
-                setLoginError((error as Error).message);
+                const msg = (error as Error).message;
+                setLoginError(
+                  msg === "Incorrect password"
+                    ? t("密码错误，请重试", "Incorrect password")
+                    : msg,
+                );
               } finally {
                 setBusy(false);
               }
@@ -209,19 +259,57 @@ export function App() {
                     )
               }
             >
-              <Input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                minLength={data.initialized ? 1 : 8}
-                maxLength={256}
-                autoComplete={
-                  data.initialized ? "current-password" : "new-password"
-                }
-                required
-                autoFocus
-              />
+              <div style={{ position: "relative" }}>
+                <Input
+                  type={showPassword ? "text" : "password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={
+                    data.initialized
+                      ? t("请输入管理员密码", "Enter administrator password")
+                      : t("设置管理员密码", "Create administrator password")
+                  }
+                  minLength={data.initialized ? 1 : 8}
+                  maxLength={256}
+                  autoComplete={
+                    data.initialized ? "current-password" : "new-password"
+                  }
+                  style={{ paddingRight: 40 }}
+                  required
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
+                  onClick={() => setShowPassword((v) => !v)}
+                  style={{
+                    position: "absolute",
+                    right: 10,
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    color: "var(--muted-foreground)",
+                    display: "inline-flex",
+                    padding: 4,
+                  }}
+                >
+                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
             </Field>
+            {!data.initialized && (
+              <Field label={t("确认密码", "Confirm password")}>
+                <Input
+                  type={showPassword ? "text" : "password"}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder={t("再次输入密码", "Re-enter password")}
+                  minLength={8}
+                  maxLength={256}
+                  autoComplete="new-password"
+                  required
+                />
+              </Field>
+            )}
             <ErrorNotice error={loginError} />
             <Button type="submit" disabled={busy}>
               {busy && <LoaderCircle className="animate-spin" />}
