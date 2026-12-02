@@ -164,7 +164,7 @@ def test_build_deb_stages_and_packs_valid_archive(tmp_path):
 
     pkg_root = tmp_path / "pkg"
     meta = build_deb.stage_deb_tree(bundle, pkg_root, arch="amd64")
-    assert meta["deb_version"] == "0.5.2-abcdef1234"
+    assert meta["deb_version"] == "0.5.2+1764660000.abcdef1234"
     assert (pkg_root / "opt/onecat-studio/env/pyvenv.cfg").read_text().startswith(
         "home = /opt/onecat-studio/"
     )

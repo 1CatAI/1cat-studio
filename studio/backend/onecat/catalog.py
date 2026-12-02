@@ -464,12 +464,17 @@ def create_auto_profile(model_id, *, runtime_id=None, tensor_parallel_size=None,
                 tensor_parallel_size=len(selected),
             )
             if pf.get("supported"):
-                rec = pf.get("recommended") or pf.get("plan") or pf
+                rec = (
+                    (pf.get("auto_profile") or {}).get("applied_defaults")
+                    or pf.get("recommended")
+                    or pf.get("plan")
+                    or pf
+                )
                 if isinstance(rec.get("max_model_len"), int) and rec["max_model_len"] > 0:
                     preflight_max_len = rec["max_model_len"]
                 if isinstance(rec.get("kv_cache_dtype"), str) and rec["kv_cache_dtype"]:
                     preflight_kv = rec["kv_cache_dtype"]
-                spec = rec.get("speculative_config") or rec.get("speculative")
+                spec = rec.get("speculative_config") or rec.get("speculative") or pf.get("speculative")
                 if isinstance(spec, dict) and spec.get("method"):
                     preflight_spec = spec
         except Exception:

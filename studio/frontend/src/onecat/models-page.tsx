@@ -698,7 +698,7 @@ export function ModelsPage() {
                     ) : (
                       <Action
                         disabled={!hasValidatedRuntime || m.role === "draft" || !!engine?.maintenance}
-                        run={() => mutation("/api/profiles/quick-launch", { model_id: m.id })}
+                        run={() => mutation("/api/profiles/quick-launch", { model_id: m.id, start: true })}
                         success={t("正在按本机硬件自动配置并启动模型", "Auto-configuring and starting model")}
                       >
                         <Play />

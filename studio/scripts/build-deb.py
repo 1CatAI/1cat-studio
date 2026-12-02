@@ -245,11 +245,14 @@ fi
 """
 
 
-def sanitize_deb_version(raw: str) -> str:
-    """Convert Studio's version string (e.g. 0.5.2-a1b2c3d4e5) into a valid Debian version."""
+def sanitize_deb_version(raw: str, sequence: int | None = None) -> str:
+    """Convert Studio's version string (e.g. 0.5.2-a1b2c3d4e5) into a monotonic Debian version."""
     cleaned = re.sub(r"[^0-9A-Za-z.+~-]", ".", raw.strip())
     if not cleaned or not cleaned[0].isdigit():
         cleaned = "0." + cleaned
+    if sequence and "-" in cleaned:
+        base, suffix = cleaned.split("-", 1)
+        return f"{base}+{int(sequence)}.{suffix}"
     return cleaned
 
 
@@ -415,7 +418,7 @@ def stage_deb_tree(bundle_dir: Path, pkg_root: Path, *, arch: str = "amd64") -> 
             icon_dst.chmod(0o644)
             break
 
-    deb_version = sanitize_deb_version(str(manifest["version"]))
+    deb_version = sanitize_deb_version(str(manifest["version"]), manifest.get("sequence"))
     installed_kib = directory_size_kib(pkg_root)
 
     debian_dir = pkg_root / "DEBIAN"
