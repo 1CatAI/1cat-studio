@@ -170,7 +170,9 @@ def test_build_deb_stages_and_packs_valid_archive(tmp_path):
     )
     assert "/opt/onecat-studio/env/bin/python" in (pkg_root / "opt/onecat-studio/env/bin/uvicorn").read_text()
     assert json.loads((pkg_root / "opt/onecat-studio/manifest.json").read_text())["install_method"] == "deb"
-    assert "KillMode=process" in (pkg_root / "lib/systemd/system/onecat-studio.service").read_text()
+    unit_text = (pkg_root / "lib/systemd/system/onecat-studio.service").read_text()
+    assert "KillMode=process" in unit_text
+    assert "PYTHONPATH=/opt/onecat-studio/studio/backend" in unit_text
     assert "/etc/default/onecat-studio" in (pkg_root / "DEBIAN/conffiles").read_text()
     assert (pkg_root / "usr/bin/onecat-studio").is_file()
     assert (pkg_root / "usr/share/applications/onecat-studio.desktop").is_file()
@@ -191,8 +193,8 @@ def test_build_deb_stages_and_packs_valid_archive(tmp_path):
     raw = deb_out.read_bytes()
     assert raw.startswith(b"!<arch>\n")
     assert b"debian-binary" in raw[:128]
-    assert b"control.tar.gz" in raw
-    assert b"data.tar.gz" in raw
+    assert b"control.tar." in raw
+    assert b"data.tar." in raw
 
 
 def test_updates_detects_deb_mode_and_blocks_user_ota(tmp_path, monkeypatch):

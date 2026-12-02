@@ -131,6 +131,7 @@ Environment=ONECAT_STUDIO_HOME=/var/lib/onecat-studio
 Environment=ONECAT_STUDIO_PREFIX=/opt/onecat-studio
 Environment=ONECAT_BUNDLED_PYTHON_DIR=/opt/onecat-studio/python
 Environment=ONECAT_DOMESTIC_MIRRORS=1
+Environment=PYTHONPATH=/opt/onecat-studio/studio/backend
 EnvironmentFile=-/etc/default/onecat-studio
 ExecStartPre=-/opt/onecat-studio/env/bin/python -m onecat.portable_gpu --wait-seconds 30
 ExecStart=/bin/bash -lc 'exec /opt/onecat-studio/run --port "${ONECAT_STUDIO_PORT:-8888}"'
