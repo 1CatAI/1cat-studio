@@ -227,7 +227,7 @@ def parse_release(release: dict, sums: dict | None = None) -> list[dict]:
             problems.append("Python wheel 标签暂不支持 / Unsupported Python wheel tags")
         cuda = next(iter(cuda_targets)) if len(cuda_targets) == 1 else None
         if not cuda:
-            embedded = re.search(r"\.cu(\d{2})(\d)\b", main["package_version"])
+            embedded = re.search(r"[.+]cu(\d{2})(\d)\b", main["package_version"])
             if embedded and not cuda_targets:
                 cuda = f"{int(embedded[1])}.{embedded[2]}"
         if not cuda:

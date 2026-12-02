@@ -213,3 +213,28 @@ def test_updates_detects_deb_mode_and_blocks_user_ota(tmp_path, monkeypatch):
     monkeypatch.setattr(updates, "APP_ROOT", fake_opt)
     assert updates.deployment()["mode"] == "deb"
     assert updates.deployment()["version"] == "0.5.2-abcdef1234"
+
+
+def test_parse_release_detects_pep440_plus_cu128_without_prose_cuda():
+    entry = {
+        "id": 155,
+        "tag_name": "v1.5.5",
+        "name": "1Cat-vLLM 1.5.5",
+        "draft": False,
+        "prerelease": False,
+        "published_at": "2026-12-02T04:47:35Z",
+        "body": "V100 / SM70 零配置发布。",
+        "assets": [
+            {
+                "id": 555,
+                "name": "1cat_vllm-1.5.5+cu128-cp312-cp312-linux_x86_64.whl",
+                "browser_download_url": "https://github.com/1CatAI/1Cat-vLLM/releases/download/v1.5.5/1cat_vllm-1.5.5+cu128-cp312-cp312-linux_x86_64.whl",
+                "digest": "sha256:" + "b86bb78787c08dcd686bf69d75898732cff698fd46a8eb48b36700eca4f4ffe1",
+                "size": 202345401,
+            }
+        ],
+    }
+    rows = releases.parse_release(entry)
+    assert len(rows) == 1
+    assert rows[0]["cuda"] == "12.8"
+    assert rows[0]["problems"] == []
