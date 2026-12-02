@@ -1,0 +1,213 @@
+# SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
+"""Tests for domestic runtime mirrors, bundled Python reuse, and Ubuntu .deb packaging."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import importlib.util
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+import requests
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from onecat import db, jobs, runtimes, update_protocol, updates
+from onecat import runtime_releases as releases
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def _load_script(name: str):
+    path = ROOT / "studio" / "scripts" / name
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_").removesuffix(".py"), path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_signed_domestic_runtime_catalog_verification():
+    key = Ed25519PrivateKey.generate()
+    pub = base64.b64encode(key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).decode()
+    sha = "b86bb78787c08dcd686bf69d75898732cff698fd46a8eb48b36700eca4f4ffe1"
+    name = "1cat_vllm-1.5.5+cu128-cp312-cp312-linux_x86_64.whl"
+    payload = {
+        "format": releases.MIRROR_CATALOG_FORMAT,
+        "key_id": "test-key",
+        "items": [
+            {
+                "id": "mirror-1.5.5-0123456789ab",
+                "version": "1.5.5",
+                "cuda": "12.8",
+                "torch": "2.10.0",
+                "assets": [
+                    {
+                        "name": name,
+                        "url": f"https://github.com/1CatAI/1Cat-vLLM/releases/download/v1.5.5/{name}",
+                        "mirror_url": f"http://211.154.19.149:8089/onecat/runtimes/{name}",
+                        "sha256": sha,
+                        "bytes": 202345401,
+                    }
+                ],
+            }
+        ],
+    }
+    payload["signature"] = base64.b64encode(key.sign(update_protocol.canonical(payload))).decode()
+
+    verified = releases.verify_mirror_catalog(payload, keys={"test-key": pub})
+    assert len(verified) == 1
+    assert verified[0]["version"] == "1.5.5"
+    assert verified[0]["source"] == "mirror"
+    assert releases.wheel_download_urls(verified[0]["assets"][0])[0].startswith(
+        "http://211.154.19.149:8089/"
+    )
+
+    tampered = json.loads(json.dumps(payload))
+    tampered["items"][0]["assets"][0]["mirror_url"] = "http://evil.example/" + name
+    with pytest.raises(ValueError, match="signature"):
+        releases.verify_mirror_catalog(tampered, keys={"test-key": pub})
+
+
+def test_wheel_download_fallback_and_pip_mirror_fallback(state, tmp_path, monkeypatch):
+    db.put(
+        "jobs",
+        "j1",
+        {"id": "j1", "kind": "install_runtime", "state": "running", "payload": {}, "cancel_requested": False},
+    )
+    job = jobs.Job("j1")
+    asset = {
+        "name": "1cat_vllm-1.5.5+cu128-cp312-cp312-linux_x86_64.whl",
+        "url": "https://github.com/1CatAI/1Cat-vLLM/releases/download/v1.5.5/1cat_vllm-1.5.5+cu128-cp312-cp312-linux_x86_64.whl",
+        "mirror_url": "http://211.154.19.149:8089/onecat/runtimes/1cat_vllm-1.5.5+cu128-cp312-cp312-linux_x86_64.whl",
+        "sha256": "a" * 64,
+    }
+    attempted = []
+
+    def fake_download(j, url, target, sha):
+        attempted.append(url)
+        if len(attempted) == 1:
+            raise requests.ConnectionError("mirror timeout")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"ok")
+
+    monkeypatch.setattr(runtimes, "download_file", fake_download)
+    monkeypatch.setenv("ONECAT_RUNTIME_RELEASE_PROXY", "https://ghfast.top")
+    runtimes.download_asset_with_fallback(job, asset, tmp_path / asset["name"])
+    assert attempted == [asset["mirror_url"], "https://ghfast.top/" + asset["url"]]
+
+    # Pip mirror failover: first domestic mirror fails, second succeeds.
+    pip_calls = []
+
+    def fake_run(j, argv, **kwargs):
+        pip_calls.append(argv)
+        if len(pip_calls) == 1:
+            raise RuntimeError("mirror 503")
+
+    monkeypatch.setattr(runtimes, "run_command", fake_run)
+    runtimes.run_pip_with_mirrors(
+        job,
+        ["uv", "pip", "install", "torch==2.10.0+cu128"],
+        ["https://mirrors.nju.edu.cn/pytorch/whl/cu128", "https://download.pytorch.org/whl/cu128"],
+        env={},
+        cwd=tmp_path,
+        stage="installing_torch",
+    )
+    assert pip_calls[0][-1] == "https://mirrors.nju.edu.cn/pytorch/whl/cu128"
+    assert pip_calls[1][-1] == "https://download.pytorch.org/whl/cu128"
+
+
+def test_find_bundled_python_reuses_local_standalone_tree(tmp_path, monkeypatch):
+    dist = tmp_path / "cpython-3.12.13-linux"
+    py = dist / "bin" / "python3.12"
+    py.parent.mkdir(parents=True)
+    py.write_text("#!/bin/sh\n")
+    py.chmod(0o755)
+    monkeypatch.setenv("ONECAT_BUNDLED_PYTHON_DIR", str(tmp_path))
+    assert runtimes.find_bundled_python("3.12") == py
+
+
+def test_build_deb_stages_and_packs_valid_archive(tmp_path):
+    build_deb = _load_script("build-deb.py")
+
+    # Create a minimal fake package.py bundle layout
+    bundle = tmp_path / "bundle"
+    orig_prefix = "/tmp/fake-build-base"
+    py_bin = bundle / "python" / "cpython-3.12.13" / "bin" / "python3.12"
+    py_bin.parent.mkdir(parents=True)
+    py_bin.write_text("#!/bin/sh\n")
+    py_bin.chmod(0o755)
+    env_bin = bundle / "env" / "bin"
+    env_bin.mkdir(parents=True)
+    (bundle / "env" / "pyvenv.cfg").write_text(f"home = {orig_prefix}/python/cpython-3.12.13/bin\n")
+    (env_bin / "python").symlink_to(py_bin)
+    script = env_bin / "uvicorn"
+    script.write_text(f"#!{orig_prefix}/env/bin/python\nprint('ok')\n")
+    script.chmod(0o755)
+    (bundle / "uv").write_text("#!/bin/sh\n")
+    (bundle / "uv").chmod(0o755)
+    (bundle / "studio" / "backend" / "onecat").mkdir(parents=True)
+    (bundle / "studio" / "frontend" / "dist").mkdir(parents=True)
+    (bundle / "scripts").mkdir(parents=True)
+    (bundle / "manifest.json").write_text(
+        json.dumps(
+            {
+                "format": "onecat-studio-linux-v1",
+                "version": "0.5.2-abcdef1234",
+                "sequence": 1764660000,
+                "original_prefix": orig_prefix,
+                "python_home": "python/cpython-3.12.13",
+            }
+        )
+    )
+
+    pkg_root = tmp_path / "pkg"
+    meta = build_deb.stage_deb_tree(bundle, pkg_root, arch="amd64")
+    assert meta["deb_version"] == "0.5.2-abcdef1234"
+    assert (pkg_root / "opt/onecat-studio/env/pyvenv.cfg").read_text().startswith(
+        "home = /opt/onecat-studio/"
+    )
+    assert "/opt/onecat-studio/env/bin/python" in (pkg_root / "opt/onecat-studio/env/bin/uvicorn").read_text()
+    assert json.loads((pkg_root / "opt/onecat-studio/manifest.json").read_text())["install_method"] == "deb"
+    assert "KillMode=process" in (pkg_root / "lib/systemd/system/onecat-studio.service").read_text()
+    assert "/etc/default/onecat-studio" in (pkg_root / "DEBIAN/conffiles").read_text()
+    assert (pkg_root / "usr/bin/onecat-studio").is_file()
+    assert (pkg_root / "usr/share/applications/onecat-studio.desktop").is_file()
+
+    # Validate shell syntax of all generated scripts.
+    for sh_file in (
+        pkg_root / "DEBIAN/postinst",
+        pkg_root / "DEBIAN/prerm",
+        pkg_root / "DEBIAN/postrm",
+        pkg_root / "opt/onecat-studio/run",
+        pkg_root / "usr/bin/onecat-studio",
+    ):
+        res = subprocess.run(["bash", "-n", str(sh_file)], capture_output=True, text=True)
+        assert res.returncode == 0, f"{sh_file.name}: {res.stderr}"
+
+    deb_out = tmp_path / "onecat-studio_0.5.2-abcdef1234_amd64.deb"
+    build_deb.pack_deb(pkg_root, deb_out)
+    raw = deb_out.read_bytes()
+    assert raw.startswith(b"!<arch>\n")
+    assert b"debian-binary" in raw[:128]
+    assert b"control.tar.gz" in raw
+    assert b"data.tar.gz" in raw
+
+
+def test_updates_detects_deb_mode_and_blocks_user_ota(tmp_path, monkeypatch):
+    fake_opt = tmp_path / "onecat-studio"
+    fake_opt.mkdir()
+    (fake_opt / "manifest.json").write_text(
+        json.dumps(
+            {
+                "format": "onecat-studio-linux-v1",
+                "install_method": "deb",
+                "version": "0.5.2-abcdef1234",
+                "sequence": 100,
+            }
+        )
+    )
+    monkeypatch.setattr(updates, "APP_ROOT", fake_opt)
+    assert updates.deployment()["mode"] == "deb"
+    assert updates.deployment()["version"] == "0.5.2-abcdef1234"

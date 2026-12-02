@@ -317,6 +317,9 @@ def runtime_env(runtime: dict, profile: dict) -> dict:
     env["PYTHONNOUSERSITE"] = "1"
     env["HF_HUB_OFFLINE"] = "1"
     env["TRANSFORMERS_OFFLINE"] = "1"
+    env.setdefault("ONECAT_STUDIO_MANAGED", "1")
+    if "PYTORCH_CUDA_ALLOC_CONF" not in runtime.get("environment", {}):
+        env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     if runtime.get("python_path"):
         python = Path(runtime["python_path"]).expanduser()
         # Imported runtimes can point to a venv interpreter symlink while Ninja
@@ -344,7 +347,7 @@ def read_acceleration(data: dict, client) -> dict | None:
     try:
         response = client.get(
             f"http://127.0.0.1:{data['port']}/v1/sm70/acceleration",
-            headers={"Authorization": "Bearer " + data["api_key"]},
+            headers={"Authorization": "Bearer " + data["api_key"]} if data.get("api_key") else {},
         )
         response.raise_for_status()
         report = response.json()
@@ -391,6 +394,88 @@ def read_acceleration(data: dict, client) -> dict | None:
         return None
 
 
+def read_onecat_status(data: dict, client) -> dict | None:
+    """Read live 1Cat-vLLM /v1/1cat/status when the runtime exposes it."""
+    if not data or not data.get("port"):
+        return None
+    headers = {"Authorization": "Bearer " + data["api_key"]} if data.get("api_key") else {}
+    try:
+        response = client.get(
+            f"http://127.0.0.1:{data['port']}/v1/1cat/status",
+            headers=headers,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get("schema_version") != "1cat-status/v1":
+            return None
+        return payload
+    except (httpx.HTTPError, ValueError, TypeError, KeyError):
+        return None
+
+
+def preflight_profile(
+    model_path: str,
+    runtime: dict,
+    *,
+    tensor_parallel_size: int = 1,
+    pipeline_parallel_size: int = 1,
+    draft_model_path: str | None = None,
+    enforce_eager: bool = False,
+) -> dict:
+    """Ask the selected 1Cat-vLLM runtime for a fast (<1s) preflight estimate."""
+    python_path = runtime.get("python_path")
+    if not python_path:
+        return {"supported": False, "reason": "runtime_missing_python"}
+    bridge = (runtime.get("capabilities") or {}).get("studio_bridge") or {}
+    if bridge and not bridge.get("preflight_admission"):
+        return {"supported": False, "reason": "preflight_unsupported_by_runtime"}
+    script = (
+        "import json, sys; "
+        "from vllm.sm70_profiles import preflight_estimate; "
+        "p = json.loads(sys.argv[1]); "
+        "print('ONECAT_PREFLIGHT=' + json.dumps(preflight_estimate(**p)))"
+    )
+    payload = {
+        "model_path": model_path,
+        "tensor_parallel_size": int(tensor_parallel_size),
+        "pipeline_parallel_size": int(pipeline_parallel_size),
+        "draft_model_path": draft_model_path or None,
+        "enforce_eager": bool(enforce_eager),
+    }
+    env = runtime_environment(runtime)
+    env["PYTHONNOUSERSITE"] = "1"
+    try:
+        proc = subprocess.run(
+            [str(python_path), "-c", script, json.dumps(payload)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"supported": False, "reason": f"preflight_invoke_failed: {exc}"}
+    marker = next(
+        (
+            line[len("ONECAT_PREFLIGHT=") :]
+            for line in proc.stdout.splitlines()
+            if line.startswith("ONECAT_PREFLIGHT=")
+        ),
+        None,
+    )
+    if proc.returncode or marker is None:
+        return {
+            "supported": False,
+            "reason": "preflight_unavailable",
+            "detail": (proc.stderr or proc.stdout)[-400:],
+        }
+    try:
+        parsed = json.loads(marker)
+    except ValueError:
+        return {"supported": False, "reason": "preflight_malformed"}
+    return {"supported": True, **parsed}
+
+
 def supported_extra_args(args: list[str], flags) -> list[str]:
     """Drop flags (and their values) the runtime's own parser does not accept.
 
@@ -416,6 +501,36 @@ def supported_extra_args(args: list[str], flags) -> list[str]:
 
 def build_argv(profile: dict, runtime: dict, port: int, api_key: str | None) -> list[str]:
     p = Profile.model_validate(profile)
+    capabilities = runtime.get("capabilities", {})
+    bridge = capabilities.get("studio_bridge") or {}
+    if p.auto_profile and bridge.get("zero_env_auto_profile"):
+        # Zero-config mode: pass only topology/identity/auth and explicit opt-ins,
+        # letting 1Cat-vLLM's SM70AutoProfileResolver pick verified KV/MTP/tool/attention defaults.
+        command = [
+            runtime["python_path"],
+            "-m",
+            "vllm.entrypoints.cli.main",
+            "serve",
+            p.model_path,
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--served-model-name",
+            p.served_model_name,
+            "--tensor-parallel-size",
+            str(p.tensor_parallel_size),
+        ]
+        if api_key:
+            command.append("--api-key=" + api_key)
+        if p.quantization:
+            command += ["--quantization", p.quantization]
+        if p.enforce_eager:
+            command.append("--enforce-eager")
+        if p.speculative_config:
+            command += ["--speculative-config", json.dumps(p.speculative_config)]
+        flags = capabilities.get("serve_flags")
+        return command + supported_extra_args(p.extra_args, flags)
     command = [
         runtime["python_path"],
         "-m",

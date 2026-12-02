@@ -138,11 +138,15 @@ async def lifecycle_monitor():
         from .gpu_control import reconcile_saved
 
         await asyncio.to_thread(reconcile_saved)
+    elif os.environ.get("ONECAT_STUDIO_ATTACH_PORT"):
+        await asyncio.to_thread(reconcile)
     await asyncio.to_thread(restore_model_on_boot)
     while True:
         await asyncio.sleep(2)
         if updates.activating():
             continue
+        if os.environ.get("ONECAT_STUDIO_ATTACH_PORT"):
+            await asyncio.to_thread(reconcile)
         from .lifecycle import reconcile_owned
 
         if automatic_gpu_actions():
@@ -188,6 +192,9 @@ async def lifespan(app: FastAPI):
         conn.execute(
             "UPDATE requests SET metrics=json_set(metrics, '$.pending', json('false')) WHERE metrics IS NOT NULL"
         )
+    from .adopt import attach_from_env
+
+    await asyncio.to_thread(attach_from_env)
     monitor = asyncio.create_task(lifecycle_monitor())
     sampler = asyncio.create_task(telemetry.monitor())
     from .creative import services as creative_services
@@ -723,6 +730,65 @@ def create_app() -> FastAPI:
 
         return capabilities(str(payload.get("model_path", "")), str(payload.get("runtime_id", "")))
 
+    @admin.post("/profiles/preflight")
+    def profile_preflight(payload: dict):
+        profile_id = payload.get("profile_id")
+        if profile_id:
+            profile = db.get("profiles", str(profile_id))
+            if not profile:
+                raise HTTPException(404, "Profile not found")
+            runtime = db.get("runtimes", str(profile.get("runtime_id", "")))
+            if not runtime:
+                raise HTTPException(404, "Runtime not found")
+            spec = profile.get("speculative_config") or {}
+            return engine.preflight_profile(
+                str(profile.get("model_path", "")),
+                runtime,
+                tensor_parallel_size=int(profile.get("tensor_parallel_size") or 1),
+                pipeline_parallel_size=int(profile.get("pipeline_parallel_size") or 1),
+                draft_model_path=spec.get("model") if isinstance(spec, dict) else None,
+                enforce_eager=bool(profile.get("enforce_eager", False)),
+            )
+        runtime = db.get("runtimes", str(payload.get("runtime_id", "")))
+        if not runtime:
+            raise HTTPException(404, "Runtime not found")
+        return engine.preflight_profile(
+            str(payload.get("model_path", "")),
+            runtime,
+            tensor_parallel_size=int(payload.get("tensor_parallel_size") or 1),
+            pipeline_parallel_size=int(payload.get("pipeline_parallel_size") or 1),
+            draft_model_path=payload.get("draft_model_path") or None,
+            enforce_eager=bool(payload.get("enforce_eager", False)),
+        )
+
+    @admin.post("/profiles/quick-launch")
+    def profile_quick_launch(payload: dict):
+        from .catalog import create_auto_profile
+
+        model_id = payload.get("model_id")
+        if not model_id and payload.get("model_path"):
+            model = models.inspect_model(str(payload["model_path"]))
+            model_id = model["id"]
+        if not model_id:
+            raise ValueError("Select a model or provide model_path")
+        profile = create_auto_profile(
+            str(model_id),
+            runtime_id=payload.get("runtime_id") or None,
+            tensor_parallel_size=payload.get("tensor_parallel_size"),
+            gpu_uuids=payload.get("gpu_uuids"),
+        )
+        runtime = db.get("runtimes", profile["runtime_id"], {})
+        preflight = engine.preflight_profile(
+            profile["model_path"],
+            runtime,
+            tensor_parallel_size=profile["tensor_parallel_size"],
+            enforce_eager=profile.get("enforce_eager", False),
+        )
+        result = {"profile": profile, "preflight": preflight}
+        if payload.get("start"):
+            result["job"] = create_job("start_model", {"profile_id": profile["id"]})
+        return result
+
     @admin.get("/profiles/{id}/command")
     def profile_command(id: str):
         data = db.get("profiles", id)
@@ -760,6 +826,20 @@ def create_app() -> FastAPI:
                 if request.app.state.listen_host == "0.0.0.0" else []
             ),
         }
+
+    @admin.get("/inference/onecat-status")
+    def inference_onecat_status():
+        import httpx
+
+        data = engine.private_state()
+        if not data or data.get("state") != "ready":
+            return {"available": False, "status": data.get("onecat_status") if data else None}
+        with httpx.Client(timeout=2, trust_env=False) as client:
+            live = engine.read_onecat_status(data, client)
+        if live is not None:
+            return {"available": True, "status": live}
+        cached = data.get("onecat_status")
+        return {"available": cached is not None, "status": cached}
 
     @admin.post("/inference/load")
     def load(payload: dict):

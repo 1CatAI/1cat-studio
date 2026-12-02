@@ -371,11 +371,103 @@ def launch_defaults(repo, model_id=None, *, devices=None):
     }
 
 
+def create_auto_profile(model_id, *, runtime_id=None, tensor_parallel_size=None, gpu_uuids=None):
+    """Create a zero-config launch profile powered by 1Cat-vLLM auto-profile."""
+    from .schemas import Profile
+
+    model = db.get("models", model_id, {})
+    if not model or not model.get("path"):
+        raise ValueError("Model not found")
+    if model.get("role") == "draft":
+        raise ValueError("A companion draft has no independent chat launch profile")
+    if runtime_id:
+        runtime = db.get("runtimes", runtime_id, {})
+    else:
+        validated = newest_first(
+            r for r in db.all_records("runtimes") if r.get("validated")
+        )
+        bridge_ready = [
+            r
+            for r in validated
+            if ((r.get("capabilities") or {}).get("studio_bridge") or {}).get(
+                "zero_env_auto_profile"
+            )
+        ]
+        runtime = (bridge_ready or validated)[0] if (bridge_ready or validated) else {}
+    if not runtime or not runtime.get("validated"):
+        raise ValueError("Install or import a validated 1Cat-vLLM runtime first")
+    devices = gpu.snapshot()["gpus"]
+    if not devices:
+        raise ValueError("未检测到 NVIDIA GPU / No NVIDIA GPU detected")
+    if gpu_uuids:
+        selected = [d for d in devices if d["uuid"] in set(gpu_uuids)]
+        if len(selected) != len(gpu_uuids):
+            raise ValueError("Selected GPU UUIDs are unavailable")
+    else:
+        sm70 = [d for d in devices if d.get("compute_capability") == [7, 0]]
+        pool = sm70 or devices
+        wanted = int(tensor_parallel_size or len(pool))
+        # Use power-of-two TP widths up to the available GPU count when auto-sizing.
+        if tensor_parallel_size is None:
+            power = 1
+            while power * 2 <= len(pool):
+                power *= 2
+            wanted = power
+        selected = sorted(pool, key=lambda d: d["index"])[: max(1, min(wanted, len(pool)))]
+    has_zero_env = bool(
+        ((runtime.get("capabilities") or {}).get("studio_bridge") or {}).get("zero_env_auto_profile")
+    )
+    safe_alias = re.sub(r"[^a-zA-Z0-9_./:-]+", "-", model["name"]).strip("-") or "onecat-model"
+    profile_id = (
+        "auto-"
+        + hashlib.sha256((model_id + ":" + runtime["id"]).encode()).hexdigest()[:24]
+    )
+    existing = next(
+        (
+            p
+            for p in db.all_records("profiles")
+            if p.get("source") == "auto-default"
+            and p.get("model_path") == model["path"]
+            and p.get("runtime_id") == runtime["id"]
+        ),
+        None,
+    )
+    if existing:
+        return existing
+    profile = Profile(
+        id=profile_id,
+        name=model["name"] + " · 自动配置",
+        model_path=model["path"],
+        runtime_id=runtime["id"],
+        served_model_name=safe_alias[:100],
+        gpu_uuids=[d["uuid"] for d in selected],
+        portable_gpu_binding=True,
+        tensor_parallel_size=len(selected),
+        dtype="half" if any(d.get("compute_capability") == [7, 0] for d in selected) else "auto",
+        auto_profile=has_zero_env,
+        source="auto-default",
+    ).model_dump()
+    db.put("profiles", profile_id, profile)
+    if not model.get("default_profile_id"):
+        db.patch("models", model_id, {"default_profile_id": profile_id})
+    return profile
+
+
 def create_default_profile(model_id):
     from .schemas import Profile
 
     model = db.get("models", model_id, {})
     if not model.get("catalog_id"):
+        validated = [
+            r
+            for r in db.all_records("runtimes")
+            if r.get("validated")
+            and ((r.get("capabilities") or {}).get("studio_bridge") or {}).get(
+                "zero_env_auto_profile"
+            )
+        ]
+        if validated and model.get("path"):
+            return create_auto_profile(model_id)
         raise ValueError("This local model has no verified default launch recipe")
     defaults = launch_defaults(model["catalog_id"], model_id)
     if not defaults["can_create"]:

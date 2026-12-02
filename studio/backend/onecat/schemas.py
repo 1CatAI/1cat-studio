@@ -89,6 +89,7 @@ class Profile(StrictModel):
     enforce_eager: bool = False
     enable_prefix_caching: bool = True
     speculative_config: dict | None = None
+    auto_profile: bool = False
     extra_args: list[str] = Field(default_factory=list)
     default_sampling: dict = Field(
         default_factory=lambda: {

@@ -50,7 +50,7 @@ def deployment() -> dict:
         manifest = json.loads(path.read_text())
         if manifest.get("format") == "onecat-studio-linux-v1":
             return {
-                "mode": "package",
+                "mode": "deb" if manifest.get("install_method") == "deb" else "package",
                 "version": manifest["version"],
                 "source_commit": manifest.get("source_commit"),
                 "sequence": manifest.get("sequence", 0),
@@ -179,6 +179,11 @@ def start(manifest: dict, *, port: int, switch_to_release: bool = False) -> dict
     if not protocol.supported_host():
         raise ValueError("OTA currently supports Linux x86_64")
     current = deployment()
+    if current["mode"] == "deb":
+        raise ValueError(
+            "当前由 Ubuntu DEB 包安装，请通过新版本 .deb 或 apt 升级 / "
+            "Installed via Ubuntu .deb package; upgrade using apt or the new .deb package"
+        )
     if current["mode"] == "source" and not switch_to_release:
         raise ValueError("Confirm switching from source to a published release")
     if manifest["version"] == current["version"] or manifest["sequence"] <= current["sequence"]:

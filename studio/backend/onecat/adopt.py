@@ -183,7 +183,163 @@ def adopt_service(unit: str) -> dict:
     return {"runtime_id": runtime["id"], "profile_id": profile["id"], "model_id": model["id"]}
 
 
+def attach_from_env() -> dict | None:
+    """Auto-bind to a running 1Cat-vLLM server when launched as its companion Studio.
+
+    Triggered by ``ONECAT_STUDIO_ATTACH_PORT`` (set by ``vllm serve``'s
+    ``CompanionStudioManager``). Pulls live model/hardware/acceleration metadata
+    from ``/v1/models`` and ``/v1/1cat/status`` without reloading weights.
+    """
+    raw_port = os.environ.get("ONECAT_STUDIO_ATTACH_PORT", "").strip()
+    if not raw_port:
+        return None
+    try:
+        port = int(raw_port)
+    except ValueError:
+        return None
+    if port <= 0:
+        return None
+
+    pid = int(os.environ.get("ONECAT_STUDIO_ATTACH_PID", "0") or 0)
+    api_key = os.environ.get("ONECAT_STUDIO_ATTACH_API_KEY") or None
+    env_model_name = os.environ.get("ONECAT_STUDIO_ATTACH_MODEL", "").strip()
+    env_model_path = os.environ.get("ONECAT_STUDIO_ATTACH_MODEL_PATH", "").strip()
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+    with httpx.Client(timeout=3, trust_env=False) as client:
+        try:
+            health = client.get(f"http://127.0.0.1:{port}/health", headers=headers)
+            if not health.is_success:
+                return None
+            models_resp = client.get(f"http://127.0.0.1:{port}/v1/models", headers=headers)
+            if not models_resp.is_success:
+                return None
+            reported = models_resp.json().get("data", [])
+        except (httpx.HTTPError, ValueError, TypeError):
+            return None
+
+        served_name = env_model_name or (reported[0]["id"] if reported else "1cat-model")
+        onecat_status = engine.read_onecat_status({"port": port, "api_key": api_key}, client)
+        acceleration = engine.read_acceleration({"port": port, "api_key": api_key}, client)
+
+    model_meta = (onecat_status or {}).get("model") or {}
+    model_path = str(model_meta.get("model") or env_model_path or served_name)
+    raw_gpu_uuids = list((onecat_status or {}).get("gpu_uuids") or [])
+    tp = int(model_meta.get("tensor_parallel_size") or max(1, len(raw_gpu_uuids)))
+    if len(raw_gpu_uuids) >= tp:
+        gpu_uuids = raw_gpu_uuids[:tp]
+    else:
+        gpu_uuids = []
+    spec_meta = model_meta.get("speculative")
+    spec_cfg = dict(spec_meta) if isinstance(spec_meta, dict) else None
+
+    process_created = time.time()
+    if pid > 0:
+        try:
+            process_created = psutil.Process(pid).create_time()
+        except psutil.Error:
+            pid = 0
+
+    display_name = Path(model_path).name or served_name
+    if Path(model_path).is_dir() and (Path(model_path) / "config.json").is_file():
+        try:
+            models.inspect_model(model_path)
+        except Exception:
+            pass
+
+    runtime_id = "attached-vllm"
+    attach_python = ""
+    if pid > 0:
+        try:
+            cmdline = psutil.Process(pid).cmdline()
+            if cmdline:
+                attach_python = cmdline[0]
+        except psutil.Error:
+            pass
+    db.put(
+        "runtimes",
+        runtime_id,
+        {
+            "id": runtime_id,
+            "name": "Attached 1Cat-vLLM",
+            "source": "adopted",
+            "python_path": attach_python,
+            "environment": {},
+            "capabilities": {
+                "prompt_token_details": True,
+                "studio_bridge": {
+                    "schema_version": "1cat-studio-bridge/v1",
+                    "zero_env_auto_profile": True,
+                    "preflight_admission": True,
+                    "status_endpoint": "/v1/1cat/status",
+                },
+            },
+        },
+    )
+
+    raw_dtype = str(model_meta.get("dtype") or "half").replace("torch.", "").lower()
+    mapped_dtype = (
+        "half"
+        if raw_dtype in {"float16", "fp16", "half"}
+        else (raw_dtype if raw_dtype in {"bfloat16", "auto"} else "half")
+    )
+    profile_id = f"attached-vllm-{port}"
+    profile = {
+        "id": profile_id,
+        "name": f"{display_name} (Attached)",
+        "runtime_id": runtime_id,
+        "source": "adopted",
+        "model_path": model_path,
+        "served_model_name": served_name,
+        "gpu_uuids": gpu_uuids,
+        "tensor_parallel_size": tp,
+        "dtype": mapped_dtype,
+        "quantization": model_meta.get("quantization"),
+        "kv_cache_dtype": str(model_meta.get("kv_cache_dtype") or "auto"),
+        "max_model_len": int(model_meta.get("max_model_len") or 32768),
+        "max_num_batched_tokens": 4096,
+        "max_num_seqs": DEFAULT_MAX_NUM_SEQS,
+        "gpu_memory_utilization": 0.85,
+        "attention_backend": "FLASH_ATTN_V100",
+        "enforce_eager": False,
+        "enable_prefix_caching": bool(model_meta.get("enable_prefix_caching", True)),
+        "tool_calling": bool(model_meta.get("enable_auto_tool_choice", False)),
+        "tool_parser": str(model_meta.get("tool_call_parser") or "qwen3_coder"),
+        "speculative_config": spec_cfg,
+        "auto_profile": True,
+        "extra_args": [],
+    }
+    db.put("profiles", profile_id, profile)
+    active = {
+        "state": "ready",
+        "phase": "ready",
+        "pid": pid or None,
+        "process_created": process_created,
+        "port": port,
+        "api_key": api_key,
+        "profile_id": profile_id,
+        "profile": profile,
+        "identity": engine.identity(profile),
+        "runtime_id": runtime_id,
+        "started_at": process_created,
+        "ready_at": time.time(),
+        "last_request_at": time.time(),
+        "health_failures": 0,
+        "attached_by_vllm": True,
+        "acceleration": acceleration,
+        "onecat_status": onecat_status,
+    }
+    db.put("engine", "active", active)
+    return active
+
+
 def reconcile():
+    if os.environ.get("ONECAT_STUDIO_ATTACH_PORT"):
+        current = engine.status()
+        target_port = int(os.environ.get("ONECAT_STUDIO_ATTACH_PORT", "0") or 0)
+        if current.get("state") != "ready" or current.get("port") != target_port:
+            attach_from_env()
+        return
     state = engine.status()
     if (
         state.get("adopted_service")

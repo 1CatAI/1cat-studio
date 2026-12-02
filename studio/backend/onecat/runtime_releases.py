@@ -26,6 +26,8 @@ REPOSITORY = "1CatAI/1Cat-vLLM"
 RELEASES_URL = f"https://github.com/{REPOSITORY}/releases"
 API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases"
 DEFAULT_RELEASE_PROXY = "https://ghfast.top"
+DEFAULT_MIRROR_CATALOG_URL = "http://211.154.19.149:8089/onecat/runtimes/index.json"
+MIRROR_CATALOG_FORMAT = "onecat-runtimes-v1"
 CACHE_SECONDS = 900
 RETRY_SECONDS = 60
 _refresh_lock = threading.Lock()
@@ -43,6 +45,30 @@ def asset_url(url: str, name: str) -> bool:
         and parsed.path.startswith(f"/{REPOSITORY}/releases/download/")
         and unquote(parsed.path.rsplit("/", 1)[-1]) == name
     )
+
+
+def mirror_asset_url(url: str, name: str) -> bool:
+    parsed = urlsplit(url)
+    return (
+        parsed.scheme in {"https", "http"}
+        and bool(parsed.hostname)
+        and parsed.username is None
+        and parsed.password is None
+        and not parsed.fragment
+        and "/" not in name
+        and "\\" not in name
+        and not any(char.isspace() for char in url)
+        and unquote(parsed.path.rsplit("/", 1)[-1]) == name
+    )
+
+
+def mirror_catalog_url() -> str:
+    raw = os.environ.get("ONECAT_RUNTIME_CATALOG_URL", DEFAULT_MIRROR_CATALOG_URL).strip()
+    if not raw:
+        return ""
+    from .update_protocol import validate_url
+
+    return validate_url(raw)
 
 
 def wheel_download_url(url: str) -> str:
@@ -63,6 +89,20 @@ def wheel_download_url(url: str) -> str:
             "ONECAT_RUNTIME_RELEASE_PROXY must be an HTTPS URL without credentials, query, or fragment"
         )
     return f"{proxy}/{url}"
+
+
+def wheel_download_urls(asset: dict) -> list[str]:
+    """Return ordered download URLs for an asset: domestic mirror -> proxy -> direct."""
+    urls: list[str] = []
+    mirror = str(asset.get("mirror_url") or "").strip()
+    if mirror and mirror_asset_url(mirror, asset["name"]):
+        urls.append(mirror)
+    primary = wheel_download_url(asset["url"])
+    if primary not in urls:
+        urls.append(primary)
+    if asset["url"] not in urls:
+        urls.append(asset["url"])
+    return urls
 
 
 def wheel_info(name: str) -> dict | None:
@@ -275,7 +315,96 @@ def github_page(page: int) -> list[dict]:
     return entries
 
 
-def fetch_releases() -> list[dict]:
+def verify_mirror_catalog(payload: dict, keys: dict | None = None) -> list[dict]:
+    """Validate a domestic runtime catalog (signed with Studio's Ed25519 key)."""
+    import base64
+
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    from . import update_protocol as protocol
+
+    if payload.get("format") != MIRROR_CATALOG_FORMAT:
+        raise ValueError("Unsupported domestic runtime catalog format")
+    trusted = keys if keys is not None else json.loads(protocol.KEYS.read_text())
+    try:
+        public = base64.b64decode(trusted[payload["key_id"]], validate=True)
+        signature = base64.b64decode(payload["signature"], validate=True)
+        Ed25519PublicKey.from_public_bytes(public).verify(signature, protocol.canonical(payload))
+    except (KeyError, TypeError, ValueError, InvalidSignature) as error:
+        raise ValueError("Domestic runtime catalog signature verification failed") from error
+    items = payload.get("items")
+    if not isinstance(items, list) or not items:
+        raise ValueError("Domestic runtime catalog has no release entries")
+    validated = []
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        row = copy.deepcopy(raw)
+        assets = row.get("assets")
+        if not isinstance(assets, list) or not assets:
+            continue
+        clean_assets = []
+        valid = True
+        for asset in assets:
+            if not isinstance(asset, dict):
+                valid = False
+                break
+            info = wheel_info(str(asset.get("name") or ""))
+            sha = str(asset.get("sha256") or "").lower()
+            if (
+                not info
+                or not re.fullmatch(r"[a-f0-9]{64}", sha)
+                or not asset_url(str(asset.get("url") or ""), str(asset["name"]))
+            ):
+                valid = False
+                break
+            entry = {**info, **asset, "sha256": sha}
+            if entry.get("mirror_url") and not mirror_asset_url(
+                str(entry["mirror_url"]), entry["name"]
+            ):
+                entry.pop("mirror_url", None)
+            clean_assets.append(entry)
+        if not valid or not clean_assets:
+            continue
+        main = clean_assets[0]
+        row.setdefault("tag", "v" + str(row["version"]))
+        row.setdefault("title", "1Cat-vLLM " + str(row["version"]))
+        row.setdefault("evidence", f"{RELEASES_URL}/tag/{row['tag']}")
+        row.setdefault("prerelease", False)
+        row["python"] = row.get("python") or main["python"]
+        row["platforms"] = row.get("platforms") or main["platforms"]
+        row["platform"] = row.get("platform") or row["platforms"][0]
+        row.setdefault("compute_capabilities", [[7, 0]])
+        row["assets"] = clean_assets
+        row["url"] = main["url"]
+        row["sha256"] = main["sha256"]
+        row["bytes"] = sum(int(a.get("bytes") or 0) for a in clean_assets)
+        row.setdefault("problems", [])
+        row["source"] = "mirror"
+        validated.append(row)
+    if not validated:
+        raise ValueError("Domestic runtime catalog contains no valid releases")
+    return validated
+
+
+def fetch_mirror_releases() -> list[dict]:
+    url = mirror_catalog_url()
+    if not url:
+        raise ValueError("Domestic runtime catalog is disabled")
+    response = requests.get(
+        url,
+        headers={"User-Agent": "1Cat-Studio", "Cache-Control": "no-cache"},
+        timeout=(3, 8),
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict):
+        raise TypeError("Domestic runtime catalog is not a JSON object")
+    return verify_mirror_catalog(payload)
+
+
+def fetch_github_releases() -> list[dict]:
     rows = []
     for page in range(1, 11):
         entries = github_page(page)
@@ -297,6 +426,24 @@ def fetch_releases() -> list[dict]:
             break
     else:
         raise ValueError("Release list exceeds the supported page limit")
+    return rows
+
+
+def fetch_releases() -> list[dict]:
+    mirror_error = None
+    rows: list[dict] = []
+    if mirror_catalog_url():
+        try:
+            rows = fetch_mirror_releases()
+        except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+            mirror_error = error
+    if not rows:
+        try:
+            rows = fetch_github_releases()
+        except Exception:
+            if mirror_error is not None:
+                raise
+            raise
 
     # Release publication time alone is not version order (older tags can be republished).
     def ordering(row):
@@ -316,13 +463,14 @@ def bundled_releases() -> list[dict]:
     for release in RELEASES:
         row = copy.deepcopy(release)
         name = row["url"].rsplit("/", 1)[-1]
+        size = int(row.get("bytes") or 0)
         row.update(
             tag="v" + row["version"],
             title="1Cat-vLLM " + row["version"],
             evidence=f"{RELEASES_URL}/tag/v{row['version']}",
             platforms=[row["platform"]],
             prerelease=False,
-            bytes=0,
+            bytes=size,
             problems=[],
             source="bundled",
             assets=[
@@ -331,7 +479,7 @@ def bundled_releases() -> list[dict]:
                     "name": name,
                     "url": row["url"],
                     "sha256": row["sha256"],
-                    "bytes": 0,
+                    "bytes": size,
                 }
             ],
         )
@@ -351,7 +499,7 @@ def catalog(*, force=False) -> dict:
                 rows = fetch_releases()
                 cached = {
                     "items": rows,
-                    "source": "github",
+                    "source": rows[0].get("source", "github") if rows else "github",
                     "checked_at": now,
                     "attempted_at": now,
                     "error": None,

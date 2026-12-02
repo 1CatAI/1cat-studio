@@ -47,6 +47,15 @@ RELEASE = {
 RELEASES = [
     {
         **RELEASE,
+        "id": "1cat-vllm-1.5.5",
+        "version": "1.5.5",
+        "url": "https://github.com/1CatAI/1Cat-vLLM/releases/download/v1.5.5/1cat_vllm-1.5.5+cu128-cp312-cp312-linux_x86_64.whl",
+        "sha256": "b86bb78787c08dcd686bf69d75898732cff698fd46a8eb48b36700eca4f4ffe1",
+        "bytes": 202345401,
+        "evidence": "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5",
+    },
+    {
+        **RELEASE,
         "id": "1cat-vllm-1.5.1",
         "version": "1.5.1",
         "url": "https://github.com/1CatAI/1Cat-vLLM/releases/download/v1.5.1/1cat_vllm-1.5.1-cp312-cp312-linux_x86_64.whl",
@@ -86,10 +95,17 @@ for name in ['1cat-vllm','vllm']:
  try: distributions[name]=importlib.metadata.version(name)
  except importlib.metadata.PackageNotFoundError: pass
 sm70_profiles={}
+studio_bridge={}
 if (root/'sm70_profiles/profile.py').is_file():
  try:
   from vllm.sm70_profiles import PROFILE_NAME, load_profile
   sm70_profiles[PROFILE_NAME]=load_profile()
+ except (ImportError, AttributeError, OSError, ValueError):
+  pass
+if (root/'sm70_profiles/__init__.py').is_file():
+ try:
+  from vllm.sm70_profiles import studio_capabilities as sm70_studio_capabilities
+  studio_bridge=sm70_studio_capabilities()
  except (ImportError, AttributeError, OSError, ValueError):
   pass
 creative_fastpath={}
@@ -103,7 +119,7 @@ print('ONECAT_RUNTIME='+json.dumps({'python_version':sys.version.split()[0],
  'distributions':distributions,
  'torch_version':torch.__version__,'cuda_version':torch.version.cuda,
  'source_path':str(root),'source_fingerprints':fingerprints,'native_files':native,
- 'h3_fastpath':creative_fastpath,'sm70_profiles':sm70_profiles}))
+ 'h3_fastpath':creative_fastpath,'sm70_profiles':sm70_profiles,'studio_bridge':studio_bridge}))
 """
 
 
@@ -213,6 +229,16 @@ def inspect_runtime(record: dict) -> dict:
     return record
 
 
+def _needs_studio_bridge_refresh(capabilities: dict) -> bool:
+    if "studio_bridge" in capabilities:
+        return False
+    raw = str(capabilities.get("distribution_version") or "")
+    try:
+        return Version(raw) >= Version("1.5.5")
+    except Exception:
+        return False
+
+
 def refresh_incomplete_metadata() -> list[str]:
     """Backfill runtime capabilities imported by older Studio builds."""
     refreshed = []
@@ -222,6 +248,7 @@ def refresh_incomplete_metadata() -> list[str]:
             capabilities.get("distribution_version")
             and "prompt_token_details" in capabilities
             and "sm70_profiles" in capabilities
+            and not _needs_studio_bridge_refresh(capabilities)
         ):
             continue
         try:
@@ -420,6 +447,115 @@ def find_uv() -> str | None:
     return shutil.which("uv", path=str(Path(sys.executable).parent)) or shutil.which("uv")
 
 
+def domestic_mirrors_enabled() -> bool:
+    return os.environ.get("ONECAT_DOMESTIC_MIRRORS", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+
+
+def _split_urls(raw: str) -> list[str]:
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def torch_index_urls(cuda: str) -> list[str]:
+    tag = "cu" + cuda.replace(".", "")
+    official = f"https://download.pytorch.org/whl/{tag}"
+    urls: list[str] = []
+    if configured := os.environ.get("ONECAT_TORCH_INDEX_URL", "").strip():
+        urls.extend(_split_urls(configured))
+    elif domestic_mirrors_enabled():
+        urls.append(f"https://mirrors.nju.edu.cn/pytorch/whl/{tag}")
+    if official not in urls:
+        urls.append(official)
+    return urls
+
+
+def pypi_index_urls() -> list[str]:
+    official = "https://pypi.org/simple"
+    urls: list[str] = []
+    if configured := os.environ.get("ONECAT_PYPI_INDEX_URL", "").strip():
+        urls.extend(_split_urls(configured))
+    elif domestic_mirrors_enabled():
+        urls.extend(
+            [
+                "https://pypi.tuna.tsinghua.edu.cn/simple",
+                "https://mirrors.aliyun.com/pypi/simple",
+            ]
+        )
+    if official not in urls:
+        urls.append(official)
+    return urls
+
+
+def find_bundled_python(requested_version: str) -> Path | None:
+    """Reuse Studio's bundled standalone Python to avoid GitHub python-build-standalone downloads."""
+    target_bin = f"python{requested_version}"
+    candidates: list[Path] = []
+    if configured := os.environ.get("ONECAT_BUNDLED_PYTHON_DIR", "").strip():
+        candidates.append(Path(configured).expanduser())
+    candidates.append(Path(__file__).resolve().parents[3] / "python")
+    candidates.append(Path("/opt/onecat-studio/python"))
+    for base in candidates:
+        if not base.is_dir():
+            continue
+        for hit in sorted(base.glob(f"*/bin/{target_bin}")):
+            if hit.is_file() and os.access(hit, os.X_OK):
+                return hit
+        direct = base / "bin" / target_bin
+        if direct.is_file() and os.access(direct, os.X_OK):
+            return direct
+    return None
+
+
+def download_asset_with_fallback(job: Job, asset: dict, target: Path):
+    from . import runtime_releases
+
+    urls = runtime_releases.wheel_download_urls(asset)
+    last_error: Exception | None = None
+    for index, url in enumerate(urls):
+        try:
+            download_file(job, url, target, asset["sha256"])
+            return
+        except requests.RequestException as exc:
+            last_error = exc
+            if index + 1 < len(urls):
+                job.update(
+                    "downloading_runtime",
+                    detail=f"切换备用镜像下载 / Switching to fallback mirror ({index + 2}/{len(urls)})",
+                )
+    if last_error is not None:
+        raise last_error
+
+
+def run_pip_with_mirrors(
+    job: Job,
+    base_argv: list[str],
+    index_urls: list[str],
+    *,
+    env: dict,
+    cwd: Path,
+    stage: str,
+):
+    last_error: Exception | None = None
+    for index, index_url in enumerate(index_urls):
+        argv = [*base_argv, "--index-url", index_url]
+        try:
+            run_command(job, argv, env=env, cwd=cwd)
+            return
+        except RuntimeError as exc:
+            last_error = exc
+            if index + 1 < len(index_urls):
+                job.update(
+                    stage,
+                    detail=f"切换备用软件源 / Switching package mirror ({index + 2}/{len(index_urls)})",
+                )
+    if last_error is not None:
+        raise last_error
+
+
 def install(job: Job):
     from . import gpu, runtime_releases
 
@@ -431,7 +567,10 @@ def install(job: Job):
     problems = runtime_releases.availability(release, gpu.snapshot()["gpus"])
     if problems:
         raise ValueError("; ".join(problems))
-    if not re.fullmatch(r"(?:github-\d+-[a-f0-9]{12}|1cat-vllm-[\d.]+)", release["id"]):
+    if not re.fullmatch(
+        r"(?:github-\d+-[a-f0-9]{12}|mirror-[a-zA-Z0-9._-]+-[a-f0-9]{12}|1cat-vllm-[\d.]+)",
+        release["id"],
+    ):
         raise ValueError("Invalid runtime identifier")
     root = state_root() / "runtimes"
     root.mkdir(exist_ok=True)
@@ -493,26 +632,34 @@ def install(job: Job):
                 with wheel.open("rb") as stream:
                     cached = hashlib.file_digest(stream, "sha256").hexdigest() == asset["sha256"]
             if not cached:
-                download_file(
-                    job, runtime_releases.wheel_download_url(asset["url"]), wheel, asset["sha256"]
-                )
+                download_asset_with_fallback(job, asset, wheel)
             paths.append(wheel)
         env = {**os.environ, "UV_PYTHON_INSTALL_DIR": str(folder / "python")}
         # Installation subprocesses must not inherit another inference checkout or environment.
         for name in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"):
             env.pop(name, None)
         job.update("installing_python", 0, bytes_per_second=None)
-        run_command(
-            job, [uv, "python", "install", "--no-bin", release["python"]], env=env, cwd=folder
-        )
-        found = subprocess.run(
-            [uv, "python", "find", "--managed-python", release["python"]],
-            env=env,
-            text=True,
-            capture_output=True,
-            check=True,
-            timeout=60,
-        ).stdout.strip()
+        bundled_python = find_bundled_python(release["python"])
+        if bundled_python is not None:
+            local_python_root = folder / "python"
+            bundled_dist = bundled_python.parents[1]
+            target_dist = local_python_root / bundled_dist.name
+            if not target_dist.exists():
+                local_python_root.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(bundled_dist, target_dist, symlinks=True)
+            found = str(target_dist / "bin" / bundled_python.name)
+        else:
+            run_command(
+                job, [uv, "python", "install", "--no-bin", release["python"]], env=env, cwd=folder
+            )
+            found = subprocess.run(
+                [uv, "python", "find", "--managed-python", release["python"]],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=60,
+            ).stdout.strip()
         version = subprocess.run(
             [found, "-c", "import platform; print(platform.python_version())"],
             env=env,
@@ -552,7 +699,7 @@ def install(job: Job):
             "\n".join(f"{name}=={version}" for name, version in pinned.items()) + "\n"
         )
         job.update("installing_torch", 0)
-        run_command(
+        run_pip_with_mirrors(
             job,
             [
                 uv,
@@ -561,14 +708,14 @@ def install(job: Job):
                 "--python",
                 str(python),
                 *[f"{name}=={version}" for name, version in pinned.items()],
-                "--index-url",
-                "https://download.pytorch.org/whl/cu" + release["cuda"].replace(".", ""),
             ],
+            torch_index_urls(release["cuda"]),
             env=env,
             cwd=folder,
+            stage="installing_torch",
         )
         job.update("installing_dependencies", 0)
-        run_command(
+        run_pip_with_mirrors(
             job,
             [
                 uv,
@@ -580,8 +727,10 @@ def install(job: Job):
                 str(constraints),
                 *map(str, paths),
             ],
+            pypi_index_urls(),
             env=env,
             cwd=folder,
+            stage="installing_dependencies",
         )
         job.update("validating", 0)
         record = inspect_runtime(

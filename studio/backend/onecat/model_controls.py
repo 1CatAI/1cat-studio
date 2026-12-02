@@ -182,7 +182,19 @@ def choices(agent: bool = False) -> dict:
                 except ValueError as error:
                     reason = str(error)
             else:
-                reason = "缺少适配此模型的启动配置 / No compatible launch recipe for this model"
+                from . import gpu
+
+                has_zero_env = any(
+                    r.get("validated")
+                    and ((r.get("capabilities") or {}).get("studio_bridge") or {}).get(
+                        "zero_env_auto_profile"
+                    )
+                    for r in db.all_records("runtimes")
+                )
+                if not agent and has_zero_env and gpu.snapshot().get("gpus"):
+                    can_default = True
+                else:
+                    reason = "缺少适配此模型的启动配置 / No compatible launch recipe for this model"
         items.append(
             {
                 "id": model["id"],
