@@ -131,6 +131,11 @@ const setupRoute = createRoute({
   path: "/setup",
   component: SetupPage,
 });
+const loginRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/login",
+  component: HomeEntry,
+});
 const router = createRouter({
   routeTree: rootRoute.addChildren([
     indexRoute,
@@ -143,6 +148,7 @@ const router = createRouter({
     serviceRoute,
     settingsRoute,
     setupRoute,
+    loginRoute,
   ]),
   defaultNotFoundComponent: () => (
     <div className="oc-empty">
