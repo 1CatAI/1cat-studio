@@ -682,6 +682,9 @@ def validate_profile(profile: dict) -> tuple[dict, dict]:
 
 def launch(command: list[str], runtime: dict, profile: dict, logfile: Path) -> dict:
     """Use a separate systemd cgroup in installed Linux sessions; process groups in development."""
+    default_cwd = state_root() / "cache" / runtime["id"]
+    default_cwd.mkdir(parents=True, exist_ok=True)
+    effective_cwd = runtime.get("working_directory") or str(default_cwd)
     probe = (
         subprocess.run(
             ["systemctl", "--user", "show-environment"],
@@ -702,7 +705,7 @@ def launch(command: list[str], runtime: dict, profile: dict, logfile: Path) -> d
                 {
                     "argv": command,
                     "env": runtime_env(runtime, profile),
-                    "cwd": runtime.get("working_directory"),
+                    "cwd": effective_cwd,
                 }
             )
         )
@@ -751,7 +754,7 @@ def launch(command: list[str], runtime: dict, profile: dict, logfile: Path) -> d
     with logfile.open("wb") as output:
         process = subprocess.Popen(
             command,
-            cwd=runtime.get("working_directory") or None,
+            cwd=effective_cwd,
             env=runtime_env(runtime, profile),
             stdout=output,
             stderr=subprocess.STDOUT,

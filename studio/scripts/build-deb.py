@@ -127,6 +127,7 @@ Wants=network-online.target
 Type=simple
 User=onecat
 Group=onecat
+WorkingDirectory=/var/lib/onecat-studio-data
 Environment=HOME=/var/lib/onecat-studio-data
 Environment=ONECAT_STUDIO_HOME=/var/lib/onecat-studio-data
 Environment=ONECAT_STUDIO_PREFIX=/opt/onecat-studio
