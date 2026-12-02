@@ -33,7 +33,8 @@ DEFAULT_ENV_FILE = """# 1Cat Studio system configuration
 # Changes here are preserved across .deb upgrades.
 
 # Data directory (SQLite DB, downloaded models, 1Cat-vLLM runtimes, caches)
-ONECAT_STUDIO_HOME=/var/lib/onecat-studio
+# Kept separate from /var/lib/onecat-studio which is root-owned by onecat-gpu-helper.
+ONECAT_STUDIO_HOME=/var/lib/onecat-studio-data
 
 # Web & OpenAI-compatible API port (default: 8888)
 ONECAT_STUDIO_PORT=8888
@@ -126,8 +127,8 @@ Wants=network-online.target
 Type=simple
 User=onecat
 Group=onecat
-Environment=HOME=/var/lib/onecat-studio
-Environment=ONECAT_STUDIO_HOME=/var/lib/onecat-studio
+Environment=HOME=/var/lib/onecat-studio-data
+Environment=ONECAT_STUDIO_HOME=/var/lib/onecat-studio-data
 Environment=ONECAT_STUDIO_PREFIX=/opt/onecat-studio
 Environment=ONECAT_BUNDLED_PYTHON_DIR=/opt/onecat-studio/python
 Environment=ONECAT_DOMESTIC_MIRRORS=1
@@ -162,16 +163,21 @@ POSTINST_SCRIPT = """#!/usr/bin/env bash
 set -euo pipefail
 
 OPT_ROOT="/opt/onecat-studio"
-STATE_DIR="/var/lib/onecat-studio"
+STATE_DIR="/var/lib/onecat-studio-data"
+GPU_STATE_DIR="/var/lib/onecat-studio"
 SERVICE_USER="onecat"
 
 if [[ "${1:-}" != "configure" ]]; then
   exit 0
 fi
 
-# 1. Create dedicated system user & state directory
+# 1. Create dedicated system user & Studio data directory
+# Keep /var/lib/onecat-studio strictly root-owned (0700) for onecat-gpu-helper.
+install -d -m 0700 -o root -g root "$GPU_STATE_DIR"
 if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
   useradd --system --user-group --home-dir "$STATE_DIR" --create-home --shell /usr/sbin/nologin "$SERVICE_USER"
+else
+  usermod --home "$STATE_DIR" "$SERVICE_USER" >/dev/null 2>&1 || true
 fi
 for grp in video render; do
   if getent group "$grp" >/dev/null 2>&1; then
@@ -233,7 +239,7 @@ if [[ "${1:-}" == "purge" ]]; then
   rm -f /etc/sudoers.d/onecat-studio /etc/apparmor.d/onecat-studio-agent \
         /usr/local/libexec/onecat-gpu-helper /usr/local/libexec/onecat-agent-bwrap
   rm -rf /etc/onecat-studio
-  echo "1Cat Studio purged. Model/runtime data in /var/lib/onecat-studio was kept; remove manually if desired."
+  echo "1Cat Studio purged. Model/runtime data in /var/lib/onecat-studio-data was kept; remove manually if desired."
 fi
 """
 
