@@ -725,6 +725,8 @@ def install(job: Job):
                 str(python),
                 "--constraint",
                 str(constraints),
+                "--overrides",
+                str(constraints),
                 *map(str, paths),
             ],
             pypi_index_urls(),
