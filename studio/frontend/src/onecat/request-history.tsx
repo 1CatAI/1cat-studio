@@ -44,7 +44,13 @@ function missingMeasurement(
 
 export function RequestHistory({ data }: { data?: History }) {
   const t = useText();
-  const last = data?.items.find((r) => r.status === 200);
+  const last =
+    data?.items.find((r) => r.status === 200 && r.source !== "title") ||
+    data?.items.find((r) => r.status === 200);
+  const lastPrefill =
+    data?.items.find((r) => r.status === 200 && r.metrics?.prefill_tokens_s != null);
+  const lastDecode =
+    data?.items.find((r) => r.status === 200 && r.metrics?.decode_tokens_s != null);
   const chart =
     data?.items
       .filter((r) => r.metrics?.average_gpu_w != null)
@@ -73,13 +79,13 @@ export function RequestHistory({ data }: { data?: History }) {
         <div>
           <span>{t("最近一次 Prefill", "Latest prefill")}</span>
           <strong>
-            {format(last?.metrics.prefill_tokens_s, 1)} <small>tok/s</small>
+            {format(lastPrefill?.metrics.prefill_tokens_s, 1)} <small>tok/s</small>
           </strong>
         </div>
         <div>
           <span>{t("最近一次 Decode", "Latest decode")}</span>
           <strong>
-            {format(last?.metrics.decode_tokens_s, 2)} <small>tok/s</small>
+            {format(lastDecode?.metrics.decode_tokens_s, 2)} <small>tok/s</small>
           </strong>
         </div>
         <div>
