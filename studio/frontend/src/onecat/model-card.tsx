@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { BookOpen, Copy, Download, ExternalLink, LoaderCircle, RefreshCw, UsersRound, Star } from "lucide-react";
 import { Button } from "./ui";
 import { api, copyText, useQuery } from "./api";
@@ -52,10 +52,31 @@ export function ModelPublisherAvatar({ repo }: { repo?: string | null }) {
 }
 
 export function ModelIdentity({ repo, onOpen }: { repo: string; onOpen: (button: HTMLButtonElement) => void }) {
-  const { data } = useModelCard(repo);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(() => previews.has(repo) || typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    if (visible) return;
+    const node = hostRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "280px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visible]);
+  const { data } = useModelCard(visible ? repo : null);
   const t = useText();
   const publisher = repo.split("/")[0];
-  return <div className="oc-model-identity">
+  return <div className="oc-model-identity" ref={hostRef}>
     <button className="oc-model-publisher" onClick={event => onOpen(event.currentTarget)} aria-label={`${t("查看模型介绍", "About this model")} · ${repo}`}>
       <PublisherMark avatar={data?.publisher_avatar} />
       <span><strong>{publisher}</strong><small title={repo}>{repo}</small></span>

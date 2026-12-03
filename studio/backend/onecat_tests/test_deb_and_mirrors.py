@@ -548,3 +548,51 @@ def test_inkling2_mini_catalog_and_unified_runtime_ota_protocol():
     with pytest.raises(ValueError, match="signature"):
         protocol.verify(bad, keys={"test-key": pub_b64})
 
+
+def test_expanded_catalog_integrity_and_vram_estimation():
+    from onecat import catalog
+    from onecat.vram import estimate_vram
+
+    entries = catalog.directory()["entries"]
+    assert len(entries) >= 50
+
+    required_ids = {
+        "cyankiwi/Qwen3.8-27B-AWQ-INT4",
+        "KenDual3090tiNvlink/Qwen3.8-27B-INT8-W8A16-MTP",
+        "bottlecapai/ThinkingCap-Qwen3.8-27B-NVFP4",
+        "ProCreations/grug-v1.1-qwen-3.8-27b-mtp-awq-int4",
+        "Qwen/Qwen3.5-35B-A3B-FP8",
+        "cyankiwi/Qwen3.5-35B-A3B-AWQ-8bit",
+        "Ex0bit/Qwen3.6-35B-A3B-PRISM-NVFP4",
+        "dealignai/Qwen3.8-Flash-Next-CYBERSECURITY-NVFP4",
+        "Qwen/Qwen3.8-Flash-Next-FP8",
+        "QuantTrio/Qwen3.5-27B-Claude-4.6-Opus-Reasoning-Distilled-v2-AWQ",
+        "okwinds/Qwen3-30B-A3B-Instruct-2507-Int8-W8A16",
+        "okwinds/Qwen3-Coder-30B-A3B-Instruct-Int8-W8A16",
+    }
+    entry_ids = {e["id"] for e in entries}
+    assert required_ids.issubset(entry_ids)
+
+    gpus4x16 = [
+        {"uuid": f"GPU-{i}", "index": i, "compute_capability": [7, 0], "memory_total_mib": 16384}
+        for i in range(4)
+    ]
+    for e in entries:
+        assert e.get("files"), f"{e['id']} has empty files"
+        for f in e["files"]:
+            assert len(f["sha256"]) == 64
+        if e.get("role") == "target":
+            rec = e.get("recommended") or {}
+            est = estimate_vram(
+                catalog_id=e["id"],
+                devices=gpus4x16,
+                tensor_parallel_size=min(4, int(rec.get("tensor_parallel_size") or 4)),
+                max_model_len=int(rec.get("max_model_len") or 32768),
+                max_num_seqs=int(rec.get("max_num_seqs") or 4),
+                kv_cache_dtype=rec.get("kv_cache_dtype") or "auto",
+                gpu_memory_utilization=float(rec.get("gpu_memory_utilization") or 0.85),
+            )
+            assert est["weights_per_gpu_gb"] > 0
+            assert est["status"] in {"ok", "tight", "overflow"}
+
+
