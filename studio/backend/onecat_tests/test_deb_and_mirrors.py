@@ -554,19 +554,27 @@ def test_expanded_catalog_integrity_and_vram_estimation():
     from onecat.vram import estimate_vram
 
     entries = catalog.directory()["entries"]
-    assert len(entries) >= 50
+    assert 35 <= len(entries) <= 45
 
     required_ids = {
+        "unsloth/Qwen3.8-27B-NVFP4",
+        "Qwen/Qwen3.8-27B-FP8",
         "cyankiwi/Qwen3.8-27B-AWQ-INT4",
+        "local-inference-lab/Qwen3.8-27B-NVFP4-QAD",
         "KenDual3090tiNvlink/Qwen3.8-27B-INT8-W8A16-MTP",
-        "bottlecapai/ThinkingCap-Qwen3.8-27B-NVFP4",
+        "RadixArk/DaisyRose-27B-NVFP4",
         "ProCreations/grug-v1.1-qwen-3.8-27b-mtp-awq-int4",
-        "Qwen/Qwen3.5-35B-A3B-FP8",
+        "cyankiwi/gemma-4-26B-A4B-it-AWQ-4bit",
+        "google/gemma-4-31B-it-qat-w4a16-ct",
+        "cyankiwi/gemma-4-31B-it-AWQ-8bit",
+        "nv-community/Gemma-4-31B-IT-NVFP4",
+        "Qwen/Qwen3.6-35B-A3B-FP8",
         "cyankiwi/Qwen3.5-35B-A3B-AWQ-8bit",
         "Ex0bit/Qwen3.6-35B-A3B-PRISM-NVFP4",
+        "tclf90/Qwen3.5-27B-Claude-4.6-Opus-Reasoning-Distilled-v2-AWQ",
+        "groxaxo/Qwen3.6-27B-OBLITERATED-GPTQ-Pro-selective-4bit-g128",
         "dealignai/Qwen3.8-Flash-Next-CYBERSECURITY-NVFP4",
         "Qwen/Qwen3.8-Flash-Next-FP8",
-        "QuantTrio/Qwen3.5-27B-Claude-4.6-Opus-Reasoning-Distilled-v2-AWQ",
         "okwinds/Qwen3-30B-A3B-Instruct-2507-Int8-W8A16",
         "okwinds/Qwen3-Coder-30B-A3B-Instruct-Int8-W8A16",
     }

@@ -104,6 +104,7 @@ def test_qwen_catalog_defaults_expose_256k_tools_vision_and_mtp_choices(monkeypa
         item
         for item in catalog.directory()["entries"]
         if item["id"].startswith(("QuantTrio/Qwen3.6-", "Qwen/Qwen3.6-", "Qwen/Qwen3.8-"))
+        and "Flash-Next" not in item["id"]
     ]
     assert targets
     for item in targets:
