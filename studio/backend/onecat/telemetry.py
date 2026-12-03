@@ -62,7 +62,7 @@ def live(model_uuids: list[str], since: float = 0) -> dict:
         )
     return {
         **{k: v for k, v in current.items() if k != "monotonic"},
-        "stale": now - current.get("timestamp", 0) > 3,
+        "stale": now - current.get("timestamp", 0) > 5,
         "interval_ms": int(INTERVAL * 1000),
         "gpu_uuids": [d["uuid"] for d in current["gpus"]],
         "model_gpu_uuids": model_uuids,

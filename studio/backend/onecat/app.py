@@ -732,6 +732,7 @@ def create_app() -> FastAPI:
             "dtype",
             "attention_backend",
             "enable_prefix_caching",
+            "speculative_config",
         )
         if previous.get("auto_profile") and data.get("auto_profile"):
             edited_auto_field = any(

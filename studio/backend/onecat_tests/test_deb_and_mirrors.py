@@ -249,3 +249,78 @@ def test_parse_release_detects_pep440_plus_cu128_without_prose_cuda():
     assert len(rows) == 1
     assert rows[0]["cuda"] == "12.8"
     assert rows[0]["problems"] == []
+
+
+def test_local_qwen38_27b_exposes_dflash2_download_capability(tmp_path):
+    from onecat import catalog, db
+
+    model_dir = tmp_path / "Qwen3.8-27B-QUASAR-NVFP4"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "qwen3_5",
+                "architectures": ["Qwen3_5ForConditionalGeneration"],
+                "text_config": {
+                    "model_type": "qwen3_5_text",
+                    "hidden_size": 5120,
+                    "num_hidden_layers": 64,
+                },
+            }
+        )
+    )
+    runtime_id = "rt-155"
+    db.put(
+        "runtimes",
+        runtime_id,
+        {
+            "id": runtime_id,
+            "name": "1Cat-vLLM 1.5.5",
+            "validated": True,
+            "capabilities": {
+                "distributions": {"1cat-vllm": "1.5.5+cu128"},
+                "distribution_version": "1.5.5+cu128",
+            },
+        },
+    )
+    caps = catalog.capabilities(str(model_dir), runtime_id)
+    assert "dflash" in caps["accelerators"]
+    assert caps["draft_repo_id"] == "incoai/Qwen3.8-27B-DFlash2"
+    assert caps["draft_download_revision"] == "5cfe71fd56ed83d5ca27f04c1345cc7d862bbe4f"
+    assert caps["draft_local_path"] is None
+    assert (caps["draft_bytes"] or 0) > 3_000_000_000
+
+
+def test_recommendations_omit_smaller_card_chatter_but_keep_vram_exceedance():
+    from onecat import catalog
+
+    devices_16g = [
+        {
+            "uuid": f"GPU-00000000-0000-0000-0000-00000000000{i}",
+            "index": i,
+            "compute_capability": [7, 0],
+            "memory_total_mib": 16384,
+        }
+        for i in range(4)
+    ]
+    qwen27 = catalog.entry("QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4")
+    notes = catalog.recommendations(qwen27, devices=devices_16g)
+    assert not any("验证配置为每卡" in n or "Smaller cards" in n for n in notes)
+
+
+def test_telemetry_live_stale_window_is_five_seconds():
+    import time
+    from onecat import telemetry
+
+    telemetry.samples.clear()
+    telemetry.samples.append(
+        {
+            "available": True,
+            "timestamp": time.time() - 4.0,
+            "monotonic": time.monotonic() - 4.0,
+            "gpus": [{"uuid": "GPU-1", "power_w": 50.0, "memory_used_mib": 1000}],
+        }
+    )
+    snap = telemetry.live(["GPU-1"])
+    assert snap["stale"] is False
+    telemetry.samples.clear()

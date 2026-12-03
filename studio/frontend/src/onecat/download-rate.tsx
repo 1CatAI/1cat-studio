@@ -6,13 +6,15 @@ import { format, useText } from "./common";
 export function DownloadRate({ job, total = job.expected_bytes ?? 0 }: { job: Job; total?: number }) {
   const t = useText();
   const [now, setNow] = useState(Date.now);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState(0);
   const transferring = job.state === "running" && job.stage === "downloading" && !job.cancel_requested;
   const samples = useRef<{ time: number; bytes: number }[]>([]);
-  useEffect(() => { samples.current = []; }, [job.id, transferring]);
+  useEffect(() => { samples.current = []; setLastUpdatedAt(0); }, [job.id, transferring]);
   useEffect(() => {
     const time = job.updated_at;
     const bytes = job.downloaded_bytes;
     if (!transferring || time == null || bytes == null) return;
+    setLastUpdatedAt(Date.now());
     const window = samples.current.filter(s => time > s.time && time - s.time <= 20 && s.bytes <= bytes);
     samples.current = [...window, { time, bytes }];
   }, [job.id, transferring, job.updated_at, job.downloaded_bytes]);
@@ -27,7 +29,8 @@ export function DownloadRate({ job, total = job.expected_bytes ?? 0 }: { job: Jo
     job.stage === "downloading" &&
     !job.cancel_requested &&
     job.updated_at != null &&
-    Math.max(now, Date.now()) - job.updated_at * 1000 <= 5000 &&
+    lastUpdatedAt > 0 &&
+    Math.max(now, Date.now()) - lastUpdatedAt <= 8000 &&
     speed != null &&
     Number.isFinite(speed) &&
     speed >= 0;

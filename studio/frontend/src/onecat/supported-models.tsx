@@ -235,7 +235,6 @@ export function SupportedModels({
                   {item.recommendations.map(reasonText).join(" · ")}
                 </p>
               )}
-              <p className="oc-muted">{item.gpu?.count} GPU · {item.quantization}{item.recommended?.max_model_len ? ` · ${item.recommended.max_model_len / 1024}K ${t("上下文", "context")}` : ""}</p>
               {(downloading || item.job?.state === "failed" || item.job?.state === "cancelled") && <div className="oc-download-stage"><Phase phase={downloading ? job?.cancel_requested ? "cancelling" : job?.stage || "downloading" : item.model_id ? "downloaded" : item.job?.state || "available"} className="oc-download-phase">
               {downloading && (
                 <div className="oc-model-download" role="status">

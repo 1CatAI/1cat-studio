@@ -17,6 +17,14 @@ export function LiveGPUs({changes, devices, pending}: Props) {
   const {data, error} = useQuery<Live>("/api/gpu/live", 1000);
   const {data: decode, error: decodeError} = useQuery<DecodeAggregate>("/api/requests/aggregate?window_s=2", 1000);
   const [now, setNow] = useState(() => Date.now() / 1000);
+  const liveReceipt = useRef<{ data?: Live; at: number }>({ at: 0 });
+  if (data && data !== liveReceipt.current.data && data.available && !data.stale && !error) {
+    liveReceipt.current = { data, at: Date.now() / 1000 };
+  }
+  const decodeReceipt = useRef<{ data?: DecodeAggregate; at: number }>({ at: 0 });
+  if (decode && decode !== decodeReceipt.current.data && !decodeError) {
+    decodeReceipt.current = { data: decode, at: Date.now() / 1000 };
+  }
   const [selected, setSelected] = useState<string>();
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now() / 1000), 1000);
@@ -28,8 +36,10 @@ export function LiveGPUs({changes, devices, pending}: Props) {
   const other = assigned.length ? gpus.filter(g => !assigned.includes(g.uuid)) : [];
   const focus = gpus.find(g => g.uuid === selected);
   const ids = focus ? [focus.uuid] : assigned.length ? assigned : main.map(g => g.uuid);
-  const fresh = !!data?.available && !data.stale && !error && now - (data.timestamp || 0) < 3;
-  const rateFresh = decode && !decodeError && now - decode.at < 5;
+  // Compare against client receipt time rather than server wall clock so clock
+  // skew or brief public-tunnel jitter does not blink live telemetry off.
+  const fresh = !!data?.available && !data.stale && liveReceipt.current.at > 0 && now - liveReceipt.current.at < 6;
+  const rateFresh = !!decode && decodeReceipt.current.at > 0 && now - decodeReceipt.current.at < 8;
   function sum(values: (number | undefined | null)[]) {
     return values.length && values.every((v): v is number => v != null) ? values.reduce((a,b) => a+b, 0) : null;
   }

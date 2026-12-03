@@ -182,6 +182,8 @@ export function ProfileEditor({
     draft_download_revision?: string;
     draft_local_path?: string | null;
     draft_speculative_config?: Record<string, unknown>;
+    draft_bytes?: number | null;
+    draft_job_id?: string | null;
     reason?: string;
     tool_reason?: string;
     vision_reason?: string;
@@ -226,6 +228,7 @@ export function ProfileEditor({
   const dynamic = adaptiveMtp(specValue);
   const depthOptions = (caps?.mtp_token_options || [1, 2, 3, 4]).filter(count => !dynamic || count >= 3);
   function chooseDepth(count: number) {
+    setP((prev) => (prev.auto_profile ? { ...prev, auto_profile: false } : prev));
     const next = { ...specValue, num_speculative_tokens: count };
     // A legacy MTP4 profile may omit the policy. Increasing its fixed depth
     // to five must not silently activate the engine's adaptive default.
@@ -234,9 +237,10 @@ export function ProfileEditor({
       ? { ...next, sampling_policy: { ...policy, adaptive_mtp: "off" } } : next, null, 2));
   }
   function chooseAcceleration(method: string) {
+    setP((prev) => (prev.auto_profile ? { ...prev, auto_profile: false } : prev));
     if (method === "off") { setSpec(""); return; }
     if (method === "dflash") {
-      retryDraft();
+      setDraftError("");
       setSpec(JSON.stringify({ method, kv_cache_dtype: "auto", draft_sample_method: "probabilistic",
         ...caps?.draft_speculative_config, model: caps?.draft_local_path || "" }, null, 2));
       return;
@@ -247,6 +251,7 @@ export function ProfileEditor({
       ? { ...mtp, sampling_policy: { adaptive_mtp: "off" } } : mtp;
     setSpec(JSON.stringify(chosen, null, 2));
   }
+  const supportsDflash = !!caps?.accelerators.includes("dflash");
   const draftRepo = caps?.draft_repo_id;
   const revision = caps?.draft_download_revision;
   const draftPath = caps && "draft_local_path" in caps ? caps.draft_local_path : specValue?.model;
@@ -255,19 +260,15 @@ export function ProfileEditor({
   const [draftId, setDraftId] = useBrowserState<string | null>(
     "onecat:dflash-job:" + p.runtime_id + ":" + p.model_path, null);
   const [draftError, setDraftError] = useState("");
-  const { data: jobs, error: pollError } = useQuery<{ items: import("./api").Job[] }>(
-    needsDraft && draftId ? "/api/jobs" : null, 1000);
-  const job = jobs?.items.find(item => item.id === draftId);
-  const checked = useRef("");
+  const [startingDraft, setStartingDraft] = useState(false);
   useEffect(() => {
-    if (!needsDraft || !draftRepo || !revision || draftId || draftError) return;
-    let active = true;
-    mutation<import("./api").Job>("/api/hub/download", {
-      repo_id: draftRepo, revision, runtime_id: p.runtime_id,
-    }).then(result => { if (active) setDraftId(result.id); })
-      .catch(error => { if (active) setDraftError(String(error.message || error)); });
-    return () => { active = false; };
-  }, [needsDraft, draftRepo, revision, draftId, draftError, p.runtime_id, setDraftId]);
+    if (caps?.draft_job_id && !draftId) setDraftId(caps.draft_job_id);
+  }, [caps?.draft_job_id, draftId, setDraftId]);
+  const { data: jobs, error: pollError } = useQuery<{ items: import("./api").Job[] }>(
+    !draftPath && draftId ? "/api/jobs" : null, 1000);
+  const job = jobs?.items.find(item => item.id === draftId);
+  const draftDownloading = !!job && !["completed", "failed", "cancelled"].includes(job.state);
+  const checked = useRef("");
   useEffect(() => {
     if (job?.state === "completed" && checked.current !== job.id) {
       checked.current = job.id;
@@ -275,11 +276,26 @@ export function ProfileEditor({
     }
   }, [job?.id, job?.state]);
   const draftFailed = !!draftError || job?.state === "failed" || job?.state === "cancelled"
-    || (!!jobs && !!draftId && !job) || (job?.state === "completed" && needsDraft);
-  function retryDraft() {
+    || (!!jobs && !!draftId && !job) || (job?.state === "completed" && !draftPath);
+  async function startDraftDownload(selectDflash = false) {
+    if (selectDflash) chooseAcceleration("dflash");
+    if (!draftRepo || !revision) {
+      setDraftError(t("此运行包没有匹配的草稿下载版本。", "No matching draft release is available."));
+      return;
+    }
     checked.current = "";
     setDraftError("");
-    setDraftId(null);
+    setStartingDraft(true);
+    try {
+      const result = await mutation<import("./api").Job>("/api/hub/download", {
+        repo_id: draftRepo, revision, runtime_id: p.runtime_id,
+      });
+      setDraftId(result.id);
+    } catch (error) {
+      setDraftError(String((error as Error).message || error));
+    } finally {
+      setStartingDraft(false);
+    }
   }
   function set<K extends keyof Profile>(key: K, value: Profile[K]) {
     const manualKeys = new Set<keyof Profile>([
@@ -401,20 +417,86 @@ export function ProfileEditor({
               {(offersEntMtp || dynamic) && <option value="entmtp" disabled={!offersEntMtp}>EntMTP · {t("动态长度", "Adaptive depth")}</option>}
               <option
                 value="dflash"
-                disabled={!caps?.accelerators.includes("dflash")}
+                disabled={!supportsDflash}
               >
-                DFlash2
+                {supportsDflash
+                  ? draftPath
+                    ? t("DFlash2（草稿已就绪）", "DFlash2 (Draft ready)")
+                    : t("DFlash2（需下载草稿模型）", "DFlash2 (Download draft)")
+                  : "DFlash2"}
               </option>
             </select>
           </Field>
-          {needsDraft && <div role="status">
-            <span>{draftRepo || "DFlash2"} · {job ? jobLabel(job.stage, t) : t("准备配套草稿", "Preparing draft")}</span>
-            {job && <DownloadProgressBar job={job} />}
-            <ErrorNotice error={draftError || pollError || job?.error || (!revision
-              ? t("此运行包没有匹配的草稿下载版本。", "No matching draft release is available.")
-              : job?.state === "completed" ? t("正在核对已下载的草稿版本。", "Checking the downloaded draft revision.") : "")} />
-            {draftFailed && revision && <Button type="button" variant="outline" onClick={retryDraft}>{t("重新下载草稿", "Retry draft download")}</Button>}
-          </div>}
+          {supportsDflash && !draftPath && !wantsDraft && !draftDownloading && (
+            <div className="oc-panel" style={{ gridColumn: "1 / -1", padding: "12px 14px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+              <div>
+                <strong>{t("支持 DFlash2 加速", "DFlash2 acceleration available")}</strong>
+                <small className="oc-muted" style={{ display: "block", marginTop: 2 }}>
+                  {t(
+                    `尚未下载配套草稿模型 ${draftRepo || "DFlash2"}${caps?.draft_bytes ? `（约 ${bytes(caps.draft_bytes)}）` : ""}，下载后可直接切换启用。`,
+                    `Companion draft model ${draftRepo || "DFlash2"}${caps?.draft_bytes ? ` (~${bytes(caps.draft_bytes)})` : ""} is not downloaded yet.`,
+                  )}
+                </small>
+              </div>
+              <Button type="button" size="sm" variant="outline" disabled={startingDraft || !revision} onClick={() => void startDraftDownload(true)}>
+                <Download size={14} />{t("下载并启用 DFlash2", "Download & enable DFlash2")}
+              </Button>
+            </div>
+          )}
+          {((wantsDraft && !!caps && !draftPath) || draftDownloading) && (
+            <div className="oc-panel" role="status" style={{ gridColumn: "1 / -1", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10 }}>
+              <div className="oc-row oc-spaced" style={{ alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <strong>{t("DFlash2 配套草稿模型", "DFlash2 companion draft model")}</strong>
+                  <small className="oc-muted" style={{ display: "block", marginTop: 2 }}>
+                    {draftRepo || "DFlash2"}{caps?.draft_bytes ? ` · ${bytes(caps.draft_bytes)}` : ""}
+                    {draftDownloading && job ? ` · ${jobLabel(job.stage, t)}` : ""}
+                  </small>
+                </div>
+                {!draftDownloading && revision && (
+                  <Button type="button" size="sm" disabled={startingDraft} onClick={() => void startDraftDownload(false)}>
+                    <Download size={14} />
+                    {draftFailed
+                      ? t("重新下载草稿模型", "Retry draft download")
+                      : t("从 ModelScope 下载草稿模型", "Download draft from ModelScope")}
+                  </Button>
+                )}
+                {draftDownloading && job && (
+                  <Action
+                    variant="ghost"
+                    disabled={job.cancel_requested}
+                    run={() => mutation(`/api/jobs/${job.id}/cancel`)}
+                  >
+                    {t("取消下载", "Cancel download")}
+                  </Action>
+                )}
+              </div>
+              {!draftDownloading && !draftFailed && (
+                <small className="oc-muted">
+                  {t(
+                    "需先下载并自动校验配套草稿模型，完成后即可保存或使用 DFlash2 重新加载。",
+                    "Download and verify the matching draft checkpoint first, then save or reload with DFlash2.",
+                  )}
+                </small>
+              )}
+              {draftDownloading && job && (
+                <DownloadProgressBar job={job} expectedBytes={caps?.draft_bytes ?? undefined} />
+              )}
+              <ErrorNotice error={draftError || pollError || (job?.state === "failed" ? job.error : "") || (!revision
+                ? t("此运行包没有匹配的草稿下载版本。", "No matching draft release is available.")
+                : job?.state === "completed" && !draftPath ? t("正在核对已下载的草稿版本。", "Checking the downloaded draft revision.") : "")} />
+            </div>
+          )}
+          {wantsDraft && !!draftPath && (
+            <div className="oc-panel" style={{ gridColumn: "1 / -1", padding: "10px 14px" }}>
+              <small className="oc-muted">
+                {t(
+                  `✓ DFlash2 草稿模型已就绪（${draftRepo || draftPath}），保存或重新加载后生效。`,
+                  `✓ DFlash2 draft model ready (${draftRepo || draftPath}). Save or reload to apply.`,
+                )}
+              </small>
+            </div>
+          )}
           {specValue?.method === "mtp" && (
             <Field
               label={t("MTP 预测 token 数", "MTP speculative tokens")}

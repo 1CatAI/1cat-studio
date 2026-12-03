@@ -121,16 +121,6 @@ def recommendations(item, devices=None):
             f"验证配置使用 {topology['count']} 张显卡，本机仅 {len(chosen)} 张 / "
             f"Verified with {topology['count']} GPUs; {len(chosen)} available"
         )
-    thinner = [
-        d for d in chosen if (d.get("memory_total_mib") or 0) < topology["memory_mib"]
-    ]
-    if thinner:
-        notes.append(
-            f"验证配置为每卡 {topology['memory_mib'] // 1024} GB，本机最小 "
-            f"{min(d.get('memory_total_mib') or 0 for d in thinner) // 1024} GB，"
-            "长上下文并发会低于验证值 / Smaller cards than verified; long-context "
-            "concurrency will be lower"
-        )
     if chosen and not any(
         d.get("compute_capability") == topology["compute_capability"] for d in chosen
     ):
@@ -604,6 +594,45 @@ def model_entry(path):
     return entry(model.get("catalog_id"))
 
 
+def _is_qwen38_27b_dflash_eligible(path, runtime) -> bool:
+    """True when a local Qwen3.8-27B dense checkpoint can pair with the release DFlash2 draft."""
+    if not runtime or not runtime.get("validated"):
+        return False
+    distributions = (runtime.get("capabilities") or {}).get("distributions") or {}
+    if distributions and "1cat-vllm" not in distributions:
+        return False
+    from packaging.version import Version
+    from .activation import _runtime_version
+
+    if _runtime_version(runtime) < Version("1.5.1"):
+        return False
+    folder = Path(path).expanduser()
+    cfg_file = folder / "config.json"
+    if not cfg_file.is_file():
+        return False
+    try:
+        config = json.loads(cfg_file.read_bytes())
+        text = config.get("text_config", config)
+        if text.get("model_type") not in {"qwen3_5", "qwen3_5_text"}:
+            return False
+        if text.get("hidden_size") != 5120 or text.get("num_hidden_layers") != 64:
+            return False
+        repo = next(
+            (
+                m.get("repo_id") or m.get("catalog_id")
+                for m in db.all_records("models")
+                if m.get("path") == str(folder.resolve())
+            ),
+            None,
+        )
+        identity = " ".join(
+            str(v) for v in (repo, folder.name, config.get("_name_or_path")) if v
+        )
+        return bool(re.search(r"qwen3[.]8[-_]27b\b", identity.replace("_", "-"), re.I))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def capabilities(path, runtime_id):
     runtime = db.get("runtimes", runtime_id, {})
     details = _model_capabilities(path, runtime_id, runtime)
@@ -625,18 +654,44 @@ def capabilities(path, runtime_id):
         options = sorted(set(details.get("mtp_token_options", [])) | {1, 2, 3, 4, spec["num_speculative_tokens"]})
         details = {**details, "default_speculative_config": spec, "mtp_token_options": options,
                    "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "mtp"]))}
+    qwen38_27b_dflash = _is_qwen38_27b_dflash_eligible(path, runtime)
+    if qwen38_27b_dflash and "dflash" not in details.get("accelerators", []):
+        details = {
+            **details,
+            "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "dflash"])),
+        }
     if "dflash" in details.get("accelerators", []):
+        from .jobs import TERMINAL
         from .sm70_profiles import default_speculation, qualified_draft, release_profile
 
         draft = release_profile(runtime)["draft"]
         if details.get("draft_repo_id") == draft["repo"] or (
-            not details.get("draft_repo_id") and spec and spec["num_speculative_tokens"] == 4
+            not details.get("draft_repo_id")
+            and ((spec and spec["num_speculative_tokens"] == 4) or qwen38_27b_dflash)
         ):
             approved = entry(draft["repo"]) or {}
-            details = {**details, "draft_repo_id": draft["repo"], "draft_local_path": qualified_draft(runtime),
-                       "draft_speculative_config": default_speculation(runtime, ""),
-                       "draft_download_revision": draft["modelscope_revision"]
-                       if approved.get("revision") == draft["modelscope_revision"] else None}
+            draft_bytes = sum(f.get("bytes", 0) for f in approved.get("files", [])) or None
+            active_draft_job = next(
+                (
+                    j["id"]
+                    for j in db.all_records("jobs")
+                    if j.get("kind") == "download_model"
+                    and j.get("state") not in TERMINAL
+                    and j.get("payload", {}).get("repo_id") == draft["repo"]
+                ),
+                None,
+            )
+            details = {
+                **details,
+                "draft_repo_id": draft["repo"],
+                "draft_local_path": qualified_draft(runtime),
+                "draft_speculative_config": default_speculation(runtime, ""),
+                "draft_download_revision": draft["modelscope_revision"]
+                if approved.get("revision") == draft["modelscope_revision"]
+                else None,
+                "draft_bytes": draft_bytes,
+                "draft_job_id": active_draft_job,
+            }
     return {**details, "default_kv_cache_dtype": preferred or "auto", "int8_kv_available": int8}
 
 
