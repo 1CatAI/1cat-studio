@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
-import { Cpu } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Sparkles, Zap } from "lucide-react";
 import { useText } from "./common";
 
 export type VramEstimate = {
@@ -32,10 +33,43 @@ export type VramEstimate = {
   advice_en: string;
 };
 
+function useAnimatedNumber(target: number, durationMs = 340): number {
+  const [display, setDisplay] = useState(target);
+  const fromRef = useRef(target);
+  useEffect(() => {
+    const startVal = fromRef.current;
+    if (
+      !Number.isFinite(target) ||
+      Math.abs(target - startVal) < 0.01 ||
+      (typeof matchMedia !== "undefined" &&
+        matchMedia("(prefers-reduced-motion: reduce)").matches)
+    ) {
+      fromRef.current = target;
+      setDisplay(target);
+      return;
+    }
+    let raf = 0;
+    const t0 = performance.now();
+    const tick = (now: number) => {
+      const p = Math.min(1, (now - t0) / durationMs);
+      // Ease-out cubic
+      const eased = 1 - (1 - p) ** 3;
+      const next = startVal + (target - startVal) * eased;
+      fromRef.current = next;
+      setDisplay(next);
+      if (p < 1) raf = requestAnimationFrame(tick);
+      else fromRef.current = target;
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [target, durationMs]);
+  return display;
+}
+
 function shortTokens(tokens: number): string {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
   if (tokens >= 1024) return `${Math.round(tokens / 1024)}K`;
-  return String(Math.max(0, tokens));
+  return String(Math.max(0, Math.round(tokens)));
 }
 
 function clampPct(value: number): number {
@@ -43,55 +77,70 @@ function clampPct(value: number): number {
 }
 
 const STATUS_META = {
-  ok: { zh: "显存充裕", en: "Fits comfortably", color: "#22c55e" },
-  tight: { zh: "显存偏紧", en: "Tight fit", color: "#f59e0b" },
-  overflow: { zh: "显存不足", en: "Exceeds VRAM", color: "#ef4444" },
-  unknown: { zh: "等待显卡信息", en: "Awaiting GPU info", color: "#94a3b8" },
+  ok: { zh: "充裕", en: "Good" },
+  tight: { zh: "偏紧", en: "Tight" },
+  overflow: { zh: "不足", en: "Overflow" },
+  unknown: { zh: "未知", en: "—" },
 } as const;
 
 export function VramMeter({
   estimate,
   compact = false,
+  totalHostGpus,
 }: {
   estimate?: VramEstimate | null;
   compact?: boolean;
+  totalHostGpus?: number;
 }) {
   const t = useText();
-  if (!estimate || estimate.min_gpu_vram_gb <= 0) return null;
+  const safeEst = estimate && estimate.min_gpu_vram_gb > 0 ? estimate : null;
 
-  const cap = estimate.min_gpu_vram_gb;
-  const weightPct = clampPct((estimate.weights_per_gpu_gb / cap) * 100);
-  const draftPct = clampPct((estimate.draft_per_gpu_gb / cap) * 100);
-  const runtimePct = clampPct((estimate.runtime_overhead_per_gpu_gb / cap) * 100);
+  const animStatic = useAnimatedNumber(safeEst?.static_per_gpu_gb ?? 0);
+  const animWeight = useAnimatedNumber(safeEst?.weights_per_gpu_gb ?? 0);
+  const animDraft = useAnimatedNumber(safeEst?.draft_per_gpu_gb ?? 0);
+  const animRuntime = useAnimatedNumber(safeEst?.runtime_overhead_per_gpu_gb ?? 0);
+  const animKv = useAnimatedNumber(safeEst?.kv_pool_per_gpu_gb ?? 0);
+  const animTokens = useAnimatedNumber(safeEst?.estimated_max_kv_tokens ?? 0);
+
+  if (!safeEst) return null;
+
+  const cap = safeEst.min_gpu_vram_gb;
+  const weightPct = clampPct((safeEst.weights_per_gpu_gb / cap) * 100);
+  const draftPct = clampPct((safeEst.draft_per_gpu_gb / cap) * 100);
+  const runtimePct = clampPct((safeEst.runtime_overhead_per_gpu_gb / cap) * 100);
   const usedBasePct = Math.min(100, weightPct + draftPct + runtimePct);
   const kvPct = clampPct(
-    Math.min(100 - usedBasePct, (estimate.kv_pool_per_gpu_gb / cap) * 100),
+    Math.min(100 - usedBasePct, (safeEst.kv_pool_per_gpu_gb / cap) * 100),
   );
-  const limitPct = clampPct(estimate.utilization * 100);
-  const meta = STATUS_META[estimate.status] || STATUS_META.unknown;
-  const gpuTag = `${estimate.tensor_parallel_size}×${Math.round(cap)} GB`;
+  const limitPct = clampPct(safeEst.utilization * 100);
+  const meta = STATUS_META[safeEst.status] || STATUS_META.unknown;
+  const tp = safeEst.tensor_parallel_size;
+  const slotCount = Math.max(tp, Math.min(8, totalHostGpus || tp));
+  const gpuTag = `${tp}×${Math.round(cap)}G`;
 
   if (compact) {
     return (
-      <div className="oc-vram-compact" data-status={estimate.status}>
+      <div className="oc-vram-compact" data-status={safeEst.status}>
         <div className="oc-vram-compact-head">
-          <span>
-            {estimate.status === "overflow"
-              ? t(
-                  `需 ${estimate.min_required_per_gpu_gb.toFixed(1)} GB/卡（本机 ${gpuTag}）`,
-                  `Needs ${estimate.min_required_per_gpu_gb.toFixed(1)} GB/GPU (${gpuTag})`,
-                )
-              : t(
-                  `约 ${estimate.static_per_gpu_gb.toFixed(1)} GB/卡 · KV 余量 ${estimate.kv_pool_per_gpu_gb.toFixed(1)} GB（${gpuTag}）`,
-                  `~${estimate.static_per_gpu_gb.toFixed(1)} GB/GPU · ${estimate.kv_pool_per_gpu_gb.toFixed(1)} GB KV (${gpuTag})`,
-                )}
+          <span className="oc-vram-compact-nums">
+            <b>
+              {safeEst.status === "overflow"
+                ? `${safeEst.min_required_per_gpu_gb.toFixed(1)}G`
+                : `${safeEst.static_per_gpu_gb.toFixed(1)}G`}
+            </b>
+            <span>/{Math.round(cap)}G</span>
+            <span className="oc-vram-sep">·</span>
+            <span>{gpuTag}</span>
           </span>
-          <strong style={{ color: meta.color }}>{t(meta.zh, meta.en)}</strong>
+          <span className="oc-vram-badge" data-status={safeEst.status}>
+            <i />
+            {t(meta.zh, meta.en)}
+          </span>
         </div>
         <div
           className="oc-vram-bar"
           role="img"
-          aria-label={t(estimate.advice_zh, estimate.advice_en)}
+          aria-label={t(safeEst.advice_zh, safeEst.advice_en)}
         >
           <span
             className="oc-vram-seg-weight"
@@ -112,47 +161,67 @@ export function VramMeter({
           {kvPct > 0 && (
             <span className="oc-vram-seg-kv" style={{ width: `${kvPct}%` }} />
           )}
-          <i
-            className="oc-vram-limit-mark"
-            style={{ left: `${limitPct}%` }}
-            title={`${t("显存上限", "Utilization cap")} ${Math.round(limitPct)}%`}
-          />
+          <i className="oc-vram-limit-mark" style={{ left: `${limitPct}%` }} />
         </div>
       </div>
     );
   }
 
   return (
-    <div className="oc-panel oc-vram-panel" data-status={estimate.status}>
-      <div className="oc-vram-head">
-        <span className="oc-vram-title">
-          <Cpu size={15} aria-hidden="true" />
-          <strong>{t("显存占用预估", "Estimated VRAM usage")}</strong>
-          <small className="oc-muted">
-            {gpuTag} · {t("上限", "Cap")} {estimate.budget_per_gpu_gb.toFixed(1)} GB/
-            {t("卡", "GPU")} ({Math.round(limitPct)}%)
-          </small>
-        </span>
-        <span className="oc-vram-pill" style={{ color: meta.color }}>
-          {t(meta.zh, meta.en)}
-        </span>
+    <div className="oc-panel oc-vram-panel" data-status={safeEst.status}>
+      <div className="oc-vram-hero">
+        <div className="oc-vram-readout">
+          <span className="oc-vram-big">
+            {animStatic.toFixed(1)}
+            <small> / {Math.round(cap)} GB</small>
+          </span>
+          <span className="oc-vram-subchip">
+            <Zap size={12} aria-hidden="true" />
+            ~{shortTokens(animTokens)} KV
+          </span>
+        </div>
+        <div className="oc-vram-right">
+          <div className="oc-vram-gpu-chips" aria-label={gpuTag} title={gpuTag}>
+            {Array.from({ length: slotCount }, (_, idx) => {
+              const active = idx < tp;
+              return (
+                <span
+                  key={idx}
+                  className="oc-vram-gpu-chip"
+                  data-active={active || undefined}
+                >
+                  <i
+                    style={{
+                      height: active
+                        ? `${Math.min(100, usedBasePct + kvPct)}%`
+                        : "0%",
+                    }}
+                  />
+                </span>
+              );
+            })}
+            <span className="oc-vram-gpu-tag">{gpuTag}</span>
+          </div>
+          <span className="oc-vram-badge" data-status={safeEst.status}>
+            <i />
+            {t(meta.zh, meta.en)}
+          </span>
+        </div>
       </div>
 
       <div
         className="oc-vram-bar oc-vram-bar-lg"
         role="img"
-        aria-label={t(estimate.advice_zh, estimate.advice_en)}
+        aria-label={t(safeEst.advice_zh, safeEst.advice_en)}
       >
         <span
           className="oc-vram-seg-weight"
           style={{ width: `${Math.min(100, weightPct)}%` }}
-          title={`${t("模型权重", "Weights")}: ${estimate.weights_per_gpu_gb.toFixed(2)} GB/GPU`}
         />
         {draftPct > 0 && (
           <span
             className="oc-vram-seg-draft"
             style={{ width: `${Math.min(100 - weightPct, draftPct)}%` }}
-            title={`${t("DFlash2 草稿", "DFlash2 draft")}: ${estimate.draft_per_gpu_gb.toFixed(2)} GB/GPU`}
           />
         )}
         <span
@@ -160,74 +229,44 @@ export function VramMeter({
           style={{
             width: `${Math.min(Math.max(0, 100 - weightPct - draftPct), runtimePct)}%`,
           }}
-          title={`${t("运行开销", "Runtime overhead")}: ${estimate.runtime_overhead_per_gpu_gb.toFixed(2)} GB/GPU`}
         />
         {kvPct > 0 && (
-          <span
-            className="oc-vram-seg-kv"
-            style={{ width: `${kvPct}%` }}
-            title={`${t("可用 KV 显存池", "Available KV pool")}: ${estimate.kv_pool_per_gpu_gb.toFixed(2)} GB/GPU`}
-          />
+          <span className="oc-vram-seg-kv" style={{ width: `${kvPct}%` }} />
         )}
         <i
           className="oc-vram-limit-mark"
           style={{ left: `${limitPct}%` }}
-          title={`${t("显存上限", "Utilization cap")} ${Math.round(limitPct)}%`}
+          data-cap={`${Math.round(limitPct)}%`}
         />
       </div>
 
       <div className="oc-vram-legend">
         <span>
           <i className="oc-vram-dot oc-vram-seg-weight" />
-          {t("模型权重", "Weights")} {estimate.weights_per_gpu_gb.toFixed(1)} GB
+          {t("权重", "Weights")} <b>{animWeight.toFixed(1)}G</b>
         </span>
-        {estimate.draft_per_gpu_gb > 0 && (
-          <span>
+        {safeEst.draft_per_gpu_gb > 0 && (
+          <span className="oc-vram-legend-pop">
             <i className="oc-vram-dot oc-vram-seg-draft" />
-            {t("DFlash2 草稿", "DFlash2 draft")} {estimate.draft_per_gpu_gb.toFixed(1)} GB
+            DFlash2 <b>{animDraft.toFixed(1)}G</b>
           </span>
         )}
         <span>
           <i className="oc-vram-dot oc-vram-seg-runtime" />
-          {t("框架与状态", "Runtime")} {estimate.runtime_overhead_per_gpu_gb.toFixed(1)} GB
+          {t("框架", "Runtime")} <b>{animRuntime.toFixed(1)}G</b>
         </span>
         <span>
           <i className="oc-vram-dot oc-vram-seg-kv" />
-          {t("KV 显存池", "KV pool")} {estimate.kv_pool_per_gpu_gb.toFixed(1)} GB
+          KV <b>{animKv.toFixed(1)}G</b>
         </span>
       </div>
 
-      <div className="oc-vram-stats">
-        <span>
-          {t("最低单卡需求", "Min / GPU")}:{" "}
-          <b>
-            {estimate.min_required_per_gpu_gb.toFixed(1)} / {cap.toFixed(0)} GB
-          </b>
-        </span>
-        <span>
-          {t("整机基础占用", "Total base")}:{" "}
-          <b>
-            {estimate.estimated_total_static_gb.toFixed(1)} /{" "}
-            {estimate.total_gpu_vram_gb.toFixed(0)} GB
-          </b>
-        </span>
-        <span>
-          {t("KV 可承载", "KV capacity")}:{" "}
-          <b>
-            ~{shortTokens(estimate.estimated_max_kv_tokens)} tokens
-          </b>
-        </span>
-      </div>
-
-      <small
-        className={
-          estimate.status === "overflow"
-            ? "oc-vram-advice oc-status-warn"
-            : "oc-vram-advice oc-muted"
-        }
-      >
-        {t(estimate.advice_zh, estimate.advice_en)}
-      </small>
+      {safeEst.status !== "ok" && (
+        <div className="oc-vram-alert" data-status={safeEst.status}>
+          <Sparkles size={13} aria-hidden="true" />
+          <span>{t(safeEst.advice_zh, safeEst.advice_en)}</span>
+        </div>
+      )}
     </div>
   );
 }

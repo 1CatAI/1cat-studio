@@ -2764,7 +2764,108 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 .oc-kit-download .oc-kit-download-caption { flex-wrap: wrap; align-items: baseline; font-size: 12px; }
 .oc-kit-download-caption .oc-download-eta { flex-basis: 100%; }
 
-/* Dynamic VRAM estimator */
+/* Dynamic VRAM estimator & visual controls */
+@keyframes oc-vram-shimmer {
+  0% { transform: translateX(-120%); }
+  100% { transform: translateX(260%); }
+}
+@keyframes oc-vram-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+@keyframes oc-vram-pop {
+  from { opacity: 0; transform: translateY(4px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes oc-border-glow {
+  0%, 100% { box-shadow: 0 0 0 1px color-mix(in srgb, #ef4444 35%, transparent), 0 0 18px -6px color-mix(in srgb, #ef4444 45%, transparent); }
+  50% { box-shadow: 0 0 0 1px color-mix(in srgb, #ef4444 70%, transparent), 0 0 24px -4px color-mix(in srgb, #ef4444 65%, transparent); }
+}
+
+/* Sleek animated auto-tune switch bar */
+.oc-autotune-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--foreground) 3%, var(--card));
+  cursor: pointer;
+  transition: border-color 220ms ease, background 220ms ease, box-shadow 220ms ease;
+}
+.oc-autotune-bar[data-on="true"] {
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 10%, var(--card)), var(--card));
+  box-shadow: 0 0 20px -10px color-mix(in srgb, var(--primary) 55%, transparent);
+}
+.oc-autotune-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.oc-autotune-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--oc-accent-text, var(--primary));
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), background 220ms ease;
+}
+.oc-autotune-bar[data-on="true"] .oc-autotune-icon {
+  transform: rotate(12deg) scale(1.06);
+  background: color-mix(in srgb, var(--primary) 22%, transparent);
+}
+.oc-autotune-tag {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  color: var(--muted-foreground);
+  transition: background 220ms ease, color 220ms ease;
+}
+.oc-autotune-bar[data-on="true"] .oc-autotune-tag {
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+  color: var(--oc-accent-text, var(--primary));
+}
+.oc-switch {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  border-radius: 999px;
+  border: 0;
+  padding: 2px;
+  cursor: pointer;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--foreground) 18%, transparent);
+  transition: background 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.oc-switch[aria-checked="true"] {
+  background: linear-gradient(135deg, #f97316, #fb923c);
+  box-shadow: 0 0 12px -2px color-mix(in srgb, #f97316 55%, transparent);
+}
+.oc-switch-thumb {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.oc-switch[aria-checked="true"] .oc-switch-thumb {
+  transform: translateX(18px);
+}
+
+/* Compact VRAM strip on model discovery cards */
 .oc-vram-compact {
   display: flex;
   flex-direction: column;
@@ -2777,38 +2878,165 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   justify-content: space-between;
   gap: 8px;
   font-size: 12px;
-  color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
-.oc-vram-compact-head strong {
-  font-weight: 600;
-  white-space: nowrap;
+.oc-vram-compact-nums {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  color: var(--muted-foreground);
 }
+.oc-vram-compact-nums b {
+  color: var(--foreground);
+  font-weight: 650;
+}
+.oc-vram-sep {
+  margin-inline: 4px;
+  opacity: 0.45;
+}
+
+/* Full interactive VRAM visualizer inside ProfileEditor */
 .oc-vram-panel {
-  padding: 12px 14px;
+  padding: 13px 15px;
   margin-bottom: 14px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+  border-radius: 14px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--foreground) 3.5%, var(--card)),
+    var(--card)
+  );
+  transition: border-color 260ms ease, box-shadow 260ms ease;
 }
-.oc-vram-head {
+.oc-vram-panel[data-status="overflow"] {
+  border-color: color-mix(in srgb, #ef4444 50%, var(--border));
+  animation: oc-border-glow 2.4s ease-in-out infinite;
+}
+.oc-vram-panel[data-status="tight"] {
+  border-color: color-mix(in srgb, #f59e0b 45%, var(--border));
+}
+.oc-vram-hero {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.oc-vram-readout {
+  display: inline-flex;
+  align-items: baseline;
   gap: 10px;
   flex-wrap: wrap;
 }
-.oc-vram-title {
+.oc-vram-big {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.oc-vram-big small {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.oc-vram-subchip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 13px;
-}
-.oc-vram-pill {
-  font-size: 12px;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #22c55e;
+  background: color-mix(in srgb, #22c55e 12%, transparent);
+}
+.oc-vram-panel[data-status="overflow"] .oc-vram-subchip {
+  color: #ef4444;
+  background: color-mix(in srgb, #ef4444 13%, transparent);
+}
+.oc-vram-panel[data-status="tight"] .oc-vram-subchip {
+  color: #f59e0b;
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+}
+.oc-vram-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.oc-vram-gpu-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.oc-vram-gpu-chip {
+  position: relative;
+  width: 9px;
+  height: 18px;
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--foreground) 18%, transparent);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  opacity: 0.35;
+  transform: scaleY(0.85);
+  transition: opacity 280ms ease, transform 280ms cubic-bezier(0.22, 1, 0.36, 1), border-color 280ms ease;
+}
+.oc-vram-gpu-chip[data-active] {
+  opacity: 1;
+  transform: scaleY(1);
+  border-color: color-mix(in srgb, #22c55e 55%, transparent);
+}
+.oc-vram-panel[data-status="overflow"] .oc-vram-gpu-chip[data-active] {
+  border-color: color-mix(in srgb, #ef4444 65%, transparent);
+}
+.oc-vram-gpu-chip i {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  background: linear-gradient(180deg, #4ade80, #f97316);
+  transition: height 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.oc-vram-panel[data-status="overflow"] .oc-vram-gpu-chip i {
+  background: linear-gradient(180deg, #f87171, #ef4444);
+}
+.oc-vram-gpu-tag {
+  margin-left: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.oc-vram-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
   white-space: nowrap;
+}
+.oc-vram-badge i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: oc-vram-pulse 2.2s ease-in-out infinite;
+}
+.oc-vram-badge[data-status="ok"] {
+  color: #22c55e;
+  background: color-mix(in srgb, #22c55e 12%, transparent);
+}
+.oc-vram-badge[data-status="tight"] {
+  color: #f59e0b;
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+}
+.oc-vram-badge[data-status="overflow"] {
+  color: #ef4444;
+  background: color-mix(in srgb, #ef4444 15%, transparent);
 }
 .oc-vram-bar {
   position: relative;
@@ -2820,40 +3048,54 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   background: color-mix(in srgb, var(--foreground) 10%, transparent);
 }
 .oc-vram-bar-lg {
-  height: 10px;
+  height: 12px;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+.oc-vram-bar-lg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+  pointer-events: none;
+  animation: oc-vram-shimmer 3.2s ease-in-out infinite;
+}
+.oc-vram-seg-weight,
+.oc-vram-seg-draft,
+.oc-vram-seg-runtime,
+.oc-vram-seg-kv {
+  transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1), background 240ms ease;
 }
 .oc-vram-seg-weight {
-  background: #f97316;
-  transition: width 180ms ease-out;
+  background: linear-gradient(90deg, #ea580c, #fb923c);
 }
 .oc-vram-seg-draft {
-  background: #a855f7;
-  transition: width 180ms ease-out;
+  background: linear-gradient(90deg, #9333ea, #c084fc);
 }
 .oc-vram-seg-runtime {
-  background: #64748b;
-  transition: width 180ms ease-out;
+  background: linear-gradient(90deg, #475569, #64748b);
 }
 .oc-vram-seg-kv {
-  background: #22c55e;
-  transition: width 180ms ease-out;
+  background: linear-gradient(90deg, #16a34a, #4ade80);
 }
 .oc-vram-compact[data-status="overflow"] .oc-vram-seg-weight,
 .oc-vram-panel[data-status="overflow"] .oc-vram-seg-weight {
-  background: #ef4444;
+  background: linear-gradient(90deg, #dc2626, #f87171);
 }
 .oc-vram-limit-mark {
   position: absolute;
   top: 0;
   bottom: 0;
   width: 2px;
-  background: color-mix(in srgb, var(--foreground) 55%, transparent);
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.5);
   pointer-events: none;
+  transition: left 340ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .oc-vram-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px 14px;
+  gap: 8px 14px;
   font-size: 12px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
@@ -2863,26 +3105,135 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   align-items: center;
   gap: 5px;
 }
-.oc-vram-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-}
-.oc-vram-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  font-size: 12px;
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
-}
-.oc-vram-stats b {
+.oc-vram-legend b {
   color: var(--foreground);
   font-weight: 600;
 }
-.oc-vram-advice {
-  display: block;
+.oc-vram-legend-pop {
+  animation: oc-vram-pop 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.oc-vram-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+}
+.oc-vram-alert {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 9px;
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.4;
+  animation: oc-vram-pop 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.oc-vram-alert[data-status="overflow"] {
+  color: #f87171;
+  background: color-mix(in srgb, #ef4444 12%, transparent);
+}
+.oc-vram-alert[data-status="tight"] {
+  color: #fbbf24;
+  background: color-mix(in srgb, #f59e0b 12%, transparent);
+}
+
+/* Context quick-preset pills */
+.oc-ctx-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.oc-ctx-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), background 180ms ease, color 180ms ease, border-color 180ms ease;
+}
+.oc-ctx-pill:hover {
+  color: var(--foreground);
+  border-color: color-mix(in srgb, var(--foreground) 30%, var(--border));
+}
+.oc-ctx-pill:active {
+  transform: scale(0.95);
+}
+.oc-ctx-pill[aria-pressed="true"] {
+  background: var(--foreground);
+  color: var(--background);
+  border-color: var(--foreground);
+}
+
+/* Sleek DFlash2 visual card */
+.oc-dflash-card {
+  grid-column: 1 / -1;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, #a855f7 32%, var(--border));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, #a855f7 10%, var(--card)),
+    color-mix(in srgb, #f97316 6%, var(--card))
+  );
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: oc-vram-pop 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.oc-dflash-card[data-ready="true"] {
+  border-color: color-mix(in srgb, #22c55e 38%, var(--border));
+  background: linear-gradient(135deg, color-mix(in srgb, #22c55e 10%, var(--card)), var(--card));
+}
+.oc-dflash-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.oc-dflash-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.oc-dflash-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, color-mix(in srgb, #a855f7 26%, transparent), color-mix(in srgb, #f97316 20%, transparent));
+  color: #c084fc;
+}
+.oc-dflash-card[data-ready="true"] .oc-dflash-icon {
+  background: color-mix(in srgb, #22c55e 18%, transparent);
+  color: #4ade80;
+}
+.oc-dflash-size {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oc-vram-bar-lg::after,
+  .oc-vram-badge i,
+  .oc-vram-panel[data-status="overflow"] {
+    animation: none;
+  }
+}
+:root[data-ui-motion="off"] .oc-vram-bar-lg::after,
+:root[data-ui-motion="off"] .oc-vram-badge i,
+:root[data-ui-motion="off"] .oc-vram-panel[data-status="overflow"] {
+  animation: none;
 }

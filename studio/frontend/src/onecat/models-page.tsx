@@ -20,6 +20,8 @@ import {
   Search,
   MoreHorizontal,
   Power,
+  Sparkles,
+  Zap,
 } from "lucide-react";
 import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
@@ -412,41 +414,67 @@ export function ProfileEditor({
     >
       {!!changed.length && <p className="oc-profile-change" role="status">{t("重启后应用", "Apply on restart")}: {changed.map(([label, before, after]) => `${label} ${before} → ${after}`).join(" · ")}</p>}
       {supportsAutoProfile && (
-        <div className="oc-panel" style={{ padding: "12px 14px", marginBottom: 14 }}>
-          <label className="oc-toggle-row" style={{ margin: 0 }}>
-            <Checkbox
-              checked={!!p.auto_profile}
-              onCheckedChange={(checked) => set("auto_profile", checked === true)}
-            />
-            <span>
-              <strong>{t("由 1Cat-vLLM 自动调优（零参数模式）", "Auto-tune via 1Cat-vLLM (zero-config)")}</strong>
-              <small className="oc-muted" style={{ display: "block", marginTop: 2 }}>
-                {p.auto_profile
-                  ? t("启动时按本机 GPU 显存与拓扑自动选择上下文、KV 量化与加速策略；修改下方参数将自动切换为自定义模式。", "Automatically selects context, KV cache, and acceleration for your GPUs; editing parameters below switches to custom mode.")
-                  : t("当前为自定义参数模式，将按下方填写的数值启动。", "Custom mode: launches with the explicit parameters configured below.")}
-              </small>
+        <div
+          className="oc-autotune-bar"
+          data-on={p.auto_profile ? "true" : "false"}
+          onClick={() => set("auto_profile", !p.auto_profile)}
+        >
+          <span className="oc-autotune-left">
+            <span className="oc-autotune-icon" aria-hidden="true">
+              <Sparkles size={14} />
             </span>
-          </label>
+            <span>{t("自动调优", "Auto-tune")}</span>
+            <span className="oc-autotune-tag">
+              {p.auto_profile ? "AUTO" : t("自定义", "Custom")}
+            </span>
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={!!p.auto_profile}
+            aria-label={t("自动调优", "Auto-tune")}
+            className="oc-switch"
+            onClick={(e) => {
+              e.stopPropagation();
+              set("auto_profile", !p.auto_profile);
+            }}
+          >
+            <span className="oc-switch-thumb" />
+          </button>
         </div>
       )}
-      <VramMeter estimate={vramEstimate} />
+      <VramMeter estimate={vramEstimate} totalHostGpus={gpus?.gpus.length} />
       <div ref={transitionRef} className="oc-form-grid">
-        <NumberField
-          label={t("最大上下文 tokens", "Context limit (tokens)")}
-          value={p.max_model_len}
-          onChange={(v) => set("max_model_len", v)}
-          min={512}
-        />
+        <div className="oc-field">
+          <NumberField
+            label={t("最大上下文", "Context")}
+            value={p.max_model_len}
+            onChange={(v) => set("max_model_len", v)}
+            min={512}
+          />
+          <div className="oc-ctx-pills" role="group" aria-label={t("上下文预设", "Context presets")}>
+            {[32768, 65536, 131072, 262144].map((ctx) => (
+              <button
+                key={ctx}
+                type="button"
+                className="oc-ctx-pill"
+                aria-pressed={p.max_model_len === ctx}
+                onClick={() => set("max_model_len", ctx)}
+              >
+                {ctx / 1024}K
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="oc-field oc-concurrency-presets">
-          <span className="oc-field-label">{t("服务并发", "Concurrent requests")}</span>
-          <div className="oc-actions" role="group" aria-label={t("服务并发", "Concurrent requests")}>
+          <span className="oc-field-label">{t("服务并发", "Concurrency")}</span>
+          <div className="oc-actions" role="group" aria-label={t("服务并发", "Concurrency")}>
             {Array.from(new Set([1, 2, 4, 8, p.max_num_seqs])).sort((a, b) => a - b).map((value) => (
               <Button key={value} type="button" size="sm" aria-pressed={p.max_num_seqs === value} variant={p.max_num_seqs === value ? "secondary" : "outline"} onClick={() => set("max_num_seqs", value)}>
                 <Check size={14} aria-hidden="true" />{value}
               </Button>
             ))}
           </div>
-          <small className="oc-muted">{t("模型同时处理的请求数，重新加载后生效。", "Number of requests served at once. Takes effect on reload.")}</small>
         </div>
 
           <Field label={t("推理加速", "Acceleration")}>
@@ -459,53 +487,50 @@ export function ProfileEditor({
                 value="mtp"
                 disabled={!caps?.accelerators.includes("mtp")}
               >
-                {offersEntMtp ? `MTP${!dynamic && specValue?.method === "mtp" ? specValue.num_speculative_tokens : 5} · ${t("固定长度", "Fixed depth")}` : "MTP"}
+                {offersEntMtp ? `MTP${!dynamic && specValue?.method === "mtp" ? specValue.num_speculative_tokens : 5} · ${t("固定", "Fixed")}` : "MTP"}
               </option>
-              {(offersEntMtp || dynamic) && <option value="entmtp" disabled={!offersEntMtp}>EntMTP · {t("动态长度", "Adaptive depth")}</option>}
+              {(offersEntMtp || dynamic) && <option value="entmtp" disabled={!offersEntMtp}>EntMTP · {t("动态", "Adaptive")}</option>}
               <option
                 value="dflash"
                 disabled={!supportsDflash}
               >
                 {supportsDflash
                   ? draftPath
-                    ? t("DFlash2（草稿已就绪）", "DFlash2 (Draft ready)")
-                    : t("DFlash2（需下载草稿模型）", "DFlash2 (Download draft)")
+                    ? `DFlash2 · ${t("已就绪", "Ready")}`
+                    : `DFlash2 · ${t("需下载", "Download")}`
                   : "DFlash2"}
               </option>
             </select>
           </Field>
           {supportsDflash && !draftPath && !wantsDraft && !draftDownloading && (
-            <div className="oc-panel" style={{ gridColumn: "1 / -1", padding: "12px 14px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-              <div>
-                <strong>{t("支持 DFlash2 加速", "DFlash2 acceleration available")}</strong>
-                <small className="oc-muted" style={{ display: "block", marginTop: 2 }}>
-                  {t(
-                    `尚未下载配套草稿模型 ${draftRepo || "DFlash2"}${caps?.draft_bytes ? `（约 ${bytes(caps.draft_bytes)}）` : ""}，下载后可直接切换启用。`,
-                    `Companion draft model ${draftRepo || "DFlash2"}${caps?.draft_bytes ? ` (~${bytes(caps.draft_bytes)})` : ""} is not downloaded yet.`,
-                  )}
-                </small>
+            <div className="oc-dflash-card">
+              <div className="oc-dflash-row">
+                <span className="oc-dflash-meta">
+                  <span className="oc-dflash-icon" aria-hidden="true"><Zap size={14} /></span>
+                  <strong>DFlash2</strong>
+                  {caps?.draft_bytes && <span className="oc-dflash-size">{bytes(caps.draft_bytes)}</span>}
+                </span>
+                <Button type="button" size="sm" variant="outline" disabled={startingDraft || !revision} onClick={() => void startDraftDownload(true)}>
+                  <Download size={14} />{t("下载并启用", "Download & enable")}
+                </Button>
               </div>
-              <Button type="button" size="sm" variant="outline" disabled={startingDraft || !revision} onClick={() => void startDraftDownload(true)}>
-                <Download size={14} />{t("下载并启用 DFlash2", "Download & enable DFlash2")}
-              </Button>
             </div>
           )}
           {((wantsDraft && !!caps && !draftPath) || draftDownloading) && (
-            <div className="oc-panel" role="status" style={{ gridColumn: "1 / -1", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10 }}>
-              <div className="oc-row oc-spaced" style={{ alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-                <div>
-                  <strong>{t("DFlash2 配套草稿模型", "DFlash2 companion draft model")}</strong>
-                  <small className="oc-muted" style={{ display: "block", marginTop: 2 }}>
-                    {draftRepo || "DFlash2"}{caps?.draft_bytes ? ` · ${bytes(caps.draft_bytes)}` : ""}
-                    {draftDownloading && job ? ` · ${jobLabel(job.stage, t)}` : ""}
-                  </small>
-                </div>
+            <div className="oc-dflash-card" role="status">
+              <div className="oc-dflash-row">
+                <span className="oc-dflash-meta">
+                  <span className="oc-dflash-icon" aria-hidden="true"><Zap size={14} /></span>
+                  <strong>DFlash2</strong>
+                  {caps?.draft_bytes && <span className="oc-dflash-size">{bytes(caps.draft_bytes)}</span>}
+                  {draftDownloading && job && <span className="oc-dflash-size">{jobLabel(job.stage, t)}</span>}
+                </span>
                 {!draftDownloading && revision && (
                   <Button type="button" size="sm" disabled={startingDraft} onClick={() => void startDraftDownload(false)}>
                     <Download size={14} />
                     {draftFailed
-                      ? t("重新下载草稿模型", "Retry draft download")
-                      : t("从 ModelScope 下载草稿模型", "Download draft from ModelScope")}
+                      ? t("重试下载", "Retry")
+                      : t("下载草稿", "Download draft")}
                   </Button>
                 )}
                 {draftDownloading && job && (
@@ -514,34 +539,27 @@ export function ProfileEditor({
                     disabled={job.cancel_requested}
                     run={() => mutation(`/api/jobs/${job.id}/cancel`)}
                   >
-                    {t("取消下载", "Cancel download")}
+                    {t("取消", "Cancel")}
                   </Action>
                 )}
               </div>
-              {!draftDownloading && !draftFailed && (
-                <small className="oc-muted">
-                  {t(
-                    "需先下载并自动校验配套草稿模型，完成后即可保存或使用 DFlash2 重新加载。",
-                    "Download and verify the matching draft checkpoint first, then save or reload with DFlash2.",
-                  )}
-                </small>
-              )}
               {draftDownloading && job && (
                 <DownloadProgressBar job={job} expectedBytes={caps?.draft_bytes ?? undefined} />
               )}
               <ErrorNotice error={draftError || pollError || (job?.state === "failed" ? job.error : "") || (!revision
-                ? t("此运行包没有匹配的草稿下载版本。", "No matching draft release is available.")
-                : job?.state === "completed" && !draftPath ? t("正在核对已下载的草稿版本。", "Checking the downloaded draft revision.") : "")} />
+                ? t("暂无匹配草稿版本", "No matching draft release")
+                : job?.state === "completed" && !draftPath ? t("校验中…", "Verifying…") : "")} />
             </div>
           )}
           {wantsDraft && !!draftPath && (
-            <div className="oc-panel" style={{ gridColumn: "1 / -1", padding: "10px 14px" }}>
-              <small className="oc-muted">
-                {t(
-                  `✓ DFlash2 草稿模型已就绪（${draftRepo || draftPath}），保存或重新加载后生效。`,
-                  `✓ DFlash2 draft model ready (${draftRepo || draftPath}). Save or reload to apply.`,
-                )}
-              </small>
+            <div className="oc-dflash-card" data-ready="true">
+              <div className="oc-dflash-row">
+                <span className="oc-dflash-meta">
+                  <span className="oc-dflash-icon" aria-hidden="true"><Check size={14} /></span>
+                  <strong>DFlash2</strong>
+                  <span className="oc-dflash-size">{t("已就绪", "Ready")}</span>
+                </span>
+              </div>
             </div>
           )}
           {specValue?.method === "mtp" && (
