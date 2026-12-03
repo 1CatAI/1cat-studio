@@ -1637,10 +1637,15 @@
 .oc-appearance-row + .oc-appearance-row {
   border-top: 1px solid var(--border);
 }
-.oc-appearance-row > div {
+.oc-appearance-copy {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.oc-appearance-seg {
+  display: inline-flex;
+  flex-direction: row;
+  flex-shrink: 0;
 }
 .oc-appearance-row strong {
   font-size: 14px;

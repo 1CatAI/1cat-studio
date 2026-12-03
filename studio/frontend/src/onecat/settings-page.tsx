@@ -144,7 +144,7 @@ export function SettingsPage() {
             <h2>{t("外观与交互", "Appearance and interaction")}</h2>
             <div className="oc-appearance-rows">
               <div className="oc-appearance-row">
-                <div>
+                <div className="oc-appearance-copy">
                   <strong>{t("外观主题", "Appearance")}</strong>
                   <small>{t("切换深浅色界面或跟随系统设置", "Switch light, dark, or match your system")}</small>
                 </div>
@@ -168,7 +168,7 @@ export function SettingsPage() {
                 </Segments>
               </div>
               <div className="oc-appearance-row">
-                <div>
+                <div className="oc-appearance-copy">
                   <strong>{t("界面语言", "Language")}</strong>
                   <small>{t("即时切换工作台显示语言", "Switch workspace display language")}</small>
                 </div>
