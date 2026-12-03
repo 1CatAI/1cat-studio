@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { Activity, ChevronDown, Cpu, Layers, Thermometer } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useQuery, type GPU, type DecodeAggregate } from "./api";
 import { ErrorNotice, format, useText } from "./common";
+import { SPRING, SpringNumber, useInterfaceMotion } from "./motion";
 
 type Point = {timestamp: number; board_w: Record<string, number | null>};
 type Live = { available: boolean; stale: boolean; timestamp?: number; error?: string; gpus: GPU[];
@@ -14,6 +16,7 @@ type Props = { changes: ModeChange[]; devices: {uuid: string; confirmed_mode?: s
 
 export function LiveGPUs({changes, devices, pending}: Props) {
   const t = useText();
+  const { enabled } = useInterfaceMotion();
   const {data, error} = useQuery<Live>("/api/gpu/live", 1000);
   const {data: decode, error: decodeError} = useQuery<DecodeAggregate>("/api/requests/aggregate?window_s=2", 1000);
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -86,19 +89,41 @@ export function LiveGPUs({changes, devices, pending}: Props) {
         <span className="perf-board-name"><b>{g.name.replace(/^Tesla /,"")}</b>
           <small>{verifying ? (pending?.mode && confirmed === pending.mode ? t("读数已确认","Readback confirmed") : t("等待确认","Awaiting confirmation")) : confirmed ? modeName(confirmed) : t("设备读数","Device readings")}</small>
         </span>
-        <span className="perf-row-w">{format(fresh ? g.power_w : null, 0)} <small>W</small></span>
-        <span className="perf-temp"><Thermometer size={14}/>{format(fresh ? g.temperature_c : null, 0)} °C</span>
-        <span className="perf-memory"><small>{t("显存","VRAM")} {format(memory == null ? null : memory * 100,0)}%</small>
+        <span className="perf-row-w">
+          {fresh && g.power_w != null ? <SpringNumber value={Math.round(g.power_w)} /> : "—"} <small>W</small>
+        </span>
+        <span className="perf-temp">
+          <Thermometer size={14}/>
+          {fresh && g.temperature_c != null ? <SpringNumber value={Math.round(g.temperature_c)} suffix=" °C" /> : "— °C"}
+        </span>
+        <span className="perf-memory">
+          <small>
+            {t("显存","VRAM")}{" "}
+            {memory != null ? <SpringNumber value={Math.round(memory * 100)} suffix="%" /> : "—%"}
+          </small>
           <span className="perf-track"><i style={{width: (memory == null ? 0 : Math.min(100, memory * 100)) + "%"}}/></span>
         </span>
         <ChevronDown size={16} className="perf-disclose"/>
       </button>
-      {open && <div className="perf-board-detail">
-        <span>{t("显存","VRAM")} <b>{format(fresh && g.memory_used_mib != null ? g.memory_used_mib/1024 : null, 1)} / {format(g.memory_total_mib == null ? null : g.memory_total_mib/1024, 0)} GiB</b></span>
-        <span>{t("利用率","Utilization")} <b>{format(fresh ? g.utilization : null,0)}%</b></span>
-        <span>{t("核心频率","Clock")} <b>{format(fresh ? g.graphics_clock_mhz : null,0)} MHz</b></span>
-        <span>{t("功率上限","Power limit")} <b>{format(fresh ? g.power_limit_w : null,0)} W</b></span>
-      </div>}
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            key="detail"
+            initial={enabled ? { opacity: 0, height: 0 } : false}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={enabled ? { opacity: 0, height: 0 } : undefined}
+            transition={enabled ? SPRING.fluid : { duration: 0 }}
+            style={{ overflow: "hidden" }}
+          >
+            <div className="perf-board-detail">
+              <span>{t("显存","VRAM")} <b>{format(fresh && g.memory_used_mib != null ? g.memory_used_mib/1024 : null, 1)} / {format(g.memory_total_mib == null ? null : g.memory_total_mib/1024, 0)} GiB</b></span>
+              <span>{t("利用率","Utilization")} <b>{format(fresh ? g.utilization : null,0)}%</b></span>
+              <span>{t("核心频率","Clock")} <b>{format(fresh ? g.graphics_clock_mhz : null,0)} MHz</b></span>
+              <span>{t("功率上限","Power limit")} <b>{format(fresh ? g.power_limit_w : null,0)} W</b></span>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </article>;
   }
   return <>
@@ -109,12 +134,22 @@ export function LiveGPUs({changes, devices, pending}: Props) {
       <div className="perf-signal-body">
         <div className="perf-metrics">
           <span>{scopeLabel}</span>
-          <strong data-testid="live-power">{format(power,0)}<small> W</small></strong>
+          <strong data-testid="live-power">
+            {power != null ? <SpringNumber value={Math.round(power)} /> : "—"}
+            <small> W</small>
+          </strong>
           <div className="perf-limit">{t("功率上限","Power limit")} {format(fresh ? limit : null,0)} W</div>
           {fresh && reporting.length < ids.length && <div className="perf-limit" data-testid="power-coverage">{t("功率读数","Power readings")} {reporting.length}/{ids.length} GPU</div>}
           <div className="perf-decode"><span>{t("整机生成速度","Total decode rate")}</span>
-            {rateFresh && decode.decode_tokens_s != null && decode.active_requests > 0 ? <b>{format(decode.decode_tokens_s,1)} <small>tok/s</small></b>
-             : <b>{rateFresh && decode.active_requests === 0 ? t("等待请求","Idle") : t("等待读数","Awaiting data")}</b>}
+            {rateFresh && decode.decode_tokens_s != null && decode.active_requests > 0 ? (
+              <b>
+                <SpringNumber
+                  value={Number(decode.decode_tokens_s.toFixed(1))}
+                  format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                />{" "}
+                <small>tok/s</small>
+              </b>
+            ) : <b>{rateFresh && decode.active_requests === 0 ? t("等待请求","Idle") : t("等待读数","Awaiting data")}</b>}
           </div>
         </div>
         <div className="perf-plot" ref={plot}>

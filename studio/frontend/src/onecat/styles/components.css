@@ -49,10 +49,14 @@
 }
 .oc-panel {
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: 22px;
   padding: 24px;
   margin: 18px 0;
   background: var(--card);
+  box-shadow: var(--oc-shadow-card), var(--oc-surface-specular);
+  transition:
+    box-shadow 260ms var(--oc-motion-ease),
+    border-color 220ms var(--oc-motion-ease);
 }
 .oc-field {
   display: flex;
@@ -266,11 +270,11 @@ select.oc-select {
   overflow: hidden;
   padding: 0 !important;
   gap: 0;
-  border-radius: 20px;
+  border-radius: 26px;
 }
 .oc-dialog-fixed > [data-slot="dialog-header"] {
   flex: none;
-  padding: 24px 52px 18px 24px;
+  padding: 22px 52px 16px 24px;
   border-bottom: 1px solid var(--border);
 }
 .oc-dialog-body {
@@ -287,7 +291,9 @@ select.oc-select {
   flex: none;
   border-top: 1px solid var(--border);
   padding: 14px 24px;
-  background: var(--background);
+  background: color-mix(in srgb, var(--card) 84%, var(--background));
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -316,28 +322,33 @@ select.oc-select {
 .oc-segments {
   display: inline-flex;
   align-items: stretch;
-  gap: 3px;
+  gap: 2px;
   padding: 4px;
   border: 1px solid var(--border);
-  background: var(--muted);
-  border-radius: 10px;
+  background: var(--secondary);
+  border-radius: 999px;
   width: fit-content;
 }
 .oc-segments > button {
   min-width: 38px;
   min-height: 32px;
   border: 0;
-  border-radius: 7px;
-  padding: 5px 12px;
+  border-radius: 999px;
+  padding: 5px 14px;
   font-size: 13px;
+  font-weight: 520;
   color: var(--muted-foreground);
   cursor: pointer;
+  transition: color 200ms var(--oc-motion-ease), transform 220ms var(--oc-motion-spring);
+}
+.oc-segments > button:active {
+  transform: scale(0.96);
 }
 .oc-segments > button[aria-checked="true"],
 .oc-segments > button[aria-pressed="true"] {
-  color: var(--oc-accent-text);
-  background: var(--background);
-  box-shadow: 0 1px 3px #0000000d;
+  color: var(--foreground);
+  background: var(--card);
+  box-shadow: var(--oc-shadow-control);
 }
 .oc-segments > button:hover {
   color: var(--foreground);
@@ -370,9 +381,7 @@ select.oc-select {
   width: 16px;
   height: 16px;
 }
-.oc-page {
-  animation: oc-content-enter var(--oc-motion-fast) var(--oc-motion-ease) both;
-}
+/* Page entrance is handled via physical springs in common.tsx <Page /> */
 .oc-dialog-body details[open] > :not(summary) {
 }
 .oc-dialog[data-state="open"] {
@@ -417,29 +426,40 @@ select.oc-select {
   max-width: 100%;
 }
 .oc-dialog {
-  box-shadow: var(--oc-shadow-dialog);
+  box-shadow: var(--oc-shadow-dialog), var(--oc-surface-specular);
   background: var(--card);
 }
+.oc-login-screen {
+  position: relative;
+  overflow: hidden;
+  padding: 24px;
+  background:
+    radial-gradient(64% 48% at 50% 0%, color-mix(in srgb, var(--primary) 11%, transparent), transparent 72%),
+    var(--background);
+}
 .oc-login {
-  padding: 40px;
-  border: 1px solid var(--border);
-  border-radius: 24px;
-  background: var(--card);
-  box-shadow: var(--oc-shadow-float);
+  position: relative;
+  padding: 38px 36px 34px;
+  border: 1px solid var(--oc-glass-border);
+  border-radius: 28px;
+  background: var(--oc-glass-bg);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  box-shadow: var(--oc-shadow-dialog), var(--oc-surface-specular);
 }
 .oc-login-logo {
   width: 48px;
   height: 48px;
 }
-.oc-login-screen {
-  padding: 24px;
-}
 .oc-login-screen .oc-login {
-  width: min(420px, 100%);
+  width: min(412px, 100%);
 }
 .oc-login > button {
   width: 100%;
+  height: 44px;
   margin-top: 14px;
+  border-radius: 999px !important;
+  font-size: 14.5px;
 }
 .oc-error {
   color: var(--destructive);

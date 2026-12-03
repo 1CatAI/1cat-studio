@@ -6,29 +6,47 @@
   font-variant-numeric: tabular-nums;
 }
 .oc-performance h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.025em; }
-.perf-controls, .perf-rack { min-width: 0; background: var(--card); border: 1px solid var(--border); border-radius: 18px; }
-.perf-controls { padding: 18px 22px 10px; }
+.perf-controls, .perf-rack {
+  min-width: 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  box-shadow: var(--oc-shadow-card), var(--oc-surface-specular);
+}
+.perf-controls { padding: 18px 22px 12px; }
 .perf-controls-head, .perf-model, .perf-rack header, .perf-signal header, .perf-plot footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .perf-model { min-width: 0; justify-content: flex-start; }
 .perf-model h2 { overflow-wrap: anywhere; }
-.perf-chip { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; background: var(--secondary); flex-shrink: 0; }
+.perf-chip { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 14px; background: var(--secondary); flex-shrink: 0; }
 .perf-link { display: inline-flex; gap: 3px; align-items: center; color: var(--muted-foreground); font-size: 12px; min-height: 24px; }
-.perf-controls .perf-switch { border-radius: 12px; background: var(--secondary); padding: 4px; display: inline-flex; flex: none; }
-.perf-controls .perf-switch button { background: transparent; border: 0; box-shadow: none; color: var(--foreground); height: 37px; padding: 0 14px; border-radius: 9px; font-size: 13px; }
+.perf-controls .perf-switch { border-radius: 999px; background: var(--secondary); padding: 4px; display: inline-flex; flex: none; border: 1px solid var(--border); }
+.perf-controls .perf-switch button { background: transparent; border: 0; box-shadow: none; color: var(--muted-foreground); height: 36px; padding: 0 15px; border-radius: 999px; font-size: 13px; font-weight: 560; }
 .perf-controls .perf-switch .oc-segment-label { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-.perf-controls .perf-switch .oc-segment-highlight { background: var(--primary); border-radius: 9px; }
-.perf-controls .perf-switch button[aria-pressed=true] { color: #211710; }
-.perf-controls .oc-power-status { display: block; margin: 12px 0 0; padding: 6px 0 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; min-height: 0; }
+.perf-controls .perf-switch .oc-segment-highlight { background: var(--primary); border-radius: 999px; box-shadow: 0 4px 12px -2px color-mix(in srgb, var(--primary) 45%, transparent); }
+.perf-controls .perf-switch button[aria-pressed=true] { color: #ffffff; }
+.perf-controls .oc-power-status { display: block; margin: 12px 0 0; padding: 8px 0 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; min-height: 0; }
 .perf-status-base { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 .perf-reveal { overflow: clip; }
 .perf-reveal-content { padding-block: 3px 8px; }
 .perf-controls .oc-power-notes { margin: 0; padding: 0; }
 .perf-readback, .perf-rack header small { color: var(--muted-foreground); font-size: 12px; }
-.perf-signal { position: relative; overflow: hidden; padding: 23px 26px 18px; background: radial-gradient(ellipse at 85% -25%, #365346, transparent 63%), #17241e; color: #eff8ec; border-radius: 19px; border: 1px solid #35463b; }
-.perf-signal header h2 svg { color: #ace6be; }
-.perf-fresh { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; color: #c5d4ca; }
-.perf-fresh i { width: 7px; height: 7px; border-radius: 50%; background: #ffbc91; }
-.perf-fresh.online i { background: #a6e9b8; box-shadow: 0 0 0 4px #ace6be12; }
+.perf-signal {
+  position: relative;
+  overflow: hidden;
+  padding: 24px 26px 20px;
+  background:
+    radial-gradient(ellipse 68% 72% at 88% -18%, rgb(50 215 75 / 0.16), transparent 64%),
+    radial-gradient(ellipse 52% 60% at 10% 110%, rgb(100 210 255 / 0.08), transparent 60%),
+    #111317;
+  color: #f5f5f7;
+  border-radius: 24px;
+  border: 1px solid rgb(255 255 255 / 0.08);
+  box-shadow: var(--oc-shadow-float), inset 0 1px 0 rgb(255 255 255 / 0.07);
+}
+.perf-signal header h2 svg { color: #32d74b; }
+.perf-fresh { display: inline-flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 520; color: rgb(245 245 247 / 0.72); }
+.perf-fresh i { width: 7px; height: 7px; border-radius: 50%; background: #ff9f0a; }
+.perf-fresh.online i { background: #32d74b; box-shadow: 0 0 0 4px rgb(50 215 75 / 0.16); }
 .perf-signal-body { display: grid; grid-template-columns: minmax(140px, .31fr) minmax(0, 1fr); gap: 24px; align-items: center; margin-top: 12px; }
 .perf-metrics > span, .perf-decode > span, .perf-limit { font-size: 12px; color: #bdcec3; }
 .perf-metrics > strong { display: block; font-family: 'Space Grotesk Variable',Inter,sans-serif; font-size: clamp(44px,6.2cqw,78px); line-height: 1.05; font-weight: 540; letter-spacing: -.065em; margin: 3px 0 5px; }

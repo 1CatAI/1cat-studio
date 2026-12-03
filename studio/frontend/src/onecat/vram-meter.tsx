@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
-import { useEffect, useRef, useState } from "react";
+import { motion } from "motion/react";
 import { Sparkles, Zap } from "lucide-react";
 import { useText } from "./common";
+import { SPRING, SpringNumber, useInterfaceMotion } from "./motion";
 
 export type VramEstimate = {
   status: "ok" | "tight" | "overflow" | "unknown";
@@ -33,45 +34,6 @@ export type VramEstimate = {
   advice_en: string;
 };
 
-function useAnimatedNumber(target: number, durationMs = 340): number {
-  const [display, setDisplay] = useState(target);
-  const fromRef = useRef(target);
-  useEffect(() => {
-    const startVal = fromRef.current;
-    if (
-      !Number.isFinite(target) ||
-      Math.abs(target - startVal) < 0.01 ||
-      (typeof matchMedia !== "undefined" &&
-        matchMedia("(prefers-reduced-motion: reduce)").matches)
-    ) {
-      fromRef.current = target;
-      setDisplay(target);
-      return;
-    }
-    let raf = 0;
-    const t0 = performance.now();
-    const tick = (now: number) => {
-      const p = Math.min(1, (now - t0) / durationMs);
-      // Ease-out cubic
-      const eased = 1 - (1 - p) ** 3;
-      const next = startVal + (target - startVal) * eased;
-      fromRef.current = next;
-      setDisplay(next);
-      if (p < 1) raf = requestAnimationFrame(tick);
-      else fromRef.current = target;
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [target, durationMs]);
-  return display;
-}
-
-function shortTokens(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 1024) return `${Math.round(tokens / 1024)}K`;
-  return String(Math.max(0, Math.round(tokens)));
-}
-
 function clampPct(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
@@ -93,14 +55,8 @@ export function VramMeter({
   totalHostGpus?: number;
 }) {
   const t = useText();
+  const { enabled } = useInterfaceMotion();
   const safeEst = estimate && estimate.min_gpu_vram_gb > 0 ? estimate : null;
-
-  const animStatic = useAnimatedNumber(safeEst?.static_per_gpu_gb ?? 0);
-  const animWeight = useAnimatedNumber(safeEst?.weights_per_gpu_gb ?? 0);
-  const animDraft = useAnimatedNumber(safeEst?.draft_per_gpu_gb ?? 0);
-  const animRuntime = useAnimatedNumber(safeEst?.runtime_overhead_per_gpu_gb ?? 0);
-  const animKv = useAnimatedNumber(safeEst?.kv_pool_per_gpu_gb ?? 0);
-  const animTokens = useAnimatedNumber(safeEst?.estimated_max_kv_tokens ?? 0);
 
   if (!safeEst) return null;
 
@@ -117,6 +73,16 @@ export function VramMeter({
   const tp = safeEst.tensor_parallel_size;
   const slotCount = Math.max(tp, Math.min(8, totalHostGpus || tp));
   const gpuTag = `${tp}×${Math.round(cap)}G`;
+  const barTransition = enabled ? SPRING.fluid : { duration: 0 };
+
+  const tokens = safeEst.estimated_max_kv_tokens;
+  const tokenUnit = tokens >= 1_000_000 ? "M" : tokens >= 1024 ? "K" : "";
+  const tokenDisplay =
+    tokens >= 1_000_000
+      ? Number((tokens / 1_000_000).toFixed(1))
+      : tokens >= 1024
+        ? Math.round(tokens / 1024)
+        : Math.max(0, Math.round(tokens));
 
   if (compact) {
     return (
@@ -124,9 +90,15 @@ export function VramMeter({
         <div className="oc-vram-compact-head">
           <span className="oc-vram-compact-nums">
             <b>
-              {safeEst.status === "overflow"
-                ? `${safeEst.min_required_per_gpu_gb.toFixed(1)}G`
-                : `${safeEst.static_per_gpu_gb.toFixed(1)}G`}
+              <SpringNumber
+                value={
+                  safeEst.status === "overflow"
+                    ? Number(safeEst.min_required_per_gpu_gb.toFixed(1))
+                    : Number(safeEst.static_per_gpu_gb.toFixed(1))
+                }
+                format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                suffix="G"
+              />
             </b>
             <span>/{Math.round(cap)}G</span>
             <span className="oc-vram-sep">·</span>
@@ -168,16 +140,33 @@ export function VramMeter({
   }
 
   return (
-    <div className="oc-panel oc-vram-panel" data-status={safeEst.status}>
+    <motion.div
+      className="oc-panel oc-vram-panel"
+      data-status={safeEst.status}
+      layout
+      transition={barTransition}
+    >
       <div className="oc-vram-hero">
         <div className="oc-vram-readout">
           <span className="oc-vram-big">
-            {animStatic.toFixed(1)}
+            <SpringNumber
+              value={Number(safeEst.static_per_gpu_gb.toFixed(1))}
+              format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+            />
             <small> / {Math.round(cap)} GB</small>
           </span>
           <span className="oc-vram-subchip">
             <Zap size={12} aria-hidden="true" />
-            ~{shortTokens(animTokens)} KV
+            <SpringNumber
+              value={tokenDisplay}
+              prefix="~"
+              suffix={`${tokenUnit} KV`}
+              format={
+                tokenUnit === "M"
+                  ? { minimumFractionDigits: 1, maximumFractionDigits: 1 }
+                  : { maximumFractionDigits: 0 }
+              }
+            />
           </span>
         </div>
         <div className="oc-vram-right">
@@ -190,12 +179,13 @@ export function VramMeter({
                   className="oc-vram-gpu-chip"
                   data-active={active || undefined}
                 >
-                  <i
-                    style={{
+                  <motion.i
+                    animate={{
                       height: active
                         ? `${Math.min(100, usedBasePct + kvPct)}%`
                         : "0%",
                     }}
+                    transition={barTransition}
                   />
                 </span>
               );
@@ -214,24 +204,31 @@ export function VramMeter({
         role="img"
         aria-label={t(safeEst.advice_zh, safeEst.advice_en)}
       >
-        <span
+        <motion.span
           className="oc-vram-seg-weight"
-          style={{ width: `${Math.min(100, weightPct)}%` }}
+          animate={{ width: `${Math.min(100, weightPct)}%` }}
+          transition={barTransition}
         />
         {draftPct > 0 && (
-          <span
+          <motion.span
             className="oc-vram-seg-draft"
-            style={{ width: `${Math.min(100 - weightPct, draftPct)}%` }}
+            animate={{ width: `${Math.min(100 - weightPct, draftPct)}%` }}
+            transition={barTransition}
           />
         )}
-        <span
+        <motion.span
           className="oc-vram-seg-runtime"
-          style={{
+          animate={{
             width: `${Math.min(Math.max(0, 100 - weightPct - draftPct), runtimePct)}%`,
           }}
+          transition={barTransition}
         />
         {kvPct > 0 && (
-          <span className="oc-vram-seg-kv" style={{ width: `${kvPct}%` }} />
+          <motion.span
+            className="oc-vram-seg-kv"
+            animate={{ width: `${kvPct}%` }}
+            transition={barTransition}
+          />
         )}
         <i
           className="oc-vram-limit-mark"
@@ -243,21 +240,49 @@ export function VramMeter({
       <div className="oc-vram-legend">
         <span>
           <i className="oc-vram-dot oc-vram-seg-weight" />
-          {t("权重", "Weights")} <b>{animWeight.toFixed(1)}G</b>
+          {t("权重", "Weights")}{" "}
+          <b>
+            <SpringNumber
+              value={Number(safeEst.weights_per_gpu_gb.toFixed(1))}
+              format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+              suffix="G"
+            />
+          </b>
         </span>
         {safeEst.draft_per_gpu_gb > 0 && (
           <span className="oc-vram-legend-pop">
             <i className="oc-vram-dot oc-vram-seg-draft" />
-            DFlash2 <b>{animDraft.toFixed(1)}G</b>
+            DFlash2{" "}
+            <b>
+              <SpringNumber
+                value={Number(safeEst.draft_per_gpu_gb.toFixed(1))}
+                format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                suffix="G"
+              />
+            </b>
           </span>
         )}
         <span>
           <i className="oc-vram-dot oc-vram-seg-runtime" />
-          {t("框架", "Runtime")} <b>{animRuntime.toFixed(1)}G</b>
+          {t("框架", "Runtime")}{" "}
+          <b>
+            <SpringNumber
+              value={Number(safeEst.runtime_overhead_per_gpu_gb.toFixed(1))}
+              format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+              suffix="G"
+            />
+          </b>
         </span>
         <span>
           <i className="oc-vram-dot oc-vram-seg-kv" />
-          KV <b>{animKv.toFixed(1)}G</b>
+          KV{" "}
+          <b>
+            <SpringNumber
+              value={Number(safeEst.kv_pool_per_gpu_gb.toFixed(1))}
+              format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+              suffix="G"
+            />
+          </b>
         </span>
       </div>
 
@@ -267,6 +292,6 @@ export function VramMeter({
           <span>{t(safeEst.advice_zh, safeEst.advice_en)}</span>
         </div>
       )}
-    </div>
+    </motion.div>
   );
 }

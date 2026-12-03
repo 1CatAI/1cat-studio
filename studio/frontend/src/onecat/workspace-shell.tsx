@@ -51,7 +51,7 @@ import {
   useConversationNavigation,
 } from "./conversation-modes";
 import { useBrowserState } from "./browser-state";
-import { MOTION, useInterfaceMotion } from "./motion";
+import { SPRING, SpringNumber, useInterfaceMotion } from "./motion";
 
 function useMedia(query: string) {
   const [matches, setMatches] = useState(() => matchMedia(query).matches);
@@ -360,10 +360,7 @@ export function Shell() {
               <motion.span
                 className="oc-nav-highlight"
                 layoutId={compact ? "onecat-rail" : "onecat-mobile-nav"}
-                transition={{
-                  duration: enabled ? MOTION.state : 0,
-                  ease: MOTION.ease,
-                }}
+                transition={enabled ? SPRING.fluid : { duration: 0 }}
               />
             )}
             <item.icon size={20} strokeWidth={1.7} />
@@ -544,7 +541,11 @@ export function Shell() {
                 `All hardware: ${devices?.gpus.length || 0} GPUs, ${measured.length} reporting power`,
               )}
             >
-              {format(power, 0)} W
+              {power != null ? (
+                <SpringNumber value={Math.round(power)} suffix=" W" />
+              ) : (
+                `${format(power, 0)} W`
+              )}
               {measured.length < (devices?.gpus.length || 0) && (
                 <small className="oc-power-coverage">
                   {" "}

@@ -11,6 +11,7 @@ import {
 import { type RequestHistory as History, type RequestMetrics, type RequestRecord } from "./api";
 import { format, useText } from "./common";
 import { modelLabel } from "./model-label";
+import { SpringNumber } from "./motion";
 
 export function timingSource(
   m: RequestMetrics,
@@ -79,13 +80,29 @@ export function RequestHistory({ data }: { data?: History }) {
         <div>
           <span>{t("最近一次 Prefill", "Latest prefill")}</span>
           <strong>
-            {format(lastPrefill?.metrics.prefill_tokens_s, 1)} <small>tok/s</small>
+            {lastPrefill?.metrics.prefill_tokens_s != null ? (
+              <SpringNumber
+                value={Number(lastPrefill.metrics.prefill_tokens_s.toFixed(1))}
+                format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+              />
+            ) : (
+              "—"
+            )}{" "}
+            <small>tok/s</small>
           </strong>
         </div>
         <div>
           <span>{t("最近一次 Decode", "Latest decode")}</span>
           <strong>
-            {format(lastDecode?.metrics.decode_tokens_s, 2)} <small>tok/s</small>
+            {lastDecode?.metrics.decode_tokens_s != null ? (
+              <SpringNumber
+                value={Number(lastDecode.metrics.decode_tokens_s.toFixed(2))}
+                format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+              />
+            ) : (
+              "—"
+            )}{" "}
+            <small>tok/s</small>
           </strong>
         </div>
         <div>
@@ -93,7 +110,15 @@ export function RequestHistory({ data }: { data?: History }) {
             {t("请求期间平均 GPU 功率", "Mean GPU power during request")}
           </span>
           <strong>
-            {format(last?.metrics.average_gpu_w, 1)} <small>W</small>
+            {last?.metrics.average_gpu_w != null ? (
+              <SpringNumber
+                value={Number(last.metrics.average_gpu_w.toFixed(1))}
+                format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+              />
+            ) : (
+              "—"
+            )}{" "}
+            <small>W</small>
           </strong>
         </div>
         <div>
@@ -101,7 +126,15 @@ export function RequestHistory({ data }: { data?: History }) {
             {t("请求期间 GPU 耗电估算", "GPU energy during request · estimate")}
           </span>
           <strong>
-            {format(last?.metrics.energy_wh, 3)} <small>Wh</small>
+            {last?.metrics.energy_wh != null ? (
+              <SpringNumber
+                value={Number(last.metrics.energy_wh.toFixed(3))}
+                format={{ minimumFractionDigits: 3, maximumFractionDigits: 3 }}
+              />
+            ) : (
+              "—"
+            )}{" "}
+            <small>Wh</small>
           </strong>
         </div>
       </div>

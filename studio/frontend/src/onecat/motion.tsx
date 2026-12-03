@@ -12,14 +12,27 @@ import {
 	type ReactNode,
 	type ComponentProps,
 } from "react";
-import { MotionConfig, motion } from "motion/react";
+import { MotionConfig, motion, type Transition } from "motion/react";
+import NumberFlow, { type Format } from "@number-flow/react";
+
+/**
+ * Calibrated physical spring presets inspired by iOS Fluid Interfaces & ColorOS 17 Luminous Engine.
+ * All springs are velocity-aware and interruptible mid-flight.
+ */
+export const SPRING = {
+	snappy: { type: "spring", stiffness: 520, damping: 34, mass: 0.8 } as const satisfies Transition,
+	fluid: { type: "spring", stiffness: 360, damping: 30, mass: 0.9 } as const satisfies Transition,
+	sheet: { type: "spring", stiffness: 310, damping: 32, mass: 0.95 } as const satisfies Transition,
+	gentle: { type: "spring", stiffness: 230, damping: 28, mass: 1.0 } as const satisfies Transition,
+};
 
 export const MOTION = {
-	compact: 0.16,
-	state: 0.2,
-	panel: 0.22,
-	ease: [0.2, 0.7, 0.2, 1] as const,
+	compact: 0.18,
+	state: 0.24,
+	panel: 0.3,
+	ease: [0.22, 1, 0.36, 1] as const,
 };
+
 const Context = createContext({ enabled: true });
 export const useInterfaceMotion = () => useContext(Context);
 const reducedQuery = "(prefers-reduced-motion: reduce)";
@@ -90,7 +103,7 @@ export function InterfaceMotion({ children }: { children: ReactNode }) {
 					details.style.height = `${from}px`;
 					state.animation = details.animate(
 						[{ height: `${from}px` }, { height: `${to}px` }],
-						{ duration: 200, easing: "cubic-bezier(.2,.7,.2,1)" },
+						{ duration: 260, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
 					);
 					state.animation.onfinish = () => finish(details, opening);
 				});
@@ -110,11 +123,42 @@ export function InterfaceMotion({ children }: { children: ReactNode }) {
 		<Context.Provider value={{ enabled }}>
 			<MotionConfig
 				reducedMotion={enabled ? "user" : "always"}
-				transition={{ duration: enabled ? MOTION.state : 0, ease: MOTION.ease }}
+				transition={enabled ? SPRING.fluid : { duration: 0 }}
 			>
 				{children}
 			</MotionConfig>
 		</Context.Provider>
+	);
+}
+
+/** Smooth iOS/ColorOS vertical rolling numeric counter backed by @number-flow/react. */
+export function SpringNumber({
+	value,
+	format,
+	prefix,
+	suffix,
+	className,
+}: {
+	value: number;
+	format?: Format;
+	prefix?: string;
+	suffix?: string;
+	className?: string;
+}) {
+	const { enabled } = useInterfaceMotion();
+	return (
+		<NumberFlow
+			value={Number.isFinite(value) ? value : 0}
+			format={format}
+			prefix={prefix}
+			suffix={suffix}
+			className={className}
+			animated={enabled}
+			respectMotionPreference
+			transformTiming={{ duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }}
+			spinTiming={{ duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }}
+			opacityTiming={{ duration: 220, easing: "ease-out" }}
+		/>
 	);
 }
 
@@ -129,22 +173,23 @@ export function Phase({
 		<motion.span
 			key={phase}
 			className={`oc-phase ${className}`}
-			initial={enabled ? { opacity: 0.45 } : false}
-			animate={{ opacity: 1 }}
-			transition={{ duration: enabled ? MOTION.state : 0 }}
+			initial={enabled ? { opacity: 0, y: 3 } : false}
+			animate={{ opacity: 1, y: 0 }}
+			transition={enabled ? SPRING.snappy : { duration: 0 }}
 		>
 			{children}
 		</motion.span>
 	);
 }
 
-/** A moving selection background; the controls themselves never move or remount. */
+/** A moving spring selection background; the controls themselves never move or remount. */
 export function Segments({
 	children,
 	className = "",
 	...props
 }: ComponentProps<"div">) {
 	const id = useId();
+	const { enabled } = useInterfaceMotion();
 	return (
 		<div {...props} className={`oc-segments oc-motion-segments ${className}`}>
 			{Children.map(children, (child) => {
@@ -159,6 +204,7 @@ export function Segments({
 							<motion.span
 								layoutId={`segment-${id}`}
 								className="oc-segment-highlight"
+								transition={enabled ? SPRING.fluid : { duration: 0 }}
 							/>
 						)}
 						<span className="oc-segment-label">{child.props.children}</span>

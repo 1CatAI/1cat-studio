@@ -1,100 +1,123 @@
 /* SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0 */
-/* Onecat entrypoint only. Portals inherit the same theme as the workspace. */
+/* 1Cat Studio Living Glass Design Tokens — iOS Fluid × ColorOS 17 Optical Neutrality */
 :root {
-  --background: #f5f5f2;
-  --foreground: #191918;
+  --background: #f5f5f7;
+  --foreground: #111114;
   --card: #ffffff;
-  --card-foreground: #191918;
-  --popover: #ffffff;
-  --popover-foreground: #191918;
-  --primary: #fc6136;
-  --primary-foreground: #191918;
-  --secondary: #eaeae5;
-  --secondary-foreground: #31332d;
-  --muted: #edeee8;
-  --muted-foreground: #676b60;
-  --accent: #eaeae5;
-  --accent-foreground: #191918;
-  --border: #dddfd6;
-  --input: #d1d4ca;
-  --ring: #ad3c1b;
-  --destructive: #b82f35;
+  --card-foreground: #111114;
+  --popover: rgb(255 255 255 / 0.84);
+  --popover-foreground: #111114;
+  --primary: #ff5b2e;
+  --primary-foreground: #ffffff;
+  --secondary: #ececf0;
+  --secondary-foreground: #1d1d22;
+  --muted: #f0f0f4;
+  --muted-foreground: #6e6e73;
+  --accent: #e8e8ed;
+  --accent-foreground: #111114;
+  --border: rgb(17 17 20 / 0.08);
+  --input: rgb(17 17 20 / 0.14);
+  --ring: #ff5b2e;
+  --destructive: #d92d20;
   --destructive-foreground: #ffffff;
-  --oc-accent-text: #ad3c1b;
-  --oc-display-accent: #df4c26;
-  --oc-success: #257345;
-  --oc-warning: #8c6516;
-  --oc-input-color: #276c9d;
-  --oc-cache-color: #85651c;
-  --chart-1: #ba4727;
-  --chart-2: #276c9d;
-  --chart-3: #85651c;
-  --chart-4: #257345;
-  --chart-5: #8060a3;
-  --sidebar: #191b18;
-  --sidebar-foreground: #f3f4ee;
-  --sidebar-primary: #fc6136;
-  --sidebar-accent: #fc6136;
-  --sidebar-accent-foreground: #191918;
-  --radius: 0.75rem;
+  --oc-accent-text: #d9411a;
+  --oc-display-accent: #ff5b2e;
+  --oc-success: #1f9d55;
+  --oc-warning: #c27803;
+  --oc-input-color: #007aff;
+  --oc-cache-color: #b45309;
+  --chart-1: #ff5b2e;
+  --chart-2: #007aff;
+  --chart-3: #d97706;
+  --chart-4: #1f9d55;
+  --chart-5: #7c3aed;
+  --sidebar: #141418;
+  --sidebar-foreground: #f5f5f7;
+  --sidebar-primary: #ff5b2e;
+  --sidebar-accent: #ff5b2e;
+  --sidebar-accent-foreground: #ffffff;
+  --radius: 1rem;
+  --oc-glass-bg: rgb(255 255 255 / 0.76);
+  --oc-glass-border: rgb(17 17 20 / 0.075);
+  --oc-surface-specular: inset 0 1px 0 rgb(255 255 255 / 0.85);
+  --oc-shadow-card:
+    0 1px 2px rgb(0 0 0 / 0.03),
+    0 8px 24px -12px rgb(0 0 0 / 0.06);
   --oc-shadow-control:
-    0 2px 5px rgb(27 31 21 / 5%), 0 1px 2px rgb(27 31 21 / 3%);
+    0 1px 2px rgb(0 0 0 / 0.05),
+    0 2px 6px -1px rgb(0 0 0 / 0.04);
   --oc-shadow-float:
-    0 12px 36px -12px rgb(27 31 21 / 17%), 0 2px 6px rgb(27 31 21 / 4%);
+    0 16px 40px -14px rgb(0 0 0 / 0.14),
+    0 2px 8px -2px rgb(0 0 0 / 0.05);
   --oc-shadow-dialog:
-    0 24px 80px -20px rgb(17 21 12 / 25%), 0 4px 16px rgb(17 21 12 / 8%);
-  --oc-motion-fast: 160ms;
-  --oc-motion-state: 200ms;
-  --oc-motion-panel: 220ms;
-  --oc-motion-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+    0 32px 88px -24px rgb(0 0 0 / 0.24),
+    0 6px 20px -4px rgb(0 0 0 / 0.08);
+  --oc-motion-fast: 180ms;
+  --oc-motion-state: 260ms;
+  --oc-motion-panel: 340ms;
+  --oc-motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --oc-motion-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
 }
+
 .dark {
-  --background: #181a17;
-  --foreground: #f3f4ee;
-  --card: #232620;
-  --card-foreground: #f3f4ee;
-  --popover: #282c25;
-  --popover-foreground: #f3f4ee;
-  --primary: #ff845c;
-  --primary-foreground: #191918;
-  --secondary: #2d3129;
-  --secondary-foreground: #e0e3d8;
-  --muted: #272b23;
-  --muted-foreground: #afb5a5;
-  --accent: #32362d;
-  --accent-foreground: #f3f4ee;
-  --border: #363c30;
-  --input: #454d3d;
-  --ring: #ff845c;
-  --destructive: #ff8d8d;
-  --destructive-foreground: #301013;
-  --oc-accent-text: #ff9a79;
-  --oc-display-accent: #ff845c;
-  --oc-success: #8dcfa4;
-  --oc-warning: #e7c17b;
-  --oc-input-color: #8dbedb;
-  --oc-cache-color: #ddc17b;
-  --chart-1: #ff9a79;
-  --chart-2: #8dbedb;
-  --chart-3: #ddc17b;
-  --chart-4: #8dcfa4;
-  --chart-5: #c5a5ea;
-  --sidebar: #0d100d;
-  --sidebar-foreground: #f3f4ee;
-  --sidebar-primary: #ff845c;
-  --sidebar-accent: #ff845c;
-  --sidebar-accent-foreground: #191918;
-  --oc-shadow-control: 0 2px 5px rgb(0 0 0 / 14%);
+  --background: #0a0a0c;
+  --foreground: #f5f5f7;
+  --card: #151519;
+  --card-foreground: #f5f5f7;
+  --popover: rgb(26 26 31 / 0.82);
+  --popover-foreground: #f5f5f7;
+  --primary: #ff6b42;
+  --primary-foreground: #ffffff;
+  --secondary: #1f1f25;
+  --secondary-foreground: #e5e5ea;
+  --muted: #1a1a1f;
+  --muted-foreground: #8e8e93;
+  --accent: #24242b;
+  --accent-foreground: #f5f5f7;
+  --border: rgb(255 255 255 / 0.08);
+  --input: rgb(255 255 255 / 0.14);
+  --ring: #ff6b42;
+  --destructive: #ff6961;
+  --destructive-foreground: #ffffff;
+  --oc-accent-text: #ff8562;
+  --oc-display-accent: #ff6b42;
+  --oc-success: #32d74b;
+  --oc-warning: #ffd60a;
+  --oc-input-color: #64d2ff;
+  --oc-cache-color: #ffd60a;
+  --chart-1: #ff6b42;
+  --chart-2: #64d2ff;
+  --chart-3: #ffd60a;
+  --chart-4: #32d74b;
+  --chart-5: #bf5af2;
+  --sidebar: #141418;
+  --sidebar-foreground: #f5f5f7;
+  --sidebar-primary: #ff6b42;
+  --sidebar-accent: #ff6b42;
+  --sidebar-accent-foreground: #ffffff;
+  --oc-glass-bg: rgb(24 24 29 / 0.74);
+  --oc-glass-border: rgb(255 255 255 / 0.09);
+  --oc-surface-specular: inset 0 1px 0 rgb(255 255 255 / 0.055);
+  --oc-shadow-card:
+    0 1px 2px rgb(0 0 0 / 0.32),
+    0 10px 28px -14px rgb(0 0 0 / 0.55);
+  --oc-shadow-control:
+    0 2px 8px rgb(0 0 0 / 0.3),
+    inset 0 1px 0 rgb(255 255 255 / 0.06);
   --oc-shadow-float:
-    0 12px 36px -12px rgb(0 0 0 / 38%), 0 2px 6px rgb(0 0 0 / 15%);
+    0 18px 44px -14px rgb(0 0 0 / 0.65),
+    0 2px 10px rgb(0 0 0 / 0.35);
   --oc-shadow-dialog:
-    0 24px 80px -20px rgb(0 0 0 / 60%), 0 4px 16px rgb(0 0 0 / 24%);
+    0 34px 96px -20px rgb(0 0 0 / 0.78),
+    0 6px 22px rgb(0 0 0 / 0.45);
 }
+
 :root[data-ui-motion="off"] {
   --oc-motion-fast: 0ms;
   --oc-motion-state: 0ms;
   --oc-motion-panel: 0ms;
 }
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --oc-motion-fast: 0ms;

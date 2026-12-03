@@ -71,7 +71,8 @@ textarea {
   margin-top: 16px;
   border-radius: 32px;
   background: var(--sidebar);
-  box-shadow: var(--oc-shadow-float);
+  border: 1px solid rgb(255 255 255 / 0.08);
+  box-shadow: var(--oc-shadow-float), inset 0 1px 0 rgb(255 255 255 / 0.08);
 }
 .oc-rail-link {
   position: relative;
@@ -83,11 +84,11 @@ textarea {
   height: 40px;
   flex: none;
   border-radius: 50%;
-  color: #b8bcae;
+  color: rgb(255 255 255 / 0.54);
   transition:
-    color var(--oc-motion-fast),
-    background-color var(--oc-motion-fast),
-    scale var(--oc-motion-fast);
+    color var(--oc-motion-fast) var(--oc-motion-ease),
+    background-color var(--oc-motion-fast) var(--oc-motion-ease),
+    transform 240ms var(--oc-motion-spring);
 }
 .oc-rail-link > svg,
 .oc-rail-link > span:not(.oc-nav-highlight) {
@@ -97,19 +98,20 @@ textarea {
 }
 .oc-rail-link:hover {
   color: #fff;
-  background: rgb(255 255 255 / 9%);
+  background: rgb(255 255 255 / 0.09);
 }
 .oc-rail-link[aria-current="page"] {
   color: var(--sidebar-accent-foreground);
 }
 .oc-rail-link:active {
-  scale: 0.96;
+  transform: scale(0.92);
 }
 .oc-nav-highlight {
   position: absolute;
   inset: 0;
   border-radius: inherit;
   background: var(--sidebar-accent);
+  box-shadow: 0 4px 14px -2px color-mix(in srgb, var(--sidebar-accent) 55%, transparent);
   pointer-events: none;
   z-index: 0;
 }
@@ -124,16 +126,16 @@ textarea {
   color: var(--muted-foreground);
   cursor: pointer;
   transition:
-    background-color var(--oc-motion-fast),
-    color var(--oc-motion-fast),
-    scale var(--oc-motion-fast);
+    background-color var(--oc-motion-fast) var(--oc-motion-ease),
+    color var(--oc-motion-fast) var(--oc-motion-ease),
+    transform 240ms var(--oc-motion-spring);
 }
 .oc-icon-button:hover {
   background: var(--secondary);
   color: var(--foreground);
 }
 .oc-icon-button:active {
-  scale: 0.95;
+  transform: scale(0.92);
 }
 .oc-icon-button[aria-pressed="true"],
 .oc-history-trigger[aria-expanded="true"] {
@@ -235,13 +237,15 @@ textarea {
 }
 .oc-decode-popover {
   z-index: 80;
-  width: min(260px, calc(100vw - 24px));
+  width: min(268px, calc(100vw - 24px));
   padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--popover);
+  border: 1px solid var(--oc-glass-border);
+  border-radius: 18px;
+  background: var(--oc-glass-bg);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
   color: var(--popover-foreground);
-  box-shadow: var(--oc-shadow-float);
+  box-shadow: var(--oc-shadow-float), var(--oc-surface-specular);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -404,8 +408,9 @@ textarea {
   position: fixed;
   inset: 0;
   z-index: 70;
-  background: rgb(12 16 10 / 28%);
-  backdrop-filter: blur(2px);
+  background: rgb(0 0 0 / 0.36);
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
 }
 .oc-history-overlay {
   position: fixed;
@@ -414,33 +419,39 @@ textarea {
   bottom: 16px;
   z-index: 71;
   max-width: calc(100vw - 96px);
-  border-radius: 20px;
-  box-shadow: var(--oc-shadow-dialog);
+  border-radius: 24px;
+  border: 1px solid var(--oc-glass-border);
+  background: var(--oc-glass-bg);
+  backdrop-filter: blur(30px) saturate(180%);
+  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  box-shadow: var(--oc-shadow-dialog), var(--oc-surface-specular);
 }
 .oc-history-overlay[data-state="open"],
 .oc-mobile-drawer[data-state="open"] {
-  animation: oc-history-enter var(--oc-motion-panel) var(--oc-motion-ease);
+  animation: oc-history-enter 320ms var(--oc-motion-spring);
 }
 .oc-history-overlay[data-state="closed"],
 .oc-mobile-drawer[data-state="closed"] {
-  animation: oc-history-leave var(--oc-motion-panel) var(--oc-motion-ease);
+  animation: oc-history-leave 200ms var(--oc-motion-ease);
 }
 .oc-drawer-overlay[data-state="open"] {
   animation: oc-overlay-enter var(--oc-motion-panel) var(--oc-motion-ease);
 }
 .oc-drawer-overlay[data-state="closed"] {
-  animation: oc-overlay-leave var(--oc-motion-panel) var(--oc-motion-ease);
+  animation: oc-overlay-leave var(--oc-motion-fast) var(--oc-motion-ease);
 }
 .oc-account-menu {
-  min-width: 200px;
+  min-width: 212px;
   padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--popover);
-  box-shadow: var(--oc-shadow-dialog);
+  border: 1px solid var(--oc-glass-border);
+  border-radius: 18px;
+  background: var(--oc-glass-bg);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  box-shadow: var(--oc-shadow-dialog), var(--oc-surface-specular);
   z-index: 90;
   color: var(--popover-foreground);
-  animation: oc-history-enter var(--oc-motion-fast) var(--oc-motion-ease);
+  animation: oc-history-enter 240ms var(--oc-motion-spring);
 }
 .oc-account-menu [role="menuitem"] {
   display: flex;

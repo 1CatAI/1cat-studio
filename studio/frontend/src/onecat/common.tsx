@@ -26,7 +26,7 @@ import { AlertCircle, Info, LoaderCircle, Check, Copy, X } from "lucide-react";
 import { toast } from "sonner";
 import { refreshData, copyText } from "./api";
 import { TooltipIconButton } from "@/onecat/ui";
-import { Phase, useInterfaceMotion, MOTION } from "./motion";
+import { Phase, useInterfaceMotion, MOTION, SPRING } from "./motion";
 import { AnimatePresence, motion } from "motion/react";
 
 export function useText() {
@@ -93,8 +93,15 @@ export function Page({
       try { sessionStorage.setItem(key, String(position)); } catch { /* Scrolling works without storage. */ }
     };
   }, []);
+  const { enabled } = useInterfaceMotion();
   return (
-    <section className="oc-page" ref={ref}>
+    <motion.section
+      className="oc-page"
+      ref={ref}
+      initial={enabled ? { opacity: 0, y: 10 } : false}
+      animate={{ opacity: 1, y: 0 }}
+      transition={enabled ? SPRING.gentle : { duration: 0 }}
+    >
       <header className="oc-page-heading">
         <div>
           <h1>{title}</h1>
@@ -103,7 +110,7 @@ export function Page({
         {action}
       </header>
       {children}
-    </section>
+    </motion.section>
   );
 }
 export function Empty({

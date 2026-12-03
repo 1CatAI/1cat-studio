@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
-  ArrowRight,
+  AlertCircle,
   Check,
-  CheckCircle2,
-  ChevronUp,
+  ChevronRight,
   Cpu,
   Download,
+  Layers,
   LoaderCircle,
   RefreshCw,
   RotateCcw,
@@ -14,8 +15,15 @@ import {
   Sparkles,
   Zap,
 } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/onecat/ui";
 import { api, mutation, useQuery } from "./api";
 import { bytes, ErrorNotice, useText } from "./common";
+import { SPRING, SpringNumber, useInterfaceMotion } from "./motion";
 
 type Highlight = {
   category?: string;
@@ -80,13 +88,6 @@ function formatEta(seconds?: number | null, zh = true): string {
   return zh ? `约 ${mins} 分 ${secs} 秒` : `~${mins}m ${secs}s`;
 }
 
-function HighlightIcon({ name }: { name?: string }) {
-  if (name === "zap") return <Zap size={15} aria-hidden="true" />;
-  if (name === "cpu") return <Cpu size={15} aria-hidden="true" />;
-  if (name === "shield") return <ShieldCheck size={15} aria-hidden="true" />;
-  return <Sparkles size={15} aria-hidden="true" />;
-}
-
 const STEP_INDEX: Record<string, number> = {
   queued: 0,
   downloading: 0,
@@ -98,15 +99,123 @@ const STEP_INDEX: Record<string, number> = {
   installed: 4,
 };
 
+/** Editorial silk-ribbon artwork inspired by ColorOS 17 Living Flow. */
+function SilkHeroArt() {
+  return (
+    <svg
+      className="oc-ota-silk-svg"
+      viewBox="0 0 960 400"
+      preserveAspectRatio="xMidYMid slice"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id="oc-silk-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#1b1c48" />
+          <stop offset="52%" stopColor="#2c2459" />
+          <stop offset="100%" stopColor="#1b1734" />
+        </linearGradient>
+        <linearGradient id="oc-silk-warm" x1="0%" y1="100%" x2="100%" y2="0%">
+          <stop offset="0%" stopColor="#ff4d1a" />
+          <stop offset="55%" stopColor="#ff7b3b" />
+          <stop offset="100%" stopColor="#ffb380" stopOpacity="0.92" />
+        </linearGradient>
+        <linearGradient id="oc-silk-violet" x1="15%" y1="0%" x2="85%" y2="100%">
+          <stop offset="0%" stopColor="#a78bfa" stopOpacity="0.82" />
+          <stop offset="52%" stopColor="#7c5ce6" stopOpacity="0.62" />
+          <stop offset="100%" stopColor="#ff6a33" stopOpacity="0.88" />
+        </linearGradient>
+        <linearGradient id="oc-silk-sheen" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.28" />
+          <stop offset="48%" stopColor="#c4b5fd" stopOpacity="0.08" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+        </linearGradient>
+        <radialGradient id="oc-silk-glow" cx="50%" cy="62%" r="58%">
+          <stop offset="0%" stopColor="#ff8c5a" stopOpacity="0.32" />
+          <stop offset="55%" stopColor="#7c5ce6" stopOpacity="0.14" />
+          <stop offset="100%" stopColor="#1b1734" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      <rect width="960" height="400" fill="url(#oc-silk-bg)" />
+      <rect width="960" height="400" fill="url(#oc-silk-glow)" />
+      <g className="oc-ota-silk-layer-1">
+        <path
+          d="M-80,420 C60,160 280,145 480,295 C640,415 800,260 1040,120 L1040,440 L-80,440 Z"
+          fill="url(#oc-silk-warm)"
+          opacity="0.9"
+        />
+      </g>
+      <g className="oc-ota-silk-layer-2">
+        <path
+          d="M-60,390 C130,310 310,60 565,55 C760,52 885,175 1030,360 L1030,440 L-60,440 Z"
+          fill="url(#oc-silk-violet)"
+          opacity="0.72"
+        />
+      </g>
+      <g className="oc-ota-silk-layer-3">
+        <path
+          d="M210,430 C320,165 540,15 840,-20 L1020,-20 L1020,245 C780,210 560,290 420,430 Z"
+          fill="url(#oc-silk-sheen)"
+        />
+      </g>
+    </svg>
+  );
+}
+
+/** Minimal crisp circular progress spinner matching ColorOS 17 checking state. */
+function MinimalArcSpinner() {
+  return (
+    <svg className="oc-ota-arc-spinner" viewBox="0 0 24 24" aria-hidden="true">
+      <circle
+        cx="12"
+        cy="12"
+        r="9"
+        fill="none"
+        stroke="currentColor"
+        strokeOpacity="0.14"
+        strokeWidth="2.1"
+      />
+      <path
+        d="M12 3a9 9 0 0 1 9 9"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/** Animated vector checkmark draw for the calm completion state. */
+function DrawnCheckmark({ animate }: { animate: boolean }) {
+  return (
+    <span className="oc-ota-check-badge" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
+        <motion.path
+          d="M5.5 12.5L10 17L18.5 8"
+          stroke="currentColor"
+          strokeWidth="2.3"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          initial={animate ? { pathLength: 0, opacity: 0.4 } : false}
+          animate={{ pathLength: 1, opacity: 1 }}
+          transition={animate ? { duration: 0.46, ease: [0.22, 1, 0.36, 1] } : { duration: 0 }}
+        />
+      </svg>
+    </span>
+  );
+}
+
 export function StudioUpdates({ saving }: { saving: boolean }) {
   const t = useText();
   const isZh = t("zh", "en") === "zh";
+  const { enabled } = useInterfaceMotion();
   const query = useQuery<Release>("/api/updates");
   const [checked, setChecked] = useState<Release>();
   const [checking, setChecking] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState("");
-  const [notesOpen, setNotesOpen] = useState(true);
+  const [spotlightOpen, setSpotlightOpen] = useState(false);
+  const [notesModalOpen, setNotesModalOpen] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const sawRestart = useRef(false);
 
@@ -179,26 +288,32 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
           : 0;
 
   const activeStep = stage ? (STEP_INDEX[stage] ?? 0) : -1;
+  const railProgress =
+    activeStep <= 0 ? 0 : Math.min(100, (Math.min(activeStep, 3) / 3) * 100);
 
   const stageLabel: Record<string, string> = {
     queued: t("正在连接更新节点…", "Connecting to update mirror…"),
-    downloading: t("正在下载系统更新包…", "Downloading update package…"),
-    verifying: t("正在校验 Ed25519 签名与 SHA256…", "Verifying Ed25519 signature & SHA256…"),
-    preparing: t("正在准备更新包…", "Preparing release…"),
-    backing_up: t("正在备份数据库与回滚快照…", "Backing up database & rollback snapshot…"),
-    installing: t("正在无中断安装更新（运行中模型不受影响）…", "Installing update (active model stays online)…"),
-    restarting: t("服务平滑重启中，马上恢复连接…", "Restarting Studio smoothly…"),
-    rolling_back: t("健康检查未通过，正在自动回滚…", "Health check failed; rolling back…"),
+    downloading: t("正在下载系统更新", "Downloading update"),
+    verifying: t("正在校验签名与完整性", "Verifying Ed25519 signature"),
+    preparing: t("正在准备更新包", "Preparing release"),
+    backing_up: t("正在创建安全快照", "Creating rollback snapshot"),
+    installing: t("正在无中断安装更新", "Installing update"),
+    restarting: t("正在平滑重启服务", "Restarting Studio"),
+    rolling_back: t("校验未通过，正在自动回滚", "Rolling back safely"),
     installed: t("系统更新已完成", "Update complete"),
-    rolled_back: t("更新未通过验证，已自动回滚至原版本", "Update rolled back safely"),
-    failed: t("更新中断，可断点续传重试", "Update interrupted — tap retry to resume"),
+    rolled_back: t("已安全回滚至原版本", "Rolled back safely"),
+    failed: t("更新已暂停", "Update interrupted"),
   };
 
   async function handleCheck() {
     setChecking(true);
     setStartError("");
+    const startedAt = Date.now();
     try {
       const fresh = await api<Release>("/api/updates?force=true");
+      // Ensure the checking morph is visually legible rather than an abrupt 40ms flash.
+      const wait = Math.max(0, 480 - (Date.now() - startedAt));
+      if (wait > 0 && enabled) await new Promise((r) => setTimeout(r, wait));
       setChecked(fresh);
       progress.refresh();
     } catch (err) {
@@ -235,307 +350,533 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
     t("重启", "Restart"),
   ];
 
-  return (
-    <section
-      className="oc-ota-shell"
-      id="settings-updates"
-      data-state={
-        busy
-          ? "updating"
-          : justInstalled
-            ? "installed"
-            : available
-              ? "available"
-              : "current"
-      }
-    >
-      {/* 1. Flagship ColorOS / iOS-style Animated Hero Banner */}
-      <div className="oc-ota-hero">
-        <div className="oc-ota-aurora" aria-hidden="true">
-          <span className="oc-ota-orb oc-ota-orb-1" />
-          <span className="oc-ota-orb oc-ota-orb-2" />
-          <span className="oc-ota-orb oc-ota-orb-3" />
-          <span className="oc-ota-wave" />
-        </div>
+  // Unified state key drives seamless ColorOS-style in-place morph inside one card.
+  const cardMode = checking
+    ? "checking"
+    : busy || reconnecting
+      ? "updating"
+      : stage === "failed" || stage === "rolled_back"
+        ? "failed"
+        : justInstalled
+          ? "installed"
+          : available
+            ? "available"
+            : "current";
 
-        <div className="oc-ota-hero-top">
-          <span className="oc-ota-brand-chip">
-            <ShieldCheck size={13} aria-hidden="true" />
-            {release?.verified
-              ? t("Ed25519 官方签名", "Ed25519 Signed")
-              : t("软件更新", "Software Update")}
-          </span>
-          <button
-            type="button"
-            className="oc-ota-refresh-btn"
-            disabled={checking || busy}
-            onClick={() => void handleCheck()}
-            title={t("检查更新", "Check for updates")}
-            aria-label={t("检查更新", "Check for updates")}
-          >
-            <RefreshCw
-              size={15}
-              className={checking ? "animate-spin" : ""}
-              aria-hidden="true"
-            />
-            <span>{checking ? t("检查中", "Checking") : t("检查更新", "Check")}</span>
-          </button>
-        </div>
+  const spotlightPillars = [
+    {
+      icon: Sparkles,
+      tag: t("物理动效", "Fluid Motion"),
+      title: t("柔性反拨，随你而动", "Tactile springs, effortlessly fluid"),
+      body: t(
+        "全局交互引入真实弹簧物理模型，按钮按压、标签滑移、卡片形变与页面转场皆可即时中断、自然回弹。",
+        "Every press, segmented control, morphing card, and sheet follows interruptible spring physics.",
+      ),
+    },
+    {
+      icon: Layers,
+      tag: t("光学材质", "Living Glass"),
+      title: t("纯净中性色，轻盈景深", "Optical neutrality, quiet depth"),
+      body: t(
+        "告别沉重边框与杂乱装饰，采用黑曜石深色与纯白柔影浅色双主题，辅以液态毛玻璃浮层与平滑数字滚轮。",
+        "Pure obsidian dark and alabaster light surfaces with translucent glass sheets and rolling numbers.",
+      ),
+    },
+    {
+      icon: ShieldCheck,
+      tag: t("无感 OTA", "Zero-Downtime OTA"),
+      title: t("模型不掉线，异常自回滚", "Live models stay online"),
+      body: t(
+        "香港主源与德国备源双节点断点续传，Ed25519 签名强校验；升级期间已加载的大模型推理服务持续在线。",
+        "Resumable multi-mirror downloads verified by Ed25519 while active vLLM inference stays uninterrupted.",
+      ),
+    },
+    {
+      icon: Cpu,
+      tag: t("显存洞察", "Dynamic VRAM"),
+      title: t("多卡显存占用，一眼明晰", "Real-time per-GPU headroom"),
+      body: t(
+        "根据本机真实 GPU 规格、上下文长度与并发实时预估每卡显存与 KV 容量，配合 DFlash2 一键加速。",
+        "Live per-GPU VRAM and KV cache capacity telemetry tailored to your exact hardware topology.",
+      ),
+    },
+  ];
+
+  const cardTransition = enabled ? SPRING.fluid : { duration: 0 };
+
+  return (
+    <section className="oc-ota-shell" id="settings-updates" data-state={cardMode}>
+      {/* 1. Clean ColorOS 17-inspired Silk Hero Poster */}
+      <motion.div
+        className="oc-ota-hero"
+        layout
+        transition={cardTransition}
+      >
+        <SilkHeroArt />
+
+        <motion.button
+          type="button"
+          className="oc-ota-icon-check"
+          disabled={checking || busy}
+          onClick={() => void handleCheck()}
+          whileTap={enabled ? { scale: 0.9 } : undefined}
+          title={t("检查更新", "Check for updates")}
+          aria-label={t("检查更新", "Check for updates")}
+        >
+          <RefreshCw
+            size={15}
+            className={checking ? "animate-spin" : ""}
+            aria-hidden="true"
+          />
+        </motion.button>
 
         <div className="oc-ota-hero-center">
-          <div className="oc-ota-version-num">{heroVersion}</div>
+          <motion.div
+            key={heroVersion}
+            className="oc-ota-version-num"
+            initial={enabled ? { opacity: 0, y: 8, scale: 0.96 } : false}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={cardTransition}
+          >
+            {heroVersion}
+          </motion.div>
           <div className="oc-ota-brand-name">1Cat Studio</div>
-          {available && release?.headline ? (
-            <p className="oc-ota-headline">{release.headline}</p>
-          ) : (
-            <div className="oc-ota-state-pill" data-ok={!available || justInstalled || undefined}>
-              {justInstalled ? (
-                <>
-                  <CheckCircle2 size={14} aria-hidden="true" />
-                  {t("已升级至最新版本", "Updated to latest")}
-                </>
-              ) : available ? (
-                <>
-                  <Sparkles size={14} aria-hidden="true" />
-                  {t("发现新版本", "Update available")}
-                </>
-              ) : (
-                <>
-                  <Check size={14} aria-hidden="true" />
-                  {t("已是最新版本", "Up to date")}
-                </>
-              )}
-            </div>
+          <p className="oc-ota-subtitle">
+            {available && release?.headline
+              ? release.headline
+              : t("超流畅，更懂你", "Fluid intelligence, local by design")}
+          </p>
+        </div>
+      </motion.div>
+
+      {/* 2. Single Unified Morphing Status Card (ColorOS 17 signature pattern) */}
+      <motion.div
+        className="oc-ota-card"
+        layout
+        transition={cardTransition}
+        role="status"
+        aria-live="polite"
+      >
+        <AnimatePresence mode="popLayout" initial={false}>
+          {cardMode === "checking" && (
+            <motion.div
+              key="checking"
+              className="oc-ota-checking-row"
+              initial={enabled ? { opacity: 0, y: 6 } : false}
+              animate={{ opacity: 1, y: 0 }}
+              exit={enabled ? { opacity: 0, y: -6 } : undefined}
+              transition={cardTransition}
+            >
+              <span>{t("正在检测更新", "Checking for updates")}</span>
+              <MinimalArcSpinner />
+            </motion.div>
           )}
-        </div>
-      </div>
 
-      {/* 2. Version Comparison Strip (Current -> Target) */}
-      <div className="oc-ota-compare">
-        <div className="oc-ota-ver-box">
-          <small>{t("当前版本", "Current")}</small>
-          <strong>v{currentShort}</strong>
-          <span>{currentVersion}</span>
-        </div>
-
-        <div className="oc-ota-arrow" data-active={available || busy || undefined} aria-hidden="true">
-          <ArrowRight size={18} />
-        </div>
-
-        <div className="oc-ota-ver-box" data-highlight={available || undefined}>
-          <small>
-            {available
-              ? t("可升级版本", "New version")
-              : t("云端最新", "Latest")}
-          </small>
-          <strong>{latestVersion ? `v${latestShort}` : `v${currentShort}`}</strong>
-          <span>
-            {release?.size ? bytes(release.size) : t("已同步", "Synced")}
-            {release?.source_host ? ` · ${release.source_host}` : ""}
-          </span>
-        </div>
-      </div>
-
-      {/* 3. Live 4-Stage OTA Progress Card (when downloading / installing / finished / failed) */}
-      {(busy || reconnecting || stage === "installed" || stage === "failed" || stage === "rolled_back") && (
-        <div className="oc-ota-progress-card" role="status" aria-live="polite" data-stage={stage || "reconnecting"}>
-          <div className="oc-ota-stepper">
-            {stepNames.map((label, idx) => {
-              const doneStep = activeStep > idx || stage === "installed";
-              const currentStep = activeStep === idx && busy;
-              return (
-                <div
-                  key={label}
-                  className="oc-ota-step"
-                  data-done={doneStep || undefined}
-                  data-active={currentStep || undefined}
-                >
-                  <span className="oc-ota-step-dot">
-                    {doneStep ? (
-                      <Check size={12} strokeWidth={2.6} />
-                    ) : currentStep ? (
-                      <LoaderCircle size={12} className="animate-spin" />
-                    ) : (
-                      idx + 1
-                    )}
-                  </span>
-                  <small>{label}</small>
+          {cardMode === "current" && (
+            <motion.div
+              key="current"
+              className="oc-ota-state-body"
+              initial={enabled ? { opacity: 0, y: 8 } : false}
+              animate={{ opacity: 1, y: 0 }}
+              exit={enabled ? { opacity: 0, y: -8 } : undefined}
+              transition={cardTransition}
+            >
+              <div className="oc-ota-state-head">
+                <div>
+                  <h3>{t("已是最新版本", "Up to date")}</h3>
+                  <p className="oc-ota-build-id">
+                    1Cat_Studio_{currentVersion}
+                    {release?.verified
+                      ? ` · ${t("官方签名已校验", "Verified signature")}`
+                      : ""}
+                  </p>
                 </div>
-              );
-            })}
-          </div>
-
-          <div className="oc-ota-progress-head">
-            <span className="oc-ota-progress-title">
-              {reconnecting
-                ? t("服务正在切换新版本，即将自动重连…", "Switching to new version, reconnecting…")
-                : (stage && stageLabel[stage]) || t("正在处理…", "Processing…")}
-            </span>
-            {stage === "downloading" && total > 0 && (
-              <strong className="oc-ota-progress-pct">{pct.toFixed(1)}%</strong>
-            )}
-          </div>
-
-          {(busy || reconnecting) && (
-            <div className="oc-ota-bar-track" data-indeterminate={stage !== "downloading" || undefined}>
-              <div
-                className="oc-ota-bar-fill"
-                style={{
-                  width: stage === "downloading" ? `${Math.max(2, pct)}%` : "100%",
-                }}
-              />
-            </div>
-          )}
-
-          {stage === "downloading" && total > 0 && (
-            <div className="oc-ota-progress-meta">
-              <span>
-                {bytes(done)} / {bytes(total)}
-              </span>
-              <span>
-                {status?.bytes_per_second ? `${bytes(status.bytes_per_second)}/s` : ""}
-                {status?.eta_seconds ? ` · ${formatEta(status.eta_seconds, isZh)}` : ""}
-                {status?.source_host ? ` · ${status.source_host}` : ""}
-              </span>
-            </div>
-          )}
-
-          {stage === "installed" && (
-            <div className="oc-ota-done-row">
-              <span className="oc-ota-done-msg">
-                <CheckCircle2 size={16} />
-                {t(
-                  `已成功升级至 v${shortVersion(status?.version)}，运行中的模型服务未中断。`,
-                  `Upgraded to v${shortVersion(status?.version)} with zero model downtime.`,
-                )}
-              </span>
-              <button
-                type="button"
-                className="oc-ota-pill-btn oc-ota-pill-secondary"
-                onClick={() => window.location.reload()}
-              >
-                <RefreshCw size={14} />
-                {t("刷新加载新界面", "Reload UI")}
-              </button>
-            </div>
-          )}
-
-          {(stage === "failed" || stage === "rolled_back") && (
-            <div className="oc-ota-fail-row">
-              <p className="oc-status-warn">{status?.detail || t("升级未完成", "Update failed")}</p>
-              {available && (
-                <button
+              </div>
+              <div className="oc-ota-dual-actions">
+                <motion.button
                   type="button"
-                  className="oc-ota-pill-btn oc-ota-pill-secondary"
-                  disabled={starting || !!blocked}
+                  className="oc-ota-soft-btn"
+                  whileTap={enabled ? { scale: 0.97 } : undefined}
+                  onClick={() => setSpotlightOpen(true)}
+                >
+                  <span>{t("亮点功能", "Highlights")}</span>
+                  <i className="oc-ota-soft-dot" aria-hidden="true" />
+                </motion.button>
+                <motion.button
+                  type="button"
+                  className="oc-ota-soft-btn"
+                  whileTap={enabled ? { scale: 0.97 } : undefined}
+                  onClick={() => setNotesModalOpen(true)}
+                >
+                  <span>{t("查看更新说明", "Release notes")}</span>
+                </motion.button>
+              </div>
+            </motion.div>
+          )}
+
+          {cardMode === "available" && (
+            <motion.div
+              key="available"
+              className="oc-ota-state-body"
+              initial={enabled ? { opacity: 0, y: 8 } : false}
+              animate={{ opacity: 1, y: 0 }}
+              exit={enabled ? { opacity: 0, y: -8 } : undefined}
+              transition={cardTransition}
+            >
+              <div className="oc-ota-state-head">
+                <div>
+                  <h3>
+                    {release?.display_name || `1Cat Studio ${latestShort}`}
+                  </h3>
+                  <p className="oc-ota-build-id">
+                    v{currentShort} → v{latestShort}
+                    {release?.size ? ` · ${bytes(release.size)}` : ""}
+                    {release?.source_host ? ` · ${release.source_host}` : ""}
+                  </p>
+                </div>
+                <span className="oc-ota-new-tag">{t("新版本", "New")}</span>
+              </div>
+
+              {(highlights.length > 0 || release?.notes) && (
+                <div className="oc-ota-brief-notes">
+                  {highlights.length > 0 ? (
+                    <ul>
+                      {highlights.slice(0, 3).map((group, idx) => (
+                        <li key={idx}>
+                          <strong>{group.title}</strong>
+                          {group.items[0] ? <span>{group.items[0]}</span> : null}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p>{release?.notes}</p>
+                  )}
+                  <button
+                    type="button"
+                    className="oc-ota-more-link"
+                    onClick={() => setNotesModalOpen(true)}
+                  >
+                    <span>{t("查看完整更新说明", "Read full release notes")}</span>
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+
+              {blocked && <p className="oc-muted oc-ota-blocked">{blocked}</p>}
+
+              <div className="oc-ota-dual-actions">
+                <motion.button
+                  type="button"
+                  className="oc-ota-soft-btn"
+                  whileTap={enabled ? { scale: 0.97 } : undefined}
+                  onClick={() => setSpotlightOpen(true)}
+                >
+                  <span>{t("亮点功能", "Highlights")}</span>
+                  <i className="oc-ota-soft-dot" aria-hidden="true" />
+                </motion.button>
+                <motion.button
+                  type="button"
+                  className="oc-ota-primary-btn"
+                  disabled={starting || !!blocked || !release?.verified || !release?.supported}
+                  whileTap={enabled ? { scale: 0.97 } : undefined}
                   onClick={() => void handleInstall()}
                 >
-                  <RotateCcw size={14} />
-                  {t("重试下载并安装", "Retry update")}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 4. Software Version & Collapsible Changelog Card (ColorOS 17 layout) */}
-      {(available || highlights.length > 0 || release?.notes) && (
-        <div className="oc-ota-notes-card">
-          <div className="oc-ota-notes-meta">
-            <div>
-              <h3>{t("软件版本", "Software version")}</h3>
-              <p>
-                {release?.deb_version || latestVersion || currentVersion}
-                {release?.size ? `  |  ${bytes(release.size)}` : ""}
-                {release?.published
-                  ? `  |  ${new Date(release.published).toLocaleDateString()}`
-                  : ""}
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            className="oc-ota-notes-toggle"
-            aria-expanded={notesOpen}
-            onClick={() => setNotesOpen((v) => !v)}
-          >
-            <span>{t("更新说明", "What's new")}</span>
-            <span className="oc-ota-chevron" data-open={notesOpen || undefined}>
-              <ChevronUp size={16} />
-            </span>
-          </button>
-
-          <div className="oc-ota-accordion" data-open={notesOpen || undefined}>
-            <div className="oc-ota-accordion-inner">
-              {highlights.length > 0 ? (
-                <div className="oc-ota-highlights">
-                  {highlights.map((group, idx) => (
-                    <div key={idx} className="oc-ota-highlight-item">
-                      <div className="oc-ota-highlight-head">
-                        <span className="oc-ota-highlight-icon">
-                          <HighlightIcon name={group.icon} />
-                        </span>
-                        <div>
-                          {group.category && (
-                            <small className="oc-ota-highlight-cat">{group.category}</small>
-                          )}
-                          <h4>{group.title}</h4>
-                        </div>
-                      </div>
-                      <ul>
-                        {group.items.map((line, i) => (
-                          <li key={i}>{line}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  ))}
-                </div>
-              ) : release?.notes ? (
-                <p className="oc-ota-plain-notes">{release.notes}</p>
-              ) : null}
-
-              <div className="oc-ota-guarantees">
-                <span>
-                  <Zap size={13} aria-hidden="true" />
-                  {t("无中断升级 · 模型保持在线", "Zero downtime · Model stays live")}
-                </span>
-                <span>
-                  <ShieldCheck size={13} aria-hidden="true" />
-                  {t("断点续传 · 异常自动回滚", "Resumable · Auto-rollback")}
-                </span>
+                  {starting ? (
+                    <LoaderCircle size={15} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Download size={15} aria-hidden="true" />
+                  )}
+                  <span>
+                    {starting
+                      ? t("正在启动…", "Starting…")
+                      : t("下载并安装", "Download & install")}
+                  </span>
+                </motion.button>
               </div>
-            </div>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          )}
+
+          {cardMode === "updating" && (
+            <motion.div
+              key="updating"
+              className="oc-ota-state-body"
+              initial={enabled ? { opacity: 0, y: 8 } : false}
+              animate={{ opacity: 1, y: 0 }}
+              exit={enabled ? { opacity: 0, y: -8 } : undefined}
+              transition={cardTransition}
+            >
+              <div className="oc-ota-progress-head">
+                <div>
+                  <h3>
+                    {reconnecting
+                      ? t("正在切换新版本", "Switching to new version")
+                      : (stage && stageLabel[stage]) || t("正在更新", "Updating")}
+                  </h3>
+                  <p className="oc-ota-build-id">
+                    {stage === "downloading" && total > 0 ? (
+                      <>
+                        {bytes(done)} / {bytes(total)}
+                        {status?.bytes_per_second
+                          ? ` · ${bytes(status.bytes_per_second)}/s`
+                          : ""}
+                        {status?.eta_seconds
+                          ? ` · ${formatEta(status.eta_seconds, isZh)}`
+                          : ""}
+                        {status?.source_host ? ` · ${status.source_host}` : ""}
+                      </>
+                    ) : (
+                      t(
+                        "运行中的模型推理服务保持在线不中断",
+                        "Active model inference stays online during upgrade",
+                      )
+                    )}
+                  </p>
+                </div>
+                {stage === "downloading" && total > 0 ? (
+                  <strong className="oc-ota-pct">
+                    <SpringNumber
+                      value={Number(pct.toFixed(1))}
+                      format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                      suffix="%"
+                    />
+                  </strong>
+                ) : (
+                  <MinimalArcSpinner />
+                )}
+              </div>
+
+              <div
+                className="oc-ota-bar-track"
+                data-indeterminate={stage !== "downloading" || undefined}
+              >
+                <motion.div
+                  className="oc-ota-bar-fill"
+                  animate={{
+                    width: stage === "downloading" ? `${Math.max(2, pct)}%` : "100%",
+                  }}
+                  transition={enabled ? SPRING.gentle : { duration: 0 }}
+                />
+              </div>
+
+              {/* Connected 4-stage horizontal rail (no disconnected floating dots) */}
+              <div className="oc-ota-rail">
+                <div className="oc-ota-rail-track" aria-hidden="true">
+                  <motion.div
+                    className="oc-ota-rail-fill"
+                    animate={{ width: `${railProgress}%` }}
+                    transition={enabled ? SPRING.fluid : { duration: 0 }}
+                  />
+                </div>
+                {stepNames.map((label, idx) => {
+                  const doneStep = activeStep > idx;
+                  const currentStep = activeStep === idx;
+                  return (
+                    <div
+                      key={label}
+                      className="oc-ota-rail-node"
+                      data-done={doneStep || undefined}
+                      data-active={currentStep || undefined}
+                    >
+                      <span className="oc-ota-rail-dot">
+                        {doneStep ? <Check size={10} strokeWidth={3} /> : null}
+                      </span>
+                      <small>{label}</small>
+                    </div>
+                  );
+                })}
+              </div>
+            </motion.div>
+          )}
+
+          {cardMode === "installed" && (
+            <motion.div
+              key="installed"
+              className="oc-ota-state-body"
+              initial={enabled ? { opacity: 0, y: 8 } : false}
+              animate={{ opacity: 1, y: 0 }}
+              exit={enabled ? { opacity: 0, y: -8 } : undefined}
+              transition={cardTransition}
+            >
+              <div className="oc-ota-done-head">
+                <DrawnCheckmark animate={enabled} />
+                <div>
+                  <h3>{t("系统更新已完成", "Update complete")}</h3>
+                  <p className="oc-ota-build-id">
+                    {t(
+                      `已平滑升级至 1Cat Studio ${shortVersion(status?.version)} · 运行中模型未中断`,
+                      `Upgraded to 1Cat Studio ${shortVersion(status?.version)} · Zero model downtime`,
+                    )}
+                  </p>
+                </div>
+              </div>
+              <div className="oc-ota-dual-actions">
+                <motion.button
+                  type="button"
+                  className="oc-ota-soft-btn"
+                  whileTap={enabled ? { scale: 0.97 } : undefined}
+                  onClick={() => setSpotlightOpen(true)}
+                >
+                  <span>{t("亮点功能", "Highlights")}</span>
+                  <i className="oc-ota-soft-dot" aria-hidden="true" />
+                </motion.button>
+                <motion.button
+                  type="button"
+                  className="oc-ota-primary-btn"
+                  whileTap={enabled ? { scale: 0.97 } : undefined}
+                  onClick={() => window.location.reload()}
+                >
+                  <RefreshCw size={15} aria-hidden="true" />
+                  <span>{t("刷新加载新界面", "Reload workspace")}</span>
+                </motion.button>
+              </div>
+            </motion.div>
+          )}
+
+          {cardMode === "failed" && (
+            <motion.div
+              key="failed"
+              className="oc-ota-state-body"
+              initial={enabled ? { opacity: 0, y: 8 } : false}
+              animate={{ opacity: 1, y: 0 }}
+              exit={enabled ? { opacity: 0, y: -8 } : undefined}
+              transition={cardTransition}
+            >
+              <div className="oc-ota-done-head">
+                <span className="oc-ota-warn-badge" aria-hidden="true">
+                  <AlertCircle size={18} />
+                </span>
+                <div>
+                  <h3>
+                    {(stage && stageLabel[stage]) || t("更新未完成", "Update interrupted")}
+                  </h3>
+                  <p className="oc-ota-build-id">
+                    {status?.detail ||
+                      t("网络或校验中断，支持断点续传重试。", "Interrupted — resumable on retry.")}
+                  </p>
+                </div>
+              </div>
+              <div className="oc-ota-dual-actions">
+                <motion.button
+                  type="button"
+                  className="oc-ota-soft-btn"
+                  whileTap={enabled ? { scale: 0.97 } : undefined}
+                  onClick={() => void handleCheck()}
+                >
+                  <span>{t("重新检查", "Check again")}</span>
+                </motion.button>
+                {available && (
+                  <motion.button
+                    type="button"
+                    className="oc-ota-primary-btn"
+                    disabled={starting || !!blocked}
+                    whileTap={enabled ? { scale: 0.97 } : undefined}
+                    onClick={() => void handleInstall()}
+                  >
+                    <RotateCcw size={15} aria-hidden="true" />
+                    <span>{t("断点续传重试", "Resume update")}</span>
+                  </motion.button>
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </motion.div>
 
       <ErrorNotice error={startError || release?.error || query.error} />
-      {blocked && !busy && <p className="oc-muted oc-ota-blocked">{blocked}</p>}
 
-      {/* 5. Floating Pill Primary CTA ("下载并安装") */}
-      {available && !busy && !reconnecting && (
-        <div className="oc-ota-cta-wrap">
-          <button
-            type="button"
-            className="oc-ota-pill-btn"
-            disabled={starting || !!blocked || !release?.verified || !release?.supported}
-            onClick={() => void handleInstall()}
-          >
-            {starting ? (
-              <LoaderCircle size={17} className="animate-spin" aria-hidden="true" />
+      {/* 3. ColorOS 17-style Editorial "亮点功能" Spotlight Dialog */}
+      <Dialog open={spotlightOpen} onOpenChange={setSpotlightOpen}>
+        <DialogContent className="oc-dialog oc-dialog-fixed oc-ota-spotlight-dialog">
+          <div className="oc-ota-spotlight-hero">
+            <SilkHeroArt />
+            <div className="oc-ota-spotlight-hero-copy">
+              <span className="oc-ota-spotlight-ver">{heroVersion}</span>
+              <h2>1Cat Studio</h2>
+              <p>{t("超流畅，更懂你", "Fluid intelligence, local by design")}</p>
+            </div>
+          </div>
+          <div className="oc-dialog-body oc-ota-spotlight-body">
+            <div className="oc-ota-spotlight-grid">
+              {spotlightPillars.map((item, idx) => {
+                const Icon = item.icon;
+                return (
+                  <motion.article
+                    key={item.tag}
+                    className="oc-ota-spotlight-card"
+                    initial={enabled ? { opacity: 0, y: 14 } : false}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={
+                      enabled
+                        ? { ...SPRING.gentle, delay: idx * 0.055 }
+                        : { duration: 0 }
+                    }
+                  >
+                    <div className="oc-ota-spotlight-meta">
+                      <Icon size={15} aria-hidden="true" />
+                      <span>{item.tag}</span>
+                    </div>
+                    <h3>{item.title}</h3>
+                    <p>{item.body}</p>
+                  </motion.article>
+                );
+              })}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* 4. Clean Release Notes Dialog */}
+      <Dialog open={notesModalOpen} onOpenChange={setNotesModalOpen}>
+        <DialogContent className="oc-dialog oc-dialog-fixed oc-ota-notes-dialog">
+          <DialogHeader>
+            <DialogTitle>
+              {release?.display_name || `1Cat Studio ${heroVersion}`}
+            </DialogTitle>
+            <p className="oc-ota-notes-sub">
+              {release?.deb_version || latestVersion || currentVersion}
+              {release?.size ? ` · ${bytes(release.size)}` : ""}
+              {release?.published
+                ? ` · ${new Date(release.published).toLocaleDateString()}`
+                : ""}
+            </p>
+          </DialogHeader>
+          <div className="oc-dialog-body oc-ota-notes-body">
+            {highlights.length > 0 ? (
+              <div className="oc-ota-notes-list">
+                {highlights.map((group, idx) => (
+                  <section key={idx} className="oc-ota-notes-section">
+                    {group.category && <small>{group.category}</small>}
+                    <h4>{group.title}</h4>
+                    <ul>
+                      {group.items.map((line, i) => (
+                        <li key={i}>{line}</li>
+                      ))}
+                    </ul>
+                  </section>
+                ))}
+              </div>
             ) : (
-              <Download size={17} aria-hidden="true" />
+              <p className="oc-ota-plain-notes">
+                {release?.notes ||
+                  t(
+                    "当前版本已包含最新系统优化、安全补丁与推理稳定性改进。",
+                    "This release includes the latest stability, performance, and security updates.",
+                  )}
+              </p>
             )}
-            <span>
-              {starting
-                ? t("正在启动升级…", "Starting update…")
-                : t("下载并安装", "Download and install")}
-            </span>
-          </button>
-        </div>
-      )}
+            <div className="oc-ota-notes-footnote">
+              <span>
+                <Zap size={13} aria-hidden="true" />
+                {t("无中断升级 · 模型保持在线", "Zero downtime · Model stays live")}
+              </span>
+              <span>
+                <ShieldCheck size={13} aria-hidden="true" />
+                {t("Ed25519 签名 · 异常自动回滚", "Ed25519 signed · Auto rollback")}
+              </span>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

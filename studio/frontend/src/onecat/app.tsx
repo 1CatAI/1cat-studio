@@ -13,6 +13,8 @@ import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
 import { TooltipProvider } from "@/onecat/ui";
 import { Toaster } from "sonner";
+import { motion } from "motion/react";
+import { SPRING } from "./motion";
 import { useQuery, mutation, type Engine, type Model, type Profile, type Runtime } from "./api";
 import { ErrorNotice, Field, useText } from "./common";
 import { Shell } from "./workspace-shell";
@@ -187,7 +189,19 @@ export function App() {
   }, []);
   return (
     <TooltipProvider>
-      <Toaster richColors position="bottom-right" />
+      <Toaster
+        richColors
+        position="top-center"
+        toastOptions={{
+          style: {
+            borderRadius: "999px",
+            padding: "10px 18px",
+            backdropFilter: "blur(24px) saturate(180%)",
+            boxShadow: "var(--oc-shadow-float)",
+            border: "1px solid var(--oc-glass-border)",
+          },
+        }}
+      />
       {!data ? (
         <div className="oc-login-screen">
           <img
@@ -210,8 +224,11 @@ export function App() {
         <RouterProvider router={router} />
       ) : (
         <div className="oc-login-screen">
-          <form
+          <motion.form
             className="oc-login"
+            initial={{ opacity: 0, y: 18, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={SPRING.sheet}
             onSubmit={async (e) => {
               e.preventDefault();
               if (!data.initialized && password !== confirmPassword) {
@@ -326,7 +343,7 @@ export function App() {
             <small>
               1Cat-vLLM · {t("本地 AI 工作台", "Local AI workspace")}
             </small>
-          </form>
+          </motion.form>
         </div>
       )}
     </TooltipProvider>
