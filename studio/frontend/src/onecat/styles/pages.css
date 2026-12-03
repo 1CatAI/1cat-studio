@@ -2763,3 +2763,126 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 .oc-model-download > .oc-kit-download { flex: 1 1 100%; min-width: 0; }
 .oc-kit-download .oc-kit-download-caption { flex-wrap: wrap; align-items: baseline; font-size: 12px; }
 .oc-kit-download-caption .oc-download-eta { flex-basis: 100%; }
+
+/* Dynamic VRAM estimator */
+.oc-vram-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+.oc-vram-compact-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.oc-vram-compact-head strong {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.oc-vram-panel {
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.oc-vram-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.oc-vram-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.oc-vram-pill {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.oc-vram-bar {
+  position: relative;
+  display: flex;
+  height: 7px;
+  width: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+.oc-vram-bar-lg {
+  height: 10px;
+}
+.oc-vram-seg-weight {
+  background: #f97316;
+  transition: width 180ms ease-out;
+}
+.oc-vram-seg-draft {
+  background: #a855f7;
+  transition: width 180ms ease-out;
+}
+.oc-vram-seg-runtime {
+  background: #64748b;
+  transition: width 180ms ease-out;
+}
+.oc-vram-seg-kv {
+  background: #22c55e;
+  transition: width 180ms ease-out;
+}
+.oc-vram-compact[data-status="overflow"] .oc-vram-seg-weight,
+.oc-vram-panel[data-status="overflow"] .oc-vram-seg-weight {
+  background: #ef4444;
+}
+.oc-vram-limit-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: color-mix(in srgb, var(--foreground) 55%, transparent);
+  pointer-events: none;
+}
+.oc-vram-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.oc-vram-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.oc-vram-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+.oc-vram-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.oc-vram-stats b {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.oc-vram-advice {
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
+}

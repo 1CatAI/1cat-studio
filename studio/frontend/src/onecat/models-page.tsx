@@ -25,6 +25,7 @@ import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
 import { Textarea } from "@/onecat/ui";
 import { DownloadProgressBar } from "./download-progress";
+import { VramMeter, type VramEstimate } from "./vram-meter";
 import { Checkbox } from "@/onecat/ui";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/onecat/ui";
 import {
@@ -315,6 +316,51 @@ export function ProfileEditor({
   }
   const selectedRuntime = runtimes?.items.find((r) => r.id === p.runtime_id);
   const supportsAutoProfile = !!selectedRuntime?.capabilities?.studio_bridge?.zero_env_auto_profile;
+  const [vramEstimate, setVramEstimate] = useState<VramEstimate | null>(null);
+  const gpuKey = p.gpu_uuids.join(",");
+  const specMethodKey = String(specValue?.method || "");
+  useEffect(() => {
+    if (!p.model_path && !p.catalog_id) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      mutation<VramEstimate>("/api/profiles/estimate-vram", {
+        model_path: p.model_path || undefined,
+        catalog_id: p.catalog_id || undefined,
+        gpu_uuids: p.gpu_uuids.length ? p.gpu_uuids : undefined,
+        tensor_parallel_size: p.gpu_uuids.length || p.tensor_parallel_size || 1,
+        max_model_len: p.max_model_len,
+        max_num_seqs: p.max_num_seqs,
+        kv_cache_dtype: p.kv_cache_dtype || caps?.default_kv_cache_dtype || "auto",
+        gpu_memory_utilization: p.gpu_memory_utilization,
+        speculative_config: specMethodKey ? { method: specMethodKey } : null,
+        draft_bytes: caps?.draft_bytes || undefined,
+        auto_profile: !!p.auto_profile,
+      })
+        .then((result) => {
+          if (active) setVramEstimate(result);
+        })
+        .catch(() => {
+          /* Keep previous estimate on transient network error. */
+        });
+    }, 120);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [
+    p.model_path,
+    p.catalog_id,
+    gpuKey,
+    p.tensor_parallel_size,
+    p.max_model_len,
+    p.max_num_seqs,
+    p.kv_cache_dtype,
+    p.gpu_memory_utilization,
+    p.auto_profile,
+    specMethodKey,
+    caps?.default_kv_cache_dtype,
+    caps?.draft_bytes,
+  ]);
   const canSave = !saving && !!caps && !needsDraft && !!p.name && !!p.model_path && !!p.runtime_id && !!p.gpu_uuids.length;
   const activeProfile = activeEngine?.profile_id === p.id ? activeEngine?.profile : undefined;
   const changed = activeProfile ? [
@@ -383,6 +429,7 @@ export function ProfileEditor({
           </label>
         </div>
       )}
+      <VramMeter estimate={vramEstimate} />
       <div ref={transitionRef} className="oc-form-grid">
         <NumberField
           label={t("最大上下文 tokens", "Context limit (tokens)")}
@@ -904,8 +951,7 @@ export function ModelsPage() {
                   <div>
                     <h2>{p.name || modelLabel(p)}</h2>
                     <p className="oc-muted">
-                      {p.served_model_name} · TP{p.tensor_parallel_size} ·{" "}
-                      {p.max_model_len.toLocaleString()} context ·{" "}
+                      {p.served_model_name} ·{" "}
                       {accelerationLabel(p) || t("基础推理", "Target only")}
                       {p.auto_profile ? ` · ${t("自动调优", "Auto-tuned")}` : ""}
                       {p.tool_calling ? ` · ${t("工具调用", "Tools")}` : ""}

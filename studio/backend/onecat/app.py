@@ -754,6 +754,30 @@ def create_app() -> FastAPI:
 
         return capabilities(str(payload.get("model_path", "")), str(payload.get("runtime_id", "")))
 
+    @admin.post("/profiles/estimate-vram")
+    def profile_estimate_vram(payload: dict):
+        from .vram import estimate_vram
+
+        cached = list(telemetry.samples)
+        devices = cached[-1]["gpus"] if cached and cached[-1].get("available") else gpu.snapshot().get("gpus", [])
+        raw_uuids = payload.get("gpu_uuids")
+        gpu_uuids = [str(u) for u in raw_uuids if u] if isinstance(raw_uuids, list) else None
+        spec = payload.get("speculative_config")
+        return estimate_vram(
+            model_path=str(payload.get("model_path") or "") or None,
+            catalog_id=str(payload.get("catalog_id") or "") or None,
+            devices=devices,
+            gpu_uuids=gpu_uuids,
+            tensor_parallel_size=int(payload["tensor_parallel_size"]) if payload.get("tensor_parallel_size") else None,
+            max_model_len=int(payload.get("max_model_len") or 32768),
+            max_num_seqs=int(payload.get("max_num_seqs") or 4),
+            kv_cache_dtype=str(payload.get("kv_cache_dtype") or "auto"),
+            gpu_memory_utilization=float(payload.get("gpu_memory_utilization") or 0.80),
+            speculative_config=spec if isinstance(spec, dict) else None,
+            draft_bytes=int(payload["draft_bytes"]) if payload.get("draft_bytes") else None,
+            auto_profile=bool(payload.get("auto_profile")),
+        )
+
     @admin.post("/profiles/preflight")
     def profile_preflight(payload: dict):
         profile_id = payload.get("profile_id")

@@ -324,3 +324,92 @@ def test_telemetry_live_stale_window_is_five_seconds():
     snap = telemetry.live(["GPU-1"])
     assert snap["stale"] is False
     telemetry.samples.clear()
+
+
+def test_dynamic_vram_estimator_across_gpu_topologies_and_params():
+    from onecat.vram import estimate_vram
+
+    def gpus(count, mib):
+        return [
+            {
+                "uuid": f"GPU-00000000-0000-0000-0000-00000000000{i}",
+                "index": i,
+                "compute_capability": [7, 0],
+                "memory_total_mib": mib,
+            }
+            for i in range(count)
+        ]
+
+    # 1. Qwen3.8-27B NVFP4 on 4x16GB with INT8 KV and 256K -> comfortable ok
+    est_4x16 = estimate_vram(
+        catalog_id="QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4",
+        devices=gpus(4, 16384),
+        tensor_parallel_size=4,
+        max_model_len=262144,
+        max_num_seqs=4,
+        kv_cache_dtype="int8_per_token_head",
+        gpu_memory_utilization=0.80,
+    )
+    assert est_4x16["status"] == "ok"
+    assert 4.5 <= est_4x16["weights_per_gpu_gb"] <= 5.1
+    assert est_4x16["kv_pool_per_gpu_gb"] > 5.0
+    assert est_4x16["estimated_max_kv_tokens"] > 262144
+
+    # 2. Same model on 4x16GB with DFlash2 -> adds ~0.9 GB/GPU draft weights
+    est_dflash = estimate_vram(
+        catalog_id="QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4",
+        devices=gpus(4, 16384),
+        tensor_parallel_size=4,
+        max_model_len=262144,
+        max_num_seqs=4,
+        kv_cache_dtype="int8_per_token_head",
+        gpu_memory_utilization=0.80,
+        speculative_config={"method": "dflash"},
+    )
+    assert est_dflash["draft_per_gpu_gb"] > 0.7
+    assert est_dflash["kv_pool_per_gpu_gb"] < est_4x16["kv_pool_per_gpu_gb"]
+
+    # 3. Same model on 2x16GB at 256K -> overflow (insufficient KV for 256K)
+    est_2x16_256k = estimate_vram(
+        catalog_id="QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4",
+        devices=gpus(2, 16384),
+        tensor_parallel_size=2,
+        max_model_len=262144,
+        max_num_seqs=4,
+        kv_cache_dtype="auto",
+        gpu_memory_utilization=0.80,
+    )
+    assert est_2x16_256k["status"] == "overflow"
+
+    # 4. Same model on 2x32GB at 256K -> comfortable ok
+    est_2x32 = estimate_vram(
+        catalog_id="QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4",
+        devices=gpus(2, 32768),
+        tensor_parallel_size=2,
+        max_model_len=262144,
+        max_num_seqs=4,
+        kv_cache_dtype="int8_per_token_head",
+        gpu_memory_utilization=0.80,
+    )
+    assert est_2x32["status"] == "ok"
+
+    # 5. 122B AWQ (76.5 GB) overflows 4x16GB, fits 4x32GB
+    est_122b_16g = estimate_vram(
+        catalog_id="QuantTrio/Qwen3.5-122B-A10B-AWQ",
+        devices=gpus(4, 16384),
+        tensor_parallel_size=4,
+        max_model_len=32768,
+        kv_cache_dtype="int8_per_token_head",
+        gpu_memory_utilization=0.80,
+    )
+    assert est_122b_16g["status"] == "overflow"
+
+    est_122b_32g = estimate_vram(
+        catalog_id="QuantTrio/Qwen3.5-122B-A10B-AWQ",
+        devices=gpus(4, 32768),
+        tensor_parallel_size=4,
+        max_model_len=32768,
+        kv_cache_dtype="int8_per_token_head",
+        gpu_memory_utilization=0.80,
+    )
+    assert est_122b_32g["status"] == "ok"

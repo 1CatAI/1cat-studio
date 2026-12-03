@@ -1,0 +1,405 @@
+# SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
+"""Fast, hardware-aware VRAM estimator for model cards and live profile tuning."""
+
+from __future__ import annotations
+
+import json
+import math
+from functools import lru_cache
+from pathlib import Path
+
+from . import db, gpu
+
+# Known catalog architecture KV dimensions for models not yet downloaded locally.
+# Format: (full_attn_layers, linear_layers, num_kv_heads, head_dim, mamba_mb_per_seq_total)
+_CATALOG_KV_SPECS: dict[str, tuple[int, int, int, int, float]] = {
+    "QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4": (16, 48, 4, 256, 72.0),
+    "unsloth/Qwen3.8-27B-NVFP4": (16, 48, 4, 256, 72.0),
+    "Qwen/Qwen3.8-27B-FP8": (16, 48, 4, 256, 72.0),
+    "QuantTrio/Qwen3.6-27B-AWQ": (16, 48, 4, 256, 72.0),
+    "Qwen/Qwen3.6-27B-FP8": (16, 48, 4, 256, 72.0),
+    "QuantTrio/Qwen3.6-35B-A3B-AWQ": (10, 30, 2, 256, 45.0),
+    "Qwen/Qwen3.6-35B-A3B-FP8": (10, 30, 2, 256, 45.0),
+    "QuantTrio/Qwen3.5-122B-A10B-AWQ": (12, 36, 2, 256, 64.0),
+    "RadixArk/Qwen3.8-Flash-Next-NVFP4": (16, 0, 2, 256, 0.0),
+    "LibertAIDAI/GLM-5.3-Flash-NVFP4": (40, 0, 2, 256, 0.0),
+}
+
+_GIB = 1024**3
+
+
+@lru_cache(maxsize=64)
+def _inspect_local_model_cached(path_str: str, dir_mtime_ns: int, cfg_mtime_ns: int) -> dict:
+    """Read weight bytes and attention/Mamba KV dimensions from a local model folder."""
+    folder = Path(path_str)
+    weight_bytes = 0
+    try:
+        for child in folder.iterdir():
+            if child.is_file() and child.suffix in {".safetensors", ".bin"}:
+                weight_bytes += child.stat().st_size
+    except OSError:
+        pass
+
+    spec = {
+        "weight_bytes": weight_bytes,
+        "full_attn_layers": 32,
+        "linear_layers": 0,
+        "num_kv_heads": 8,
+        "head_dim": 128,
+        "mamba_bytes_per_seq_total": 0,
+        "model_type": None,
+        "source": "heuristic",
+    }
+
+    cfg_file = folder / "config.json"
+    if not cfg_file.is_file():
+        return spec
+
+    try:
+        cfg = json.loads(cfg_file.read_bytes())
+    except (OSError, ValueError):
+        return spec
+
+    text = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
+    model_type = str(text.get("model_type") or cfg.get("model_type") or "").lower() or None
+    num_layers = int(text.get("num_hidden_layers") or 32)
+    num_heads = int(text.get("num_attention_heads") or 32)
+    num_kv_heads = int(text.get("num_key_value_heads") or num_heads or 8)
+    hidden_size = int(text.get("hidden_size") or 4096)
+    head_dim = int(text.get("head_dim") or max(64, hidden_size // max(1, num_heads)))
+
+    layer_types = text.get("layer_types")
+    if isinstance(layer_types, list) and layer_types:
+        full_attn = sum(1 for lt in layer_types if lt == "full_attention")
+        linear = len(layer_types) - full_attn
+    elif int(text.get("full_attention_interval") or 0) > 1:
+        interval = int(text["full_attention_interval"])
+        full_attn = max(1, num_layers // interval)
+        linear = max(0, num_layers - full_attn)
+    else:
+        full_attn = num_layers
+        linear = 0
+
+    mamba_bytes_total = 0
+    if linear > 0:
+        v_heads = int(text.get("linear_num_value_heads") or 32)
+        k_dim = int(text.get("linear_key_head_dim") or 128)
+        v_dim = int(text.get("linear_value_head_dim") or 128)
+        mamba_bytes_total = linear * v_heads * k_dim * v_dim * 2
+
+    spec.update(
+        {
+            "full_attn_layers": max(1, full_attn),
+            "linear_layers": max(0, linear),
+            "num_kv_heads": max(1, num_kv_heads),
+            "head_dim": max(32, head_dim),
+            "mamba_bytes_per_seq_total": mamba_bytes_total,
+            "model_type": model_type,
+            "source": "config.json",
+        }
+    )
+    return spec
+
+
+def _local_model_spec(model_path: str | None) -> dict | None:
+    if not model_path:
+        return None
+    folder = Path(model_path).expanduser()
+    if not folder.is_dir():
+        return None
+    try:
+        dir_mtime = folder.stat().st_mtime_ns
+    except OSError:
+        return None
+    cfg_file = folder / "config.json"
+    cfg_mtime = cfg_file.stat().st_mtime_ns if cfg_file.is_file() else 0
+    return _inspect_local_model_cached(str(folder.resolve()), dir_mtime, cfg_mtime)
+
+
+def _catalog_model_spec(catalog_id: str | None) -> dict | None:
+    if not catalog_id:
+        return None
+    from . import catalog
+
+    item = catalog.entry(catalog_id)
+    if not item:
+        return None
+    weight_bytes = sum(f.get("bytes", 0) for f in item.get("files", []))
+    full_attn, linear, kv_heads, head_dim, mamba_mb = _CATALOG_KV_SPECS.get(
+        catalog_id, (32, 0, 8, 128, 0.0)
+    )
+    return {
+        "weight_bytes": weight_bytes,
+        "full_attn_layers": full_attn,
+        "linear_layers": linear,
+        "num_kv_heads": kv_heads,
+        "head_dim": head_dim,
+        "mamba_bytes_per_seq_total": int(mamba_mb * 1024 * 1024),
+        "model_type": (item.get("architecture") or "").lower() or None,
+        "source": "catalog",
+    }
+
+
+def _kv_elem_bytes(kv_cache_dtype: str | None) -> tuple[str, float]:
+    norm = str(kv_cache_dtype or "auto").strip().lower()
+    if "int8" in norm:
+        return norm, 1.05
+    if "fp8" in norm:
+        return norm, 1.0
+    return norm or "auto", 2.0
+
+
+def _effective_kv_dtype(
+    kv_cache_dtype: str | None,
+    *,
+    auto_profile: bool,
+    devices: list[dict],
+    model_type: str | None,
+) -> str:
+    norm = str(kv_cache_dtype or "").strip()
+    if norm and norm.lower() != "auto":
+        return norm
+    # 1Cat-vLLM auto_profile selects INT8 per-token/head KV on SM70 (V100) for
+    # non-QSA models so 256K context fits cleanly in 16GB/32GB VRAM.
+    is_sm70 = bool(devices) and all(d.get("compute_capability") == [7, 0] for d in devices)
+    if auto_profile and is_sm70 and model_type not in {"qwen4_exp", "qwen4_exp_text", "qwen4expforconditionalgeneration"}:
+        return "int8_per_token_head"
+    return "auto"
+
+
+def _dflash_draft_bytes(draft_bytes: int | None = None) -> int:
+    if draft_bytes and draft_bytes > 0:
+        return int(draft_bytes)
+    from . import catalog
+
+    draft = catalog.entry("incoai/Qwen3.8-27B-DFlash2") or {}
+    total = sum(f.get("bytes", 0) for f in draft.get("files", []))
+    return total or int(3.58 * _GIB)
+
+
+def _format_tokens_short(tokens: int) -> str:
+    if tokens >= 1_000_000:
+        return f"{tokens / 1_000_000:.1f}M"
+    if tokens >= 1024:
+        return f"{round(tokens / 1024)}K"
+    return str(max(0, tokens))
+
+
+def estimate_vram(
+    *,
+    model_path: str | None = None,
+    catalog_id: str | None = None,
+    weight_bytes: int | None = None,
+    devices: list[dict] | None = None,
+    gpu_uuids: list[str] | None = None,
+    tensor_parallel_size: int | None = None,
+    max_model_len: int = 32768,
+    max_num_seqs: int = 4,
+    kv_cache_dtype: str | None = "auto",
+    gpu_memory_utilization: float = 0.80,
+    speculative_config: dict | None = None,
+    draft_bytes: int | None = None,
+    auto_profile: bool = False,
+) -> dict:
+    """Compute a per-GPU and total VRAM estimate for a model + launch configuration."""
+    all_gpus = devices if devices is not None else gpu.snapshot().get("gpus", [])
+    if gpu_uuids:
+        by_uuid = {d["uuid"]: d for d in all_gpus if d.get("uuid")}
+        selected = [by_uuid[u] for u in gpu_uuids if u in by_uuid]
+    else:
+        selected = list(all_gpus)
+
+    tp = int(tensor_parallel_size or len(selected) or 1)
+    tp = max(1, tp)
+    if selected and len(selected) > tp:
+        selected = selected[:tp]
+
+    if selected:
+        vram_gbs = [max(0.0, float(d.get("memory_total_mib") or 0) / 1024.0) for d in selected]
+        min_gpu_gb = min(vram_gbs) if vram_gbs else 0.0
+        total_gpu_gb = sum(vram_gbs)
+        gpu_count = len(selected)
+    else:
+        min_gpu_gb = 0.0
+        total_gpu_gb = 0.0
+        gpu_count = tp
+
+    spec = _local_model_spec(model_path) or _catalog_model_spec(catalog_id) or {
+        "weight_bytes": int(weight_bytes or 0),
+        "full_attn_layers": 32,
+        "linear_layers": 0,
+        "num_kv_heads": 8,
+        "head_dim": 128,
+        "mamba_bytes_per_seq_total": 0,
+        "model_type": None,
+        "source": "fallback",
+    }
+    if weight_bytes and not spec.get("weight_bytes"):
+        spec = {**spec, "weight_bytes": int(weight_bytes)}
+
+    # Fall back to registered DB model size_bytes if folder had no safetensors directly
+    if not spec.get("weight_bytes") and model_path:
+        resolved = str(Path(model_path).expanduser().resolve())
+        rec = next((m for m in db.all_records("models") if m.get("path") == resolved), None)
+        if rec and rec.get("size_bytes"):
+            spec = {**spec, "weight_bytes": int(rec["size_bytes"])}
+
+    weights_total_gb = float(spec.get("weight_bytes") or 0) / _GIB
+    weights_per_gpu_gb = weights_total_gb / tp
+
+    spec_method = str((speculative_config or {}).get("method") or "").lower()
+    if spec_method == "dflash":
+        draft_total_gb = _dflash_draft_bytes(draft_bytes) / _GIB
+        draft_per_gpu_gb = draft_total_gb / tp
+    else:
+        draft_total_gb = 0.0
+        draft_per_gpu_gb = 0.0
+
+    # Calibrated to 1Cat-vLLM preflight_estimate (2.20 GiB/rank for TP>=2 with NCCL + CUDA graphs; 1.60 GiB for TP=1).
+    runtime_overhead_gb = 1.60 if tp == 1 else 2.20
+    if spec_method == "mtp":
+        runtime_overhead_gb += 0.15
+
+    effective_kv = _effective_kv_dtype(
+        kv_cache_dtype,
+        auto_profile=auto_profile,
+        devices=selected,
+        model_type=spec.get("model_type"),
+    )
+    _, kv_elem = _kv_elem_bytes(effective_kv)
+
+    # GQA TP sharding: vLLM replicates KV heads when tp > num_kv_heads, so floor is 1 head/rank.
+    kv_heads_per_gpu = max(1, math.ceil(spec["num_kv_heads"] / tp))
+    kv_bytes_per_tok_gpu = spec["full_attn_layers"] * 2 * kv_heads_per_gpu * spec["head_dim"] * kv_elem
+
+    seqs = max(1, int(max_num_seqs or 1))
+    ctx = max(512, int(max_model_len or 32768))
+    util = max(0.3, min(0.98, float(gpu_memory_utilization or 0.80)))
+
+    # Hybrid linear-attention / Mamba recurrent state scales with concurrency.
+    mamba_per_gpu_gb = 0.0
+    if spec["mamba_bytes_per_seq_total"] > 0:
+        mamba_per_gpu_gb = (spec["mamba_bytes_per_seq_total"] / tp) * seqs * 1.25 / _GIB
+
+    static_per_gpu_gb = weights_per_gpu_gb + draft_per_gpu_gb + runtime_overhead_gb + mamba_per_gpu_gb
+    budget_per_gpu_gb = min_gpu_gb * util if min_gpu_gb > 0 else 0.0
+    kv_pool_per_gpu_gb = max(0.0, budget_per_gpu_gb - static_per_gpu_gb)
+
+    kv_one_seq_per_gpu_gb = (ctx * kv_bytes_per_tok_gpu) / _GIB
+    estimated_max_kv_tokens = (
+        int((kv_pool_per_gpu_gb * _GIB) / kv_bytes_per_tok_gpu)
+        if kv_bytes_per_tok_gpu > 0 and kv_pool_per_gpu_gb > 0
+        else 0
+    )
+    full_context_slots = (estimated_max_kv_tokens / ctx) if ctx > 0 else 0.0
+    min_required_per_gpu_gb = static_per_gpu_gb + kv_one_seq_per_gpu_gb
+    # Actual VRAM reserved at runtime by vLLM (~budget_per_gpu_gb when it fits).
+    estimated_allocated_per_gpu_gb = (
+        min(min_gpu_gb, max(static_per_gpu_gb, budget_per_gpu_gb))
+        if min_gpu_gb > 0
+        else min_required_per_gpu_gb
+    )
+
+    advice_zh = ""
+    advice_en = ""
+    if min_gpu_gb <= 0:
+        status = "unknown"
+        advice_zh = "未检测到可用 GPU 显存信息。"
+        advice_en = "No GPU memory information detected."
+    elif static_per_gpu_gb >= budget_per_gpu_gb:
+        status = "overflow"
+        if static_per_gpu_gb >= min_gpu_gb:
+            advice_zh = (
+                f"仅模型权重与运行开销即需 {static_per_gpu_gb:.1f} GB/卡，超过单卡显存 {min_gpu_gb:.0f} GB；"
+                "建议增加显卡数量或选择更小量化版本。"
+            )
+            advice_en = (
+                f"Weights + runtime alone need {static_per_gpu_gb:.1f} GB/GPU (> {min_gpu_gb:.0f} GB); "
+                "use more GPUs or a smaller quantization."
+            )
+        else:
+            advice_zh = (
+                f"权重与运行开销约 {static_per_gpu_gb:.1f} GB/卡，已超过当前 {int(util * 100)}% 显存上限（{budget_per_gpu_gb:.1f} GB/卡）；"
+                "请调高显存上限或增加显卡。"
+            )
+            advice_en = (
+                f"Weights + runtime (~{static_per_gpu_gb:.1f} GB/GPU) exceed the {int(util * 100)}% limit ({budget_per_gpu_gb:.1f} GB/GPU); "
+                "raise GPU memory utilization or add GPUs."
+            )
+    elif estimated_max_kv_tokens < ctx:
+        status = "overflow"
+        max_ctx_label = _format_tokens_short(estimated_max_kv_tokens)
+        advice_zh = (
+            f"剩余 KV 显存（{kv_pool_per_gpu_gb:.1f} GB/卡）仅够约 {max_ctx_label} tokens，低于当前设置的 {_format_tokens_short(ctx)} 上下文；"
+            + (
+                "建议开启 INT8/FP8 KV Cache 或调低最大上下文。"
+                if kv_elem > 1.2
+                else "建议调低最大上下文、提高显存上限或增加显卡。"
+            )
+        )
+        advice_en = (
+            f"Remaining KV pool ({kv_pool_per_gpu_gb:.1f} GB/GPU) holds ~{max_ctx_label} tokens, below the {_format_tokens_short(ctx)} context limit; "
+            + (
+                "enable INT8/FP8 KV cache or lower context length."
+                if kv_elem > 1.2
+                else "lower context length, raise memory utilization, or add GPUs."
+            )
+        )
+    elif kv_pool_per_gpu_gb < 1.2 or (seqs >= 2 and full_context_slots < 1.5):
+        status = "tight"
+        advice_zh = (
+            f"可启动，单卡剩余 KV 约 {kv_pool_per_gpu_gb:.1f} GB（可承载 ~{_format_tokens_short(estimated_max_kv_tokens)} tokens）；"
+            + (
+                "开启 INT8/FP8 KV Cache 可将长上下文容量翻倍。"
+                if kv_elem > 1.2
+                else "高并发长上下文时可能触发排队，可适当调高显存上限或降低并发。"
+            )
+        )
+        advice_en = (
+            f"Fits, with ~{kv_pool_per_gpu_gb:.1f} GB/GPU for KV (~{_format_tokens_short(estimated_max_kv_tokens)} tokens); "
+            + (
+                "enabling INT8/FP8 KV cache doubles long-context capacity."
+                if kv_elem > 1.2
+                else "long-context high concurrency may queue."
+            )
+        )
+    else:
+        status = "ok"
+        advice_zh = (
+            f"显存充裕，单卡 KV 显存池约 {kv_pool_per_gpu_gb:.1f} GB，可承载约 {_format_tokens_short(estimated_max_kv_tokens)} tokens"
+            f"（约 {full_context_slots:.1f}× 满上下文）。"
+        )
+        advice_en = (
+            f"Comfortable headroom: ~{kv_pool_per_gpu_gb:.1f} GB/GPU for KV (~{_format_tokens_short(estimated_max_kv_tokens)} tokens, "
+            f"~{full_context_slots:.1f}× full context)."
+        )
+
+    return {
+        "status": status,
+        "gpu_count": gpu_count,
+        "tensor_parallel_size": tp,
+        "min_gpu_vram_gb": round(min_gpu_gb, 2),
+        "total_gpu_vram_gb": round(total_gpu_gb, 2),
+        "utilization": round(util, 3),
+        "budget_per_gpu_gb": round(budget_per_gpu_gb, 2),
+        "weights_total_gb": round(weights_total_gb, 2),
+        "weights_per_gpu_gb": round(weights_per_gpu_gb, 2),
+        "draft_total_gb": round(draft_total_gb, 2),
+        "draft_per_gpu_gb": round(draft_per_gpu_gb, 2),
+        "runtime_overhead_per_gpu_gb": round(runtime_overhead_gb + mamba_per_gpu_gb, 2),
+        "static_per_gpu_gb": round(static_per_gpu_gb, 2),
+        "kv_pool_per_gpu_gb": round(kv_pool_per_gpu_gb, 2),
+        "kv_one_seq_per_gpu_gb": round(kv_one_seq_per_gpu_gb, 2),
+        "min_required_per_gpu_gb": round(min_required_per_gpu_gb, 2),
+        "estimated_allocated_per_gpu_gb": round(estimated_allocated_per_gpu_gb, 2),
+        "estimated_total_static_gb": round(static_per_gpu_gb * tp, 2),
+        "estimated_max_kv_tokens": estimated_max_kv_tokens,
+        "full_context_slots": round(full_context_slots, 2),
+        "max_model_len": ctx,
+        "max_num_seqs": seqs,
+        "kv_dtype_effective": effective_kv,
+        "kv_bytes_per_token_per_gpu": int(round(kv_bytes_per_tok_gpu)),
+        "spec_source": spec.get("source", "heuristic"),
+        "advice_zh": advice_zh,
+        "advice_en": advice_en,
+    }

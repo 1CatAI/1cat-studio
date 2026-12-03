@@ -210,12 +210,31 @@ def supported():
             if not weight_bytes or not total_vram_bytes
             else (weight_bytes * 1.05 <= total_vram_bytes)
         )
+        vram_estimate = None
+        if checkpoint and devices:
+            from .vram import estimate_vram
+
+            rec = checkpoint.get("recommended") or {}
+            chosen_gpus = recommended_devices(devices, checkpoint["gpu"]) or devices
+            vram_estimate = estimate_vram(
+                model_path=model["path"] if model else None,
+                catalog_id=checkpoint["id"],
+                weight_bytes=weight_bytes,
+                devices=chosen_gpus,
+                tensor_parallel_size=len(chosen_gpus),
+                max_model_len=int(rec.get("max_model_len") or 32768),
+                max_num_seqs=int(rec.get("max_num_seqs") or 4),
+                kv_cache_dtype=str(rec.get("kv_cache_dtype") or "auto"),
+                gpu_memory_utilization=float(rec.get("gpu_memory_utilization") or 0.80),
+                auto_profile=True,
+            )
         result.append(
             {
                 **item,
                 "downloadable": bool(checkpoint),
                 "compatible": bool(checkpoint) and not reasons,
                 "fits_vram": fits_vram,
+                "vram_estimate": vram_estimate,
                 "reasons": reasons,
                 "recommendations": notes,
                 "bytes": weight_bytes,

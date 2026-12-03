@@ -11,6 +11,7 @@ import { useQuery, mutation, api, type Profile, type Job, type Engine, type Mode
 import { Action, Empty, ErrorNotice, bytes, useText } from "./common";
 import { DownloadProgressBar } from "./download-progress";
 import { ModelCard, ModelIdentity } from "./model-card";
+import { VramMeter, type VramEstimate } from "./vram-meter";
 
 type Support = {
   id: string;
@@ -22,6 +23,7 @@ type Support = {
   downloadable: boolean;
   compatible: boolean;
   fits_vram?: boolean;
+  vram_estimate?: VramEstimate | null;
   reasons: string[];
   recommendations: string[];
   bytes: number | null;
@@ -235,6 +237,7 @@ export function SupportedModels({
                   {item.recommendations.map(reasonText).join(" · ")}
                 </p>
               )}
+              {item.vram_estimate && <VramMeter estimate={item.vram_estimate} compact />}
               {(downloading || item.job?.state === "failed" || item.job?.state === "cancelled") && <div className="oc-download-stage"><Phase phase={downloading ? job?.cancel_requested ? "cancelling" : job?.stage || "downloading" : item.model_id ? "downloaded" : item.job?.state || "available"} className="oc-download-phase">
               {downloading && (
                 <div className="oc-model-download" role="status">
