@@ -1,10 +1,11 @@
 import { LaunchProgress } from "./launch-progress";
 import { RequestHistory } from "./request-history";
 import { TokenUsage } from "./token-usage";
-import { modelLabel } from "./model-label";
+import { accelerationLabel, modelLabel, modelPublisher } from "./model-label";
 import { useBrowserState } from "./browser-state";
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { useState } from "react";
+import { Link } from "@tanstack/react-router";
 import {
   Copy,
   KeyRound,
@@ -19,19 +20,26 @@ import {
   LoaderCircle,
   Play,
   Terminal,
+  MessageSquare,
+  ChevronDown,
+  Cpu,
+  Zap,
+  Sparkles,
+  CheckCircle2,
+  Activity,
+  Server,
 } from "lucide-react";
-import { Segments, SpringNumber } from "./motion";
+import { AnimatePresence, motion } from "motion/react";
+import { Segments, SPRING, SpringNumber } from "./motion";
 import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
 import { Progress } from "@/onecat/ui";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/onecat/ui";
 import { DownloadProgressBar } from "@/onecat/download-progress";
 import { RuntimeLogActions } from "./log-analysis";
 import {
   useQuery,
   copyText,
   mutation,
-  api,
   type Engine,
   type Job,
   type RequestHistory as History,
@@ -49,6 +57,13 @@ import {
 
 const routineJobs = new Set(["start_model", "apply_gpu_settings"]);
 
+function formatContextLen(len?: number) {
+  if (!len || len <= 0) return "";
+  if (len >= 1024 && len % 1024 === 0) return `${len / 1024}K`;
+  if (len >= 1000) return `${Math.round(len / 1024)}K`;
+  return String(len);
+}
+
 export function ServicePage() {
   const t = useText();
   const { data: engine, error } = useQuery<Engine>(
@@ -57,6 +72,7 @@ export function ServicePage() {
   );
   const { data: jobs } = useQuery<{ items: Job[] }>("/api/jobs", 2000);
   const [showPastFailures, setShowPastFailures] = useState(false);
+  const [showLaunchHistory, setShowLaunchHistory] = useState(false);
   const latestSuccess = new Map<string, number>();
   for (const job of jobs?.items || []) {
     if (routineJobs.has(job.kind) && job.state === "completed" && job.updated_at) {
@@ -68,6 +84,9 @@ export function ServicePage() {
   const visibleJobs = (jobs?.items || []).filter(job =>
     !(routineJobs.has(job.kind) && job.state === "completed") &&
     (showPastFailures || !pastFailures.includes(job)));
+  const activeJobCount = (jobs?.items || []).filter(
+    (j) => !["completed", "failed", "cancelled"].includes(j.state),
+  ).length;
   const { data: keys } = useQuery<{
     items: { id: string; name: string; prefix: string; created: number }[];
   }>("/api/keys");
@@ -75,7 +94,14 @@ export function ServicePage() {
   const [model, setModel] = useBrowserState("onecat:service-model", "");
   const [source, setSource] = useBrowserState("onecat:service-source", "");
   const [tab, setTab] = useBrowserState("onecat:service-tab", "requests");
+  const activeTab = tab === "devices" ? "requests" : tab;
   const { data: requests } = useQuery<History>(`/api/requests?days=${days}&model=${encodeURIComponent(model)}&source=${source}`, 2000);
+  const scopedRequests =
+    requests?.scope?.days === days &&
+    requests?.scope?.model === model &&
+    requests?.scope?.source === source
+      ? requests
+      : undefined;
   const [newKey, setNewKey] = useState(false),
     [keyName, setKeyName] = useState(""),
     [secret, setSecret] = useState(""),
@@ -97,40 +123,126 @@ export function ServicePage() {
   const currentEndpoint = window.location.origin + "/v1";
   const lanEndpoints = engine?.lan_api_urls || [];
   const endpoint = lanEndpoints[0] || currentEndpoint;
+  const isRemoteOrigin =
+    typeof window !== "undefined" &&
+    !["127.0.0.1", "localhost", "::1"].includes(window.location.hostname) &&
+    currentEndpoint !== endpoint;
+  const publicEndpoint = isRemoteOrigin ? currentEndpoint : endpoint;
+
+  const isReady = !error && engine?.state === "ready";
+  const isLoading = !error && engine?.state === "loading";
+  const statusKind = error
+    ? "error"
+    : isReady
+      ? "ready"
+      : isLoading
+        ? "loading"
+        : "idle";
+  const statusText = error
+    ? t("连接中断", "Disconnected")
+    : isReady
+      ? t("服务运行中", "Running")
+      : jobLabel(engine?.state || "", t) || t("未启动", "Idle");
+  const publisher = modelPublisher(engine?.model?.repo_id || engine?.profile?.catalog_id);
+  const accelText = accelerationLabel(engine?.profile);
+  const ctxText = formatContextLen(engine?.profile?.max_model_len);
+
   return (
-    <Page
-      title={t("服务", "Service")}
-    >
+    <Page title={t("服务", "Service")}>
       <ErrorNotice error={error} />
-      <div className="oc-panel">
-        <div className="oc-row">
-          <div>
-            <span
-              className={
-                !error && engine?.state === "ready" ? "oc-status-good" : "oc-muted"
-              }
-            >
-              {error ? t("连接中断", "Disconnected") : engine?.state === "ready"
-                ? t("模型就绪", "Ready")
-                : jobLabel(engine?.state || "", t) || "—"}
-            </span>
-            <h2>
+      <div className="oc-panel oc-service-hero" data-state={statusKind}>
+        <div className="oc-service-hero-main">
+          <div className="oc-service-hero-info">
+            <div className="oc-service-status-row">
+              <span className="oc-service-pill" data-state={statusKind}>
+                <span className="oc-service-dot" aria-hidden="true" />
+                {statusText}
+              </span>
+              {publisher && (
+                <span className="oc-service-publisher">{publisher}</span>
+              )}
+              {isReady && (requests?.active ?? 0) > 0 && (
+                <span className="oc-service-inflight">
+                  <Activity size={12} aria-hidden="true" />
+                  {t(`${requests?.active} 个并发请求`, `${requests?.active} in flight`)}
+                </span>
+              )}
+            </div>
+            <h2 className="oc-service-title">
               {engine?.profile
                 ? modelLabel(engine.profile)
                 : t("没有活动模型", "No active model")}
             </h2>
-            <p className="oc-muted">
-              {engine?.profile
-                ? engine.profile.served_model_name +
-                  " · TP" +
-                  engine.profile.tensor_parallel_size
-                : "1Cat-vLLM"}
-            </p>
+            <div className="oc-service-specs">
+              {engine?.profile ? (
+                <>
+                  <span className="oc-spec-chip">
+                    <Server size={12} aria-hidden="true" />
+                    <code>{engine.profile.served_model_name}</code>
+                  </span>
+                  <span className="oc-spec-chip">
+                    <Cpu size={12} aria-hidden="true" />
+                    TP{engine.profile.tensor_parallel_size}
+                  </span>
+                  {ctxText && (
+                    <span className="oc-spec-chip">
+                      {t(`${ctxText} 上下文`, `${ctxText} context`)}
+                    </span>
+                  )}
+                  {accelText && (
+                    <span className="oc-spec-chip oc-spec-chip-accent">
+                      <Zap size={12} aria-hidden="true" />
+                      {accelText}
+                    </span>
+                  )}
+                  {engine.profile.enable_prefix_caching && (
+                    <span className="oc-spec-chip">
+                      <Sparkles size={12} aria-hidden="true" />
+                      {t("前缀缓存", "Prefix cache")}
+                    </span>
+                  )}
+                  {isReady && engine.acceleration && (
+                    <span className="oc-spec-chip">
+                      <CheckCircle2 size={12} aria-hidden="true" />
+                      {t("加速路径", "Accel")} {engine.acceleration.enabled}/{engine.acceleration.total}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="oc-muted">
+                  {t("前往模型库选择一个模型并启动服务。", "Select and start a model from the library.")}
+                </span>
+              )}
+            </div>
           </div>
-          <div className="oc-actions">
-            {engine?.actions?.retry && engine.profile_id && <Action run={() => mutation("/api/inference/load", { profile_id: engine.profile_id })}><RotateCcw />{t("重试启动", "Retry startup")}</Action>}
+          <div className="oc-service-hero-actions">
+            {isReady && (
+              <Button asChild>
+                <Link to="/chat">
+                  <MessageSquare size={15} />
+                  {t("开始聊天", "Open chat")}
+                </Link>
+              </Button>
+            )}
+            {engine?.actions?.retry && engine.profile_id && (
+              <Action run={() => mutation("/api/inference/load", { profile_id: engine.profile_id })}>
+                <RotateCcw size={15} />
+                {t("重试启动", "Retry startup")}
+              </Action>
+            )}
+            {isReady && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  void copyText(publicEndpoint);
+                }}
+              >
+                <Copy size={14} />
+                {t("复制 API", "Copy API")}
+              </Button>
+            )}
             <Button variant="outline" onClick={() => setLogName("engine")}>
-              <FileText />
+              <FileText size={14} />
               {t("日志", "Logs")}
             </Button>
             <Action
@@ -138,63 +250,133 @@ export function ServicePage() {
               disabled={!engine?.actions?.stop}
               run={() => mutation("/api/inference/unload", {})}
             >
-              <Square />
+              <Square size={14} />
               {t("停止模型", "Stop model")}
             </Action>
           </div>
         </div>
-        {engine?.state === "ready" && engine.acceleration && (
-          <div>
-            <details className="oc-launch-history">
-              <summary>{t("加速：已启用", "Acceleration enabled:")} {engine.acceleration.enabled}/{engine.acceleration.total}</summary>
-              {Object.entries(engine.acceleration.paths).filter(([, row]) => !row.enabled).map(([name, row]) => (
-                <p className="oc-status-warn" key={name}>{name}: {row.reason}</p>
-              ))}
-            </details>
-            {engine.acceleration.compile_cache && (
-              <p className={engine.acceleration.compile_cache.enabled ? undefined : "oc-status-warn"}>
-                {t("启动编译缓存：", "Startup compilation cache: ")}
-                {engine.acceleration.compile_cache.enabled ? t("已启用", "Enabled") : t("已关闭", "Disabled")}
-                {engine.acceleration.compile_cache.reason && ` (${engine.acceleration.compile_cache.reason})`}
-              </p>
-            )}
-          </div>
-        )}
+
         {engine?.maintenance && (
-          <p className="oc-status-warn">
+          <p className="oc-status-warn oc-spaced">
             {t(
               "维护中，新请求已暂停。",
               "Maintenance in progress. New requests are paused.",
             )}
           </p>
         )}
-        {engine?.error && <div className="oc-service-failure" role="status">
-          <p>{t("模型启动失败。查看加载日志后重试，或在模型库调整预设。", "The model failed to start. Check the startup log before retrying, or adjust the profile in the model library.")}</p>
-          <details><summary>{t("错误详情", "Error details")}</summary><pre className="oc-log">{engine.error}</pre></details>
-        </div>}
+        {engine?.error && (
+          <div className="oc-service-failure" role="status">
+            <p>{t("模型启动失败。查看加载日志后重试，或在模型库调整预设。", "The model failed to start. Check the startup log before retrying, or adjust the profile in the model library.")}</p>
+            <details>
+              <summary>{t("错误详情", "Error details")}</summary>
+              <pre className="oc-log">{engine.error}</pre>
+            </details>
+          </div>
+        )}
         <ErrorNotice error={engine?.hardware_recovery?.error} />
-        {engine?.state === "loading" && <LaunchProgress />}
-        {engine?.state === "ready" && <details className="oc-launch-history"><summary>{t("本次启动记录 · 已就绪", "Startup history · Ready")}</summary><LaunchProgress /></details>}
+
+        {isLoading && (
+          <div className="oc-service-launch-tray">
+            <LaunchProgress />
+          </div>
+        )}
+
+        {isReady && (
+          <div className="oc-service-hero-footer">
+            <button
+              type="button"
+              className="oc-launch-drawer-trigger"
+              aria-expanded={showLaunchHistory}
+              onClick={() => setShowLaunchHistory((v) => !v)}
+            >
+              <span className="oc-launch-drawer-left">
+                <CheckCircle2 size={14} aria-hidden="true" />
+                <span>{t("本次启动阶段与硬件加速明细", "Startup stages & acceleration details")}</span>
+                {engine.acceleration?.compile_cache && (
+                  <span className="oc-launch-drawer-tag">
+                    {engine.acceleration.compile_cache.enabled
+                      ? t("编译缓存已启用", "Compile cache on")
+                      : t("编译缓存未启用", "Compile cache off")}
+                  </span>
+                )}
+              </span>
+              <ChevronDown
+                size={15}
+                className={showLaunchHistory ? "oc-chevron-open" : undefined}
+                aria-hidden="true"
+              />
+            </button>
+            <AnimatePresence initial={false}>
+              {showLaunchHistory && (
+                <motion.div
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: "auto", opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  transition={SPRING.fluid}
+                  style={{ overflow: "hidden" }}
+                >
+                  <div className="oc-service-launch-tray">
+                    <LaunchProgress />
+                    {engine.acceleration && Object.entries(engine.acceleration.paths).some(([, row]) => !row.enabled) && (
+                      <div className="oc-accel-notes">
+                        {Object.entries(engine.acceleration.paths)
+                          .filter(([, row]) => !row.enabled)
+                          .map(([name, row]) => (
+                            <p className="oc-status-warn" key={name}>
+                              {name}: {row.reason}
+                            </p>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        )}
       </div>
-      <Tabs value={tab === "devices" ? "requests" : tab} onValueChange={setTab}>
-        <TabsList>
-          <TabsTrigger value="requests">
-            {t("请求统计", "Requests")}
-          </TabsTrigger>
-          <TabsTrigger value="api">API</TabsTrigger>
-          <TabsTrigger value="tasks">
-            {t("后台任务", "Tasks")}{" "}
-            {jobs?.items.filter(
-              (j) => !["completed", "failed", "cancelled"].includes(j.state),
-            ).length || ""}
-          </TabsTrigger>
-        </TabsList>
-        <TabsContent value="requests">
-          <TokenUsage days={days} onDaysChange={setDays} model={model} onModelChange={setModel} source={source} onSourceChange={setSource} />
-          <p className="oc-muted oc-history-scope">{t(`下方趋势和明细使用相同筛选 · 近 ${days} 天 · 明细最多 200 条`, `Trends and details use the same filters · Last ${days} days · Up to 200 detail rows`)}</p>
-          <RequestHistory data={requests?.scope?.days === days && requests?.scope?.model === model && requests?.scope?.source === source ? requests : undefined} />
-        </TabsContent>
-        <TabsContent value="api">
+
+      <div className="oc-service-nav">
+        <Segments role="tablist" aria-label={t("服务视图", "Service views")}>
+          {([
+            ["requests", t("请求统计", "Requests")],
+            ["api", t("API 接入", "API")],
+            ["tasks", t("后台任务", "Tasks")],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === id}
+              aria-checked={activeTab === id}
+              onClick={() => setTab(id)}
+            >
+              {label}
+              {id === "tasks" && activeJobCount > 0 && (
+                <span className="oc-tab-badge">{activeJobCount}</span>
+              )}
+            </button>
+          ))}
+        </Segments>
+      </div>
+
+      {activeTab === "requests" && (
+        <div className="oc-service-stack">
+          <TokenUsage
+            days={days}
+            onDaysChange={setDays}
+            model={model}
+            onModelChange={setModel}
+            source={source}
+            onSourceChange={setSource}
+            requests={scopedRequests}
+          />
+          <RequestHistory data={scopedRequests} days={days} />
+        </div>
+      )}
+
+      {activeTab === "api" && (
+        <div className="oc-service-stack">
           <div className="oc-panel">
             <div className="oc-row">
               <h2>{lanEndpoints.length ? t("局域网接入地址", "LAN API endpoint") : t("接入地址", "API endpoint")}</h2>
@@ -434,12 +616,17 @@ export function ServicePage() {
               </p>
             )}
           </div>
-        </TabsContent>
-        <TabsContent value="tasks">
+        </div>
+      )}
+
+      {activeTab === "tasks" && (
+        <div className="oc-service-stack">
           {pastFailures.length > 0 && (
-            <Button variant="ghost" aria-expanded={showPastFailures} onClick={() => setShowPastFailures(!showPastFailures)}>
-              {showPastFailures ? t("收起历史失败记录", "Hide past failures") : t("查看历史失败记录", "Show past failures")} ({pastFailures.length})
-            </Button>
+            <div className="oc-tasks-toolbar">
+              <Button variant="outline" size="sm" aria-expanded={showPastFailures} onClick={() => setShowPastFailures(!showPastFailures)}>
+                {showPastFailures ? t("收起历史失败记录", "Hide past failures") : t("查看历史失败记录", "Show past failures")} ({pastFailures.length})
+              </Button>
+            </div>
           )}
           {!visibleJobs.length ? (
             <Empty title={t("当前没有待处理的后台任务", "No pending background tasks")} />
@@ -513,8 +700,8 @@ export function ServicePage() {
               );
             })
           )}
-        </TabsContent>
-      </Tabs>
+        </div>
+      )}
       <Modal
         open={newKey}
         onOpenChange={setNewKey}

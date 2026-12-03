@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
+import { useId, useMemo, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -8,10 +9,15 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { type RequestHistory as History, type RequestMetrics, type RequestRecord } from "./api";
+import { Eye, EyeOff, Flame, Gauge, Timer, Zap } from "lucide-react";
+import {
+  type RequestHistory as History,
+  type RequestMetrics,
+  type RequestRecord,
+} from "./api";
 import { format, useText } from "./common";
 import { modelLabel } from "./model-label";
-import { SpringNumber } from "./motion";
+import { Segments, SpringNumber } from "./motion";
 
 export function timingSource(
   m: RequestMetrics,
@@ -33,52 +39,205 @@ function missingMeasurement(
   if (row.metrics?.pending) return t("统计中", "Measuring");
   if (field === "power") {
     return row.metrics?.gpu_uuids
-      ? t("功率采样不足", "Incomplete power samples")
-      : t("未采集功率", "Power not recorded");
+      ? t("采样不足", "Incomplete samples")
+      : t("未采集", "Not recorded");
   }
-  if (row.status !== 200) return t("请求未完成", "Request incomplete");
+  if (row.status !== 200) return t("未完成", "Incomplete");
   if (row.prompt_tokens && row.prompt_tokens === row.metrics?.cached_tokens)
     return t("全部命中缓存", "Fully cached");
-  if (row.metrics?.concurrent) return t("并发无法归因", "Concurrent requests");
-  return t("无独立计时", "No attributable timing");
+  if (row.metrics?.concurrent) return t("并发请求", "Concurrent");
+  return t("无独立计时", "No timing");
 }
 
-export function RequestHistory({ data }: { data?: History }) {
+function sourceMeta(row: RequestRecord, t: (zh: string, en: string) => string) {
+  if (row.source === "chat_title") {
+    return { kind: "title", label: t("对话标题", "Title") };
+  }
+  if (row.source === "studio") {
+    return { kind: "studio", label: t("聊天", "Chat") };
+  }
+  if (row.source === "agent") {
+    const engine = row.metrics?.agent_engine;
+    return {
+      kind: "agent",
+      label: engine === "pi" ? "PI" : engine === "codex" ? "Codex" : "Agent",
+    };
+  }
+  return { kind: "api", label: "API" };
+}
+
+type PerfChartPoint = {
+  index: number;
+  label: string;
+  model: string;
+  average_gpu_w: number | null;
+  decode_tokens_s: number | null;
+  prefill_tokens_s: number | null;
+  ttft: number | null;
+  energy_wh: number | null;
+};
+
+function PerfTooltip({
+  active,
+  payload,
+  t,
+}: {
+  active?: boolean;
+  payload?: { payload?: PerfChartPoint }[];
+  t: (zh: string, en: string) => string;
+}) {
+  if (!active || !payload?.length || !payload[0]?.payload) return null;
+  const pt = payload[0].payload;
+  return (
+    <div className="oc-chart-tooltip">
+      <div className="oc-chart-tooltip-head">
+        <span>{pt.label}</span>
+        <strong>{pt.model}</strong>
+      </div>
+      <div className="oc-chart-tooltip-rows">
+        {pt.decode_tokens_s != null && (
+          <div className="oc-chart-tooltip-row">
+            <span className="oc-legend-dot" style={{ background: "var(--primary)" }} />
+            <span>Decode</span>
+            <b>{pt.decode_tokens_s.toFixed(1)} tok/s</b>
+          </div>
+        )}
+        {pt.average_gpu_w != null && (
+          <div className="oc-chart-tooltip-row">
+            <span className="oc-legend-dot" style={{ background: "var(--oc-input-color)" }} />
+            <span>{t("平均功率", "Mean power")}</span>
+            <b>{pt.average_gpu_w.toFixed(1)} W</b>
+          </div>
+        )}
+        {pt.ttft != null && (
+          <div className="oc-chart-tooltip-row">
+            <span className="oc-legend-dot" style={{ background: "var(--oc-success)" }} />
+            <span>TTFT</span>
+            <b>{pt.ttft.toFixed(2)} s</b>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function RequestHistory({ data, days = 1 }: { data?: History; days?: number }) {
   const t = useText();
+  const uid = useId().replace(/:/g, "");
+  const [chartMode, setChartMode] = useState<"decode" | "power">("decode");
+  const [hideTitles, setHideTitles] = useState(true);
+
+  const allItems = data?.items || [];
+  const titleCount = useMemo(
+    () => allItems.filter((r) => r.source === "chat_title").length,
+    [allItems],
+  );
+  const visibleItems = useMemo(
+    () => (hideTitles ? allItems.filter((r) => r.source !== "chat_title") : allItems),
+    [allItems, hideTitles],
+  );
+
+  const primaryItems = useMemo(
+    () => allItems.filter((r) => r.status === 200 && r.source !== "chat_title"),
+    [allItems],
+  );
+
   const last =
-    data?.items.find((r) => r.status === 200 && r.source !== "title") ||
-    data?.items.find((r) => r.status === 200);
+    primaryItems[0] || allItems.find((r) => r.status === 200);
   const lastPrefill =
-    data?.items.find((r) => r.status === 200 && r.metrics?.prefill_tokens_s != null);
+    primaryItems.find((r) => r.metrics?.prefill_tokens_s != null) ||
+    allItems.find((r) => r.status === 200 && r.metrics?.prefill_tokens_s != null);
   const lastDecode =
-    data?.items.find((r) => r.status === 200 && r.metrics?.decode_tokens_s != null);
-  const chart =
-    data?.items
-      .filter((r) => r.metrics?.average_gpu_w != null)
+    primaryItems.find((r) => r.metrics?.decode_tokens_s != null) ||
+    allItems.find((r) => r.status === 200 && r.metrics?.decode_tokens_s != null);
+
+  const meanTtft = useMemo(() => {
+    const vals = primaryItems
+      .map((r) => r.ttft)
+      .filter((v): v is number => v != null && v >= 0);
+    if (!vals.length) return null;
+    return vals.reduce((a, b) => a + b, 0) / vals.length;
+  }, [primaryItems]);
+
+  const totalEnergyWh = useMemo(() => {
+    const vals = allItems
+      .map((r) => r.metrics?.energy_wh)
+      .filter((v): v is number => v != null && v >= 0);
+    if (!vals.length) return null;
+    return vals.reduce((a, b) => a + b, 0);
+  }, [allItems]);
+
+  const chart = useMemo<PerfChartPoint[]>(() => {
+    return visibleItems
+      .filter((r) =>
+        chartMode === "decode"
+          ? r.metrics?.decode_tokens_s != null
+          : r.metrics?.average_gpu_w != null,
+      )
       .slice(0, 60)
       .reverse()
       .map((r, index) => ({
         index,
-        label: new Date(r.started * 1000).toLocaleTimeString(),
-        ...r.metrics,
-      })) || [];
+        label: new Date(r.started * 1000).toLocaleTimeString(t("zh-CN", "en-US"), {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+        }),
+        model: modelLabel(r.metrics?.model_name || r.model),
+        average_gpu_w: r.metrics?.average_gpu_w ?? null,
+        decode_tokens_s: r.metrics?.decode_tokens_s ?? null,
+        prefill_tokens_s: r.metrics?.prefill_tokens_s ?? null,
+        ttft: r.ttft ?? null,
+        energy_wh: r.metrics?.energy_wh ?? null,
+      }));
+  }, [visibleItems, chartMode, t]);
+
+  const chartColor =
+    chartMode === "decode" ? "var(--primary)" : "var(--oc-input-color)";
+
   return (
     <section className="oc-panel oc-request-history">
-      <div className="oc-row">
-        <h2>{t("请求性能与功耗", "Request performance & power")}</h2>
-        <span className="oc-live-badge">
-          {data?.active || 0} {t("正在处理", "active")}
-        </span>
-      </div>
-      <p className="oc-muted">
-        {t(
-          "查看聊天、Agent 和 API 请求的预填充、解码及总耗时。",
-          "Review prefill, decode and total times for chat, Agent and API requests.",
-        )}
-      </p>
-      <div className="oc-request-stats">
+      <div className="oc-request-head">
         <div>
-          <span>{t("最近一次 Prefill", "Latest prefill")}</span>
+          <h2>{t("请求性能、功耗与明细", "Request performance, power & log")}</h2>
+          <p className="oc-muted">
+            {t(
+              `与上方相同筛选 · 近 ${days} 天 · 展示 ${visibleItems.length} 条（最多 200 条）`,
+              `Same filters as above · Last ${days}D · Showing ${visibleItems.length} (up to 200)`,
+            )}
+          </p>
+        </div>
+        <div className="oc-request-head-actions">
+          {titleCount > 0 && (
+            <button
+              type="button"
+              className="oc-filter-chip"
+              data-active={hideTitles}
+              onClick={() => setHideTitles((v) => !v)}
+            >
+              {hideTitles ? <EyeOff size={13} /> : <Eye size={13} />}
+              {hideTitles
+                ? t(`已隐藏标题请求 (${titleCount})`, `Titles hidden (${titleCount})`)
+                : t(`显示标题请求 (${titleCount})`, `Showing titles (${titleCount})`)}
+            </button>
+          )}
+          <span
+            className="oc-live-badge"
+            data-active={(data?.active ?? 0) > 0}
+          >
+            <span className="oc-live-dot" aria-hidden="true" />
+            {data?.active || 0} {t("正在处理", "active")}
+          </span>
+        </div>
+      </div>
+
+      <div className="oc-request-stats">
+        <div className="oc-req-stat-tile">
+          <div className="oc-req-stat-label">
+            <Zap size={13} aria-hidden="true" />
+            <span>{t("最近一次 Prefill", "Latest prefill")}</span>
+          </div>
           <strong>
             {lastPrefill?.metrics.prefill_tokens_s != null ? (
               <SpringNumber
@@ -91,13 +250,17 @@ export function RequestHistory({ data }: { data?: History }) {
             <small>tok/s</small>
           </strong>
         </div>
-        <div>
-          <span>{t("最近一次 Decode", "Latest decode")}</span>
+
+        <div className="oc-req-stat-tile">
+          <div className="oc-req-stat-label">
+            <Gauge size={13} aria-hidden="true" />
+            <span>{t("最近一次 Decode", "Latest decode")}</span>
+          </div>
           <strong>
             {lastDecode?.metrics.decode_tokens_s != null ? (
               <SpringNumber
-                value={Number(lastDecode.metrics.decode_tokens_s.toFixed(2))}
-                format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                value={Number(lastDecode.metrics.decode_tokens_s.toFixed(1))}
+                format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
               />
             ) : (
               "—"
@@ -105,165 +268,247 @@ export function RequestHistory({ data }: { data?: History }) {
             <small>tok/s</small>
           </strong>
         </div>
-        <div>
-          <span>
-            {t("请求期间平均 GPU 功率", "Mean GPU power during request")}
-          </span>
+
+        <div className="oc-req-stat-tile">
+          <div className="oc-req-stat-label">
+            <Timer size={13} aria-hidden="true" />
+            <span>{t("平均首字延迟 (TTFT)", "Mean TTFT")}</span>
+          </div>
+          <strong>
+            {meanTtft != null ? (
+              <SpringNumber
+                value={Number(meanTtft.toFixed(2))}
+                format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+              />
+            ) : (
+              "—"
+            )}{" "}
+            <small>s</small>
+          </strong>
+        </div>
+
+        <div className="oc-req-stat-tile">
+          <div className="oc-req-stat-label">
+            <Flame size={13} aria-hidden="true" />
+            <span>{t("最近功率 / 周期耗电", "Power / Period energy")}</span>
+          </div>
           <strong>
             {last?.metrics.average_gpu_w != null ? (
               <SpringNumber
-                value={Number(last.metrics.average_gpu_w.toFixed(1))}
-                format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                value={Number(last.metrics.average_gpu_w.toFixed(0))}
               />
             ) : (
               "—"
             )}{" "}
             <small>W</small>
-          </strong>
-        </div>
-        <div>
-          <span>
-            {t("请求期间 GPU 耗电估算", "GPU energy during request · estimate")}
-          </span>
-          <strong>
-            {last?.metrics.energy_wh != null ? (
-              <SpringNumber
-                value={Number(last.metrics.energy_wh.toFixed(3))}
-                format={{ minimumFractionDigits: 3, maximumFractionDigits: 3 }}
-              />
-            ) : (
-              "—"
-            )}{" "}
-            <small>Wh</small>
+            {totalEnergyWh != null && (
+              <span className="oc-req-stat-sub">
+                · {totalEnergyWh.toFixed(2)} Wh
+              </span>
+            )}
           </strong>
         </div>
       </div>
+
       {chart.length > 0 && (
         <div className="oc-request-chart">
-          <div className="oc-row">
-            <h3>{t("历史请求功率", "Power across recent requests")}</h3>
-            <span className="oc-muted">
-              {t("每个点代表一次请求", "One point per request")}
-            </span>
+          <div className="oc-usage-trend-head">
+            <div>
+              <h3>
+                {chartMode === "decode"
+                  ? t("近期请求解码速率趋势", "Decode speed across recent requests")
+                  : t("近期请求 GPU 平均功率", "Mean GPU power across recent requests")}
+              </h3>
+            </div>
+            <Segments role="radiogroup" aria-label={t("曲线指标", "Chart metric")}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={chartMode === "decode"}
+                onClick={() => setChartMode("decode")}
+              >
+                {t("解码速度", "Decode")}
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={chartMode === "power"}
+                onClick={() => setChartMode("power")}
+              >
+                {t("GPU 功率", "GPU power")}
+              </button>
+            </Segments>
           </div>
-          <ResponsiveContainer width="100%" height={190}>
+
+          <ResponsiveContainer width="100%" height={192}>
             <AreaChart
               data={chart}
-              margin={{ top: 12, right: 12, left: 0, bottom: 0 }}
+              margin={{ top: 10, right: 10, left: -4, bottom: 0 }}
             >
-              <CartesianGrid vertical={false} stroke="var(--border)" />
+              <defs>
+                <linearGradient id={`oc-perf-area-${uid}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={chartColor} stopOpacity={0.28} />
+                  <stop offset="100%" stopColor={chartColor} stopOpacity={0.01} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid
+                vertical={false}
+                stroke="var(--border)"
+                strokeDasharray="3 4"
+              />
               <XAxis
                 dataKey="index"
+                axisLine={false}
+                tickLine={false}
                 tickFormatter={(v) => chart[v]?.label || ""}
-                minTickGap={60}
-                tick={{ fontSize: 11 }}
+                minTickGap={56}
+                tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
               />
-              <YAxis unit=" W" width={65} tick={{ fontSize: 11 }} />
-              <Tooltip
-                contentStyle={{
-                  background: "var(--popover)",
-                  borderColor: "var(--border)",
-                  borderRadius: 12,
-                }}
-                labelFormatter={(v) => chart[Number(v)]?.label}
-                formatter={(v) => [
-                  `${format(Number(v), 1)} W`,
-                  t("平均 GPU 功率", "Mean GPU power"),
-                ]}
+              <YAxis
+                unit={chartMode === "decode" ? "" : " W"}
+                width={58}
+                axisLine={false}
+                tickLine={false}
+                tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
               />
+              <Tooltip content={<PerfTooltip t={t} />} />
               <Area
-                type="linear"
-                dataKey="average_gpu_w"
-                stroke="var(--primary)"
-                strokeWidth={2}
-                fill="var(--primary)"
-                fillOpacity={0.08}
-                dot={{ r: 3 }}
+                type="monotone"
+                dataKey={chartMode === "decode" ? "decode_tokens_s" : "average_gpu_w"}
+                stroke={chartColor}
+                strokeWidth={2.2}
+                fill={`url(#oc-perf-area-${uid})`}
+                dot={{ r: 2.5, fill: chartColor, strokeWidth: 0 }}
+                activeDot={{ r: 5, fill: chartColor, stroke: "var(--card)", strokeWidth: 2 }}
                 isAnimationActive={false}
               />
             </AreaChart>
           </ResponsiveContainer>
         </div>
       )}
+
       <div className="oc-table-wrap">
         <table className="oc-table oc-request-table">
           <thead>
             <tr>
               <th>{t("模型 / 时间", "Model / time")}</th>
               <th>{t("来源 / 状态", "Source / status")}</th>
-              <th>Prefill</th>
-              <th>Decode</th>
-              <th>TTFT</th>
-              <th>{t("输入 / 输出", "Input / output")}</th>
-              <th>{t("平均功率", "Mean power")}</th>
-              <th>{t("耗电估算", "Energy estimate")}</th>
-              <th>{t("总耗时", "Total")}</th>
+              <th className="oc-num-col">Prefill</th>
+              <th className="oc-num-col">Decode</th>
+              <th className="oc-num-col">TTFT</th>
+              <th className="oc-num-col">{t("输入 / 输出", "In / Out")}</th>
+              <th className="oc-num-col">{t("功率 / 耗时", "Power / Time")}</th>
             </tr>
           </thead>
           <tbody>
-            {data?.items.map((r) => (
-              <tr key={r.id}>
-                <td>
-                  <strong className="oc-request-model">{modelLabel(r.metrics?.model_name || r.model)}</strong>
-                  <time dateTime={new Date(r.started * 1000).toISOString()}>{new Date(r.started * 1000).toLocaleString()}</time>
-                </td>
-                <td>
-                  {r.source === "chat_title" ? t("对话标题", "Chat title") : r.source === "studio" ? t("聊天", "Chat") : r.source === "agent" ? (r.metrics?.agent_engine === "pi" ? "PI" : r.metrics?.agent_engine === "codex" ? "Codex" : "Agent") : "API"}
-                  <small>
-                    {r.status ?? t("生成中", "Running")}
-                    {r.metrics?.pending ? " · " + t("统计中", "Measuring") : ""}
-                  </small>
-                </td>
-                <td>
-                  {format(r.metrics?.prefill_tokens_s, 1)}
-                  <small>
-                    {r.metrics?.prefill_tokens_s == null ? missingMeasurement(r, "prefill", t) : "tok/s"}
-                    {r.metrics?.cached_tokens
-                      ? ` · ${t("缓存", "cached")} ${r.metrics.cached_tokens}`
-                      : ""}
-                  </small>
-                </td>
-                <td>
-                  {format(r.metrics?.decode_tokens_s, 2)}
-                  <small>tok/s</small>
-                  <small className="oc-timing-source">
-                    {timingSource(r.metrics || {}, t)}
-                  </small>
-                </td>
-                <td>{format(r.ttft, 3)} s</td>
-                <td>
-                  {r.prompt_tokens ?? "—"} / {r.completion_tokens ?? "—"}
-                  <small>tokens</small>
-                </td>
-                <td>
-                  {r.metrics?.average_gpu_w == null ? <small>{missingMeasurement(r, "power", t)}</small> : `${format(r.metrics.average_gpu_w, 1)} W`}
-                  {r.metrics?.concurrent && (
-                    <small>
-                      {t("并发期间总功率", "Shared during concurrency")}
+            {visibleItems.map((r) => {
+              const src = sourceMeta(r, t);
+              const statusTone =
+                r.status == null
+                  ? "running"
+                  : r.status >= 200 && r.status < 300
+                    ? "ok"
+                    : "error";
+              return (
+                <tr key={r.id}>
+                  <td>
+                    <strong className="oc-request-model">
+                      {modelLabel(r.metrics?.model_name || r.model)}
+                    </strong>
+                    <time dateTime={new Date(r.started * 1000).toISOString()}>
+                      {new Date(r.started * 1000).toLocaleString(t("zh-CN", "en-US"), {
+                        month: "2-digit",
+                        day: "2-digit",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        second: "2-digit",
+                        hour12: false,
+                      })}
+                    </time>
+                  </td>
+                  <td>
+                    <span className="oc-source-pill" data-source={src.kind}>
+                      {src.label}
+                    </span>
+                    <small className="oc-req-status" data-tone={statusTone}>
+                      <span className="oc-req-status-dot" aria-hidden="true" />
+                      {r.status ?? t("生成中", "Running")}
+                      {r.metrics?.pending ? " · " + t("统计中", "Measuring") : ""}
                     </small>
+                  </td>
+                  <td className="oc-num-col">
+                    <span className="oc-metric-primary">
+                      {r.metrics?.prefill_tokens_s != null
+                        ? format(r.metrics.prefill_tokens_s, 1)
+                        : "—"}
+                    </span>
+                    <small>
+                      {r.metrics?.prefill_tokens_s == null
+                        ? missingMeasurement(r, "prefill", t)
+                        : "tok/s"}
+                      {r.metrics?.cached_tokens
+                        ? ` · ${t("缓存", "hit")} ${r.metrics.cached_tokens.toLocaleString()}`
+                        : ""}
+                    </small>
+                  </td>
+                  <td
+                    className="oc-num-col"
+                    title={timingSource(r.metrics || {}, t)}
+                  >
+                    <span className="oc-metric-primary oc-metric-accent">
+                      {r.metrics?.decode_tokens_s != null
+                        ? format(r.metrics.decode_tokens_s, 1)
+                        : "—"}
+                    </span>
+                    <small>
+                      {r.metrics?.decode_tokens_s != null ? "tok/s" : "—"}
+                    </small>
+                  </td>
+                  <td className="oc-num-col">
+                    <span className="oc-metric-primary">
+                      {r.ttft != null ? `${format(r.ttft, 2)} s` : "—"}
+                    </span>
+                  </td>
+                  <td className="oc-num-col">
+                    <span className="oc-metric-primary">
+                      {r.prompt_tokens != null ? r.prompt_tokens.toLocaleString() : "—"}
+                      <span className="oc-slash"> / </span>
+                      {r.completion_tokens != null
+                        ? r.completion_tokens.toLocaleString()
+                        : "—"}
+                    </span>
+                    <small>tokens</small>
+                  </td>
+                  <td className="oc-num-col">
+                    <span className="oc-metric-primary">
+                      {r.metrics?.average_gpu_w != null
+                        ? `${format(r.metrics.average_gpu_w, 0)} W`
+                        : "—"}
+                      {r.elapsed != null ? ` · ${format(r.elapsed, 1)} s` : ""}
+                    </span>
+                    <small>
+                      {r.metrics?.energy_wh != null
+                        ? `${format(r.metrics.energy_wh, 3)} Wh`
+                        : missingMeasurement(r, "power", t)}
+                      {r.metrics?.concurrent ? ` · ${t("并发", "shared")}` : ""}
+                    </small>
+                  </td>
+                </tr>
+              );
+            })}
+            {!visibleItems.length && (
+              <tr>
+                <td colSpan={7} className="oc-muted oc-table-empty">
+                  {t(
+                    "完成一次聊天、Agent 或 API 请求后，这里会记录速度与功耗明细。",
+                    "Speed and power details will appear here after your first chat, Agent, or API request.",
                   )}
                 </td>
-                <td>{r.metrics?.energy_wh == null ? <small>{missingMeasurement(r, "power", t)}</small> : `${format(r.metrics.energy_wh, 3)} Wh`}</td>
-                <td>{format(r.elapsed, 2)} s</td>
               </tr>
-            ))}
+            )}
           </tbody>
         </table>
       </div>
-      {!data?.items.length && (
-        <p className="oc-muted oc-spaced">
-          {t(
-            "发送消息或调用 API 后即可查看请求记录。",
-            "Send a message or call the API to see request history.",
-          )}
-        </p>
-      )}
-      <p className="oc-muted oc-chart-caption">
-        {t(
-          "Prefill 统计未命中缓存的 token，Decode 单独计时。功率每 0.5 秒采样，耗电按请求时间窗估算。并发请求共享同期 GPU 用量。缺测或无法单独计时的项显示 —。",
-          "Prefill uses uncached tokens and decode is timed separately. GPU power is sampled every 0.5 s. Energy covers the request window and is shared by overlapping requests. A dash marks missing or non-isolatable measurements.",
-        )}
-      </p>
     </section>
   );
 }
