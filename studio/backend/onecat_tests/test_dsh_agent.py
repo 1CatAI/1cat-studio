@@ -217,3 +217,93 @@ def test_dsh_run_ingests_acp_updates_and_auto_approves(tmp_path, monkeypatch):
     )
     assert written[-1]["id"] == 8
     assert written[-1]["result"]["outcome"]["optionId"] == "reject-once"
+
+
+def test_dsh_run_execute_completes_and_captures_file_changes(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setenv("ONECAT_STUDIO_HOME", str(tmp_path))
+    project_id = "proj-exec"
+    project = {"id": project_id, "name": "Exec"}
+    db.put("agent_projects", project_id, project)
+    workspace = tmp_path / "agent/projects" / project_id / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+
+    mock_acp = tmp_path / "mock_acp.py"
+    mock_acp.write_text(
+        """
+import json, sys, pathlib
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-1"}}), flush=True)
+    elif method == "session/prompt":
+        pathlib.Path("created.txt").write_text("hello dsh\\n")
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {"sessionId": "sess-1", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": "m1",
+                "content": {"type": "text", "text": "Done creating created.txt"},
+            }},
+        }), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+    elif method == "session/close":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+        break
+""",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        dsh_runtime,
+        "prepare",
+        lambda proj, tsk: ([sys.executable, str(mock_acp)], {}, "tok-1", workspace),
+    )
+
+    record = {
+        "id": "task-exec",
+        "project_id": project_id,
+        "title": "Create file",
+        "state": "starting",
+        "settled": False,
+        "model": "inkling-2-mini",
+        "engine": "dsh",
+        "permission": "danger-full-access",
+        "execution_permission": "danger-full-access",
+        "operation": "turn",
+        "context_window": 131072,
+        "items": [],
+        "approvals": [],
+        "model_calls": 0,
+        "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_tokens": 0,
+            "missing_calls": 0,
+            "cache_missing_calls": 0,
+        },
+        "metrics": {
+            "llm_s": 0,
+            "tool_s": 0,
+            "tool_calls": 0,
+            "ttft_s": 0,
+            "ttft_count": 0,
+            "decode_s": 0,
+            "decode_tokens": 0,
+            "decode_calls": 0,
+        },
+    }
+    run = tasks.DshRun(record, project, "create created.txt")
+    asyncio.run(run.execute())
+    assert record["state"] == "completed"
+    assert record["settled"] is True
+    assert record["dsh_session_id"] == "sess-1"
+    assert any(c["path"] == "created.txt" and c["kind"] == "added" for c in record.get("changes", []))
+    assert "hello dsh" in (record.get("diff") or "")
+

@@ -2005,7 +2005,7 @@ class DshRun(Run):
             for task in (stdout_task, stderr_task):
                 if task and not task.done():
                     task.cancel()
-                    with contextlib.suppress(Exception):
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
                         await task
             for fut in list(self._pending.values()):
                 if not fut.done():
