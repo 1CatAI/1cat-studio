@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
-"""VPS release checks and an independently supervised OTA transaction."""
+"""VPS release checks and independently supervised OTA transactions (tarball + Ubuntu .deb)."""
 
 from __future__ import annotations
 
@@ -13,16 +13,37 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from . import __version__, db, update_protocol as protocol
 from .config import state_root
 
-DEFAULT_CHANNEL = "http://211.154.19.149:8089/onecat/studio/latest.json"
+DEFAULT_CHANNEL = "http://45.192.107.73:8089/onecat/studio/latest.json"
+FALLBACK_CHANNELS = (
+    "http://156.226.174.161:8089/onecat/studio/latest.json",
+)
+DEB_UPDATER_PATH = Path("/usr/local/libexec/onecat-studio-updater")
 APP_ROOT = Path(__file__).resolve().parents[3]
 CACHE_SECONDS = 900
 _cache: dict = {}
+_updater_cache: dict = {}
 TERMINAL = {"installed", "rolled_back", "failed"}
+
+
+def _short_version(raw: str | None) -> str:
+    if not raw:
+        return "—"
+    return raw.split("-", 1)[0]
+
+
+def _host_label(url: str) -> str:
+    host = urlsplit(url).hostname or url
+    if host == "45.192.107.73":
+        return "香港主节点"
+    if host == "156.226.174.161":
+        return "德国备节点"
+    return host
 
 
 def channel_url() -> str:
@@ -33,6 +54,14 @@ def channel_url() -> str:
             or DEFAULT_CHANNEL
         )
     )
+
+
+def candidate_channels() -> list[str]:
+    primary = channel_url()
+    custom = bool(db.settings().get("update_channel") or os.environ.get("ONECAT_UPDATE_CHANNEL"))
+    if custom:
+        return [primary]
+    return [primary, *[u for u in FALLBACK_CHANNELS if u != primary]]
 
 
 def prefix() -> Path:
@@ -81,7 +110,7 @@ def installed_version() -> str:
 
 def updates_root() -> Path:
     root = state_root() / "updates"
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    root.mkdir(parents=True, exist_ok=True, mode=0o750)
     return root
 
 
@@ -103,20 +132,58 @@ def write_status(**fields) -> dict:
     return value
 
 
+def deb_updater_available(force: bool = False) -> bool:
+    now = time.monotonic()
+    if not force and _updater_cache.get("at") and now - _updater_cache["at"] < 60:
+        return bool(_updater_cache["ok"])
+    ok = False
+    if DEB_UPDATER_PATH.is_file():
+        try:
+            proc = subprocess.run(
+                ["sudo", "-n", str(DEB_UPDATER_PATH), "check"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if proc.returncode == 0:
+                payload = json.loads(proc.stdout)
+                ok = bool(payload.get("available"))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            ok = False
+    _updater_cache.update(at=now, ok=ok)
+    return ok
+
+
 def fetch(force: bool = False) -> dict:
-    url = channel_url()
-    if not force and _cache.get("url") == url and time.time() - _cache.get("at", 0) < CACHE_SECONDS:
+    urls = candidate_channels()
+    primary = urls[0]
+    if not force and _cache.get("url") == primary and time.time() - _cache.get("at", 0) < CACHE_SECONDS:
         return _cache["manifest"]
-    request = Request(
-        url, headers={"User-Agent": "onecat-studio-ota/1", "Cache-Control": "no-cache"}
-    )
-    with urlopen(request, timeout=5) as response:
-        manifest = protocol.verify(protocol.parse_manifest(response.read(65537)))
+
+    last_error: Exception | None = None
+    manifest: dict | None = None
+    chosen_url = primary
+    for url in urls:
+        try:
+            request = Request(
+                url, headers={"User-Agent": "onecat-studio-ota/2", "Cache-Control": "no-cache"}
+            )
+            with urlopen(request, timeout=5) as response:
+                manifest = protocol.verify(protocol.parse_manifest(response.read(65537)))
+                chosen_url = url
+                break
+        except (OSError, ValueError, KeyError) as exc:
+            last_error = exc
+            continue
+    if manifest is None:
+        raise last_error or OSError("Unable to reach any update channel")
+
     ledger_path = updates_root() / "channel-history.json"
     with (updates_root() / "channel.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         ledger = json.loads(ledger_path.read_text()) if ledger_path.exists() else {}
-        previous = ledger.get(url, {})
+        previous = ledger.get(primary, {})
         identity = protocol.release_id(manifest)
         if manifest["sequence"] < previous.get("sequence", 0):
             raise ValueError("The update channel returned an older release")
@@ -124,9 +191,10 @@ def fetch(force: bool = False) -> dict:
             "release_id"
         ):
             raise ValueError("An existing release was changed; publish a new sequence")
-        ledger[url] = {"sequence": manifest["sequence"], "release_id": identity}
+        ledger[primary] = {"sequence": manifest["sequence"], "release_id": identity}
         protocol.atomic_json(ledger_path, ledger)
-    _cache.update(url=url, at=time.time(), manifest=manifest)
+
+    _cache.update(url=primary, at=time.time(), manifest=manifest, source_url=chosen_url)
     return manifest
 
 
@@ -139,10 +207,29 @@ def busy_reason() -> str | None:
 def check(force: bool = False) -> dict:
     current = deployment()
     is_deb = current["mode"] == "deb"
+    updater_ok = deb_updater_available(force=force) if is_deb else True
+    supported = protocol.supported_host() and (updater_ok if is_deb else True)
+    blocked = busy_reason()
+    if is_deb and not updater_ok:
+        blocked = (
+            "未检测到系统升级助手，请通过新版 .deb 重新安装以启用在线升级 / "
+            "System updater helper not installed; install the newer .deb once to enable OTA"
+        )
     result = {
         "current": current["version"],
+        "current_display": _short_version(current["version"]),
         "deployment": current,
         "latest": None,
+        "latest_display": None,
+        "display_name": None,
+        "headline": None,
+        "highlights": [],
+        "compatibility_note": None,
+        "deb_version": None,
+        "package_format": "deb" if is_deb else "tar.gz",
+        "channel": channel_url(),
+        "source_host": _host_label(_cache.get("source_url") or channel_url()),
+        "mirrors": [],
         "available": False,
         "release_id": None,
         "notes": "",
@@ -151,23 +238,32 @@ def check(force: bool = False) -> dict:
         "verified": False,
         "status": read_status(),
         "error": None,
-        "blocked_reason": (
-            "当前通过 Ubuntu .deb 安装，请下载新版 .deb 或使用 apt 升级 / "
-            "Managed by Ubuntu .deb package; upgrade via apt or a newer .deb release"
-            if is_deb
-            else busy_reason()
-        ),
-        "supported": protocol.supported_host() and not is_deb,
+        "blocked_reason": blocked,
+        "supported": supported,
+        "updater_available": updater_ok,
     }
-    if is_deb and not db.settings().get("update_channel"):
-        return result
     try:
         manifest = fetch(force)
+        pkg_fmt = manifest.get("package_format", "tar.gz")
+        compatible_pkg = (pkg_fmt == "deb") if is_deb else (pkg_fmt != "deb")
+        available = (
+            compatible_pkg
+            and manifest["sequence"] > current["sequence"]
+            and manifest["version"] != current["version"]
+        )
         result.update(
             latest=manifest["version"],
+            latest_display=_short_version(manifest["version"]),
+            display_name=manifest.get("display_name") or f"1Cat Studio {_short_version(manifest['version'])}",
+            headline=manifest.get("headline") or "",
+            highlights=manifest.get("highlights") if isinstance(manifest.get("highlights"), list) else [],
+            compatibility_note=manifest.get("compatibility_note") or "",
+            deb_version=manifest.get("deb_version"),
+            package_format=pkg_fmt,
+            source_host=_host_label(_cache.get("source_url") or manifest["url"]),
+            mirrors=manifest.get("mirrors") or [],
             release_id=protocol.release_id(manifest),
-            available=manifest["sequence"] > current["sequence"]
-            and manifest["version"] != current["version"],
+            available=available,
             notes=manifest.get("notes", ""),
             size=manifest["size"],
             published=manifest.get("release_date"),
@@ -182,22 +278,85 @@ def systemd_quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
 
 
+def _start_deb_ota(manifest: dict, current: dict, *, port: int) -> dict:
+    if not deb_updater_available(force=True):
+        raise ValueError(
+            "未检测到系统升级助手，请通过新版 .deb 安装一次以开启在线 OTA / "
+            "Deb OTA updater helper is unavailable"
+        )
+    if manifest.get("package_format") != "deb":
+        raise ValueError("当前更新通道未提供 .deb 安装包 / Update channel does not provide a .deb package")
+    root = updates_root()
+    with (root / "request.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        old = read_status()
+        if old.get("stage") and old["stage"] not in TERMINAL:
+            raise ValueError("已有系统更新正在进行中 / A Studio update is already in progress")
+        operation = uuid.uuid4().hex
+        work = root / "operations" / operation
+        work.mkdir(parents=True, exist_ok=True, mode=0o750)
+        manifest_path = work / "release.json"
+        protocol.atomic_json(manifest_path, manifest)
+        os.chmod(manifest_path, 0o644)
+        listen_port = int(os.environ.get("ONECAT_STUDIO_PORT") or os.environ.get("ONECAT_STUDIO_LISTEN_PORT") or port or 8888)
+        write_status(
+            stage="queued",
+            version=manifest["version"],
+            previous_version=current["version"],
+            operation=operation,
+            ok=None,
+            release_id=protocol.release_id(manifest),
+            source_host=_host_label(manifest["url"]),
+            percent=0.0,
+            started_at=time.time(),
+        )
+        proc = subprocess.run(
+            [
+                "sudo",
+                "-n",
+                str(DEB_UPDATER_PATH),
+                "start",
+                "--manifest",
+                str(manifest_path),
+                "--state",
+                str(state_root()),
+                "--operation",
+                operation,
+                "--port",
+                str(listen_port),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()[:300] or "Failed to launch system updater"
+            write_status(
+                stage="failed",
+                version=manifest["version"],
+                previous_version=current["version"],
+                operation=operation,
+                ok=False,
+                detail=detail,
+            )
+            raise ValueError("无法启动系统升级服务：" + detail)
+        return {"version": manifest["version"], "operation": operation, "mode": "deb"}
+
+
 def start(manifest: dict, *, port: int, switch_to_release: bool = False) -> dict:
     manifest = protocol.verify(manifest)
     if not protocol.supported_host():
         raise ValueError("OTA currently supports Linux x86_64")
     current = deployment()
-    if current["mode"] == "deb":
-        raise ValueError(
-            "当前由 Ubuntu DEB 包安装，请通过新版本 .deb 或 apt 升级 / "
-            "Installed via Ubuntu .deb package; upgrade using apt or the new .deb package"
-        )
-    if current["mode"] == "source" and not switch_to_release:
-        raise ValueError("Confirm switching from source to a published release")
     if manifest["version"] == current["version"] or manifest["sequence"] <= current["sequence"]:
         raise ValueError("This release is already installed or older than the running release")
     if reason := busy_reason():
         raise ValueError(reason)
+    if current["mode"] == "deb":
+        return _start_deb_ota(manifest, current, port=port)
+    if current["mode"] == "source" and not switch_to_release:
+        raise ValueError("Confirm switching from source to a published release")
     root = updates_root()
     with (root / "request.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -265,6 +424,7 @@ def start(manifest: dict, *, port: int, switch_to_release: bool = False) -> dict
         write_status(
             stage="queued",
             version=manifest["version"],
+            previous_version=current["version"],
             operation=operation,
             ok=None,
             release_id=protocol.release_id(manifest),

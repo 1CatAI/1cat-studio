@@ -380,12 +380,19 @@ export function Shell() {
       })}
     </nav>
   );
+  const { data: updateInfo } = useQuery<{ available?: boolean; latest_display?: string | null }>("/api/updates");
+  const hasStudioUpdate = !!updateInfo?.available;
   const accountItems = (
     <>
       <DropdownMenu.Item asChild>
         <Link to="/settings">
           <Settings size={17} />
-          {t("设置", "Settings")}
+          <span>{t("设置", "Settings")}</span>
+          {hasStudioUpdate && (
+            <span className="oc-update-menu-pill">
+              {updateInfo?.latest_display ? `v${updateInfo.latest_display}` : t("新版本", "New")}
+            </span>
+          )}
         </Link>
       </DropdownMenu.Item>
       <DropdownMenu.Item asChild>
@@ -422,6 +429,7 @@ export function Shell() {
           aria-label={t("设置与账户", "Settings and account")}
         >
           {mobileOpen ? <UserRound size={20} strokeWidth={1.7} /> : <Settings size={20} strokeWidth={1.7} />}
+          {hasStudioUpdate && <i className="oc-update-dot" aria-label={t("有可用更新", "Update available")} />}
         </button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>

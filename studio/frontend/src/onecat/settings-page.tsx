@@ -127,13 +127,14 @@ export function SettingsPage() {
     >
       <nav className="oc-settings-nav" aria-label={t("设置分类", "Settings sections")}>
         {[
+          ["updates", t("软件更新", "Software update")],
           ["appearance", t("外观", "Appearance")], ["models", t("模型与环境", "Models and runtimes")],
           ["log-analysis", t("日志分析", "Log analysis")],
           ["policy", t("服务策略", "Service policy")], ["data", t("数据维护", "Data")],
-          ["updates", t("Studio 更新", "Studio updates")],
         ].map(([id, label]) => <a key={id} href={"#settings-" + id}>{label}</a>)}
       </nav>
       <ErrorNotice error={error} />
+      <StudioUpdates saving={Object.keys(pending).length > 0} />
       {settings && (
         <>
           <div className="oc-panel" id="settings-appearance">
@@ -278,7 +279,6 @@ export function SettingsPage() {
         </>
       )}
       <GPUControls showWhen="incomplete" />
-      <StudioUpdates saving={Object.keys(pending).length > 0} />
       <div className="oc-panel" id="settings-data">
         <h2>{t("备份与诊断", "Backup and diagnostics")}</h2>
         <p className="oc-muted">

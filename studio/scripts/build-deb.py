@@ -43,7 +43,10 @@ ONECAT_STUDIO_HOME=/var/lib/onecat-studio-data
 ONECAT_DOMESTIC_MIRRORS=1
 
 # Optional: domestic signed runtime catalog URL (leave empty to use GitHub API directly)
-# ONECAT_RUNTIME_CATALOG_URL=http://211.154.19.149:8089/onecat/runtimes/index.json
+# ONECAT_RUNTIME_CATALOG_URL=http://45.192.107.73:8089/onecat/runtimes/index.json
+
+# Optional: override OTA software update channel (default: Hong Kong primary + Germany mirror)
+# ONECAT_UPDATE_CHANNEL=http://45.192.107.73:8089/onecat/studio/latest.json
 
 # Optional: HTTPS download proxy prefix for GitHub release wheels (empty = direct)
 # ONECAT_RUNTIME_RELEASE_PROXY=https://ghfast.top
@@ -198,6 +201,28 @@ if [[ -f "$OPT_ROOT/scripts/configure-gpu-helper.py" ]]; then
     echo "1Cat Studio: GPU control helper setup skipped (no NVIDIA driver detected yet)."
 fi
 
+# 3b. Install root-owned signed .deb OTA updater helper & pinned public keys
+if [[ -f "$OPT_ROOT/scripts/onecat-studio-updater.py" ]]; then
+  install -d -m 0755 -o root -g root /usr/local/libexec /etc/onecat-studio
+  install -m 0755 -o root -g root "$OPT_ROOT/scripts/onecat-studio-updater.py" /usr/local/libexec/onecat-studio-updater
+  if [[ -f "$OPT_ROOT/studio/backend/onecat/data/update-keys.json" ]]; then
+    install -m 0644 -o root -g root "$OPT_ROOT/studio/backend/onecat/data/update-keys.json" /etc/onecat-studio/update-keys.json
+  fi
+  SUDOERS_TMP=$(mktemp)
+  cat > "$SUDOERS_TMP" << "SUDOERS_EOF"
+# Bounded passwordless access for 1Cat Studio signed .deb OTA updater.
+onecat ALL=(root) NOPASSWD: /usr/local/libexec/onecat-studio-updater *
+SUDOERS_EOF
+  chmod 0440 "$SUDOERS_TMP"
+  if command -v visudo >/dev/null 2>&1 && visudo -cf "$SUDOERS_TMP" >/dev/null 2>&1; then
+    mv "$SUDOERS_TMP" /etc/sudoers.d/onecat-studio-updater
+    chown root:root /etc/sudoers.d/onecat-studio-updater
+    chmod 0440 /etc/sudoers.d/onecat-studio-updater
+  else
+    rm -f "$SUDOERS_TMP"
+  fi
+fi
+
 # 4. Enable and start systemd service when systemd is active
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   systemctl daemon-reload || true
@@ -237,8 +262,10 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
 fi
 
 if [[ "${1:-}" == "purge" ]]; then
-  rm -f /etc/sudoers.d/onecat-studio /etc/apparmor.d/onecat-studio-agent \
-        /usr/local/libexec/onecat-gpu-helper /usr/local/libexec/onecat-agent-bwrap
+  rm -f /etc/sudoers.d/onecat-studio /etc/sudoers.d/onecat-studio-updater \
+        /etc/apparmor.d/onecat-studio-agent \
+        /usr/local/libexec/onecat-gpu-helper /usr/local/libexec/onecat-agent-bwrap \
+        /usr/local/libexec/onecat-studio-updater
   rm -rf /etc/onecat-studio
   echo "1Cat Studio purged. Model/runtime data in /var/lib/onecat-studio-data was kept; remove manually if desired."
 fi
@@ -385,6 +412,13 @@ def stage_deb_tree(bundle_dir: Path, pkg_root: Path, *, arch: str = "amd64") -> 
     run_path = opt_dir / "run"
     run_path.write_text(RUN_SCRIPT)
     run_path.chmod(0o755)
+
+    updater_src = STUDIO / "scripts" / "onecat-studio-updater.py"
+    if updater_src.is_file():
+        updater_dst = opt_dir / "scripts" / "onecat-studio-updater.py"
+        updater_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(updater_src, updater_dst)
+        updater_dst.chmod(0o755)
 
     cli_path = pkg_root / "usr" / "bin" / "onecat-studio"
     cli_path.parent.mkdir(parents=True, exist_ok=True)

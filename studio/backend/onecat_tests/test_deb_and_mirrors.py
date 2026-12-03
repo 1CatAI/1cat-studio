@@ -197,7 +197,12 @@ def test_build_deb_stages_and_packs_valid_archive(tmp_path):
     assert b"data.tar." in raw
 
 
-def test_updates_detects_deb_mode_and_blocks_user_ota(tmp_path, monkeypatch):
+def test_updates_deb_mode_ota_with_signed_manifest_and_helper_gate(tmp_path, monkeypatch):
+    import base64
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+    from onecat import update_protocol as protocol
+
     fake_opt = tmp_path / "onecat-studio"
     fake_opt.mkdir()
     (fake_opt / "manifest.json").write_text(
@@ -213,17 +218,59 @@ def test_updates_detects_deb_mode_and_blocks_user_ota(tmp_path, monkeypatch):
     monkeypatch.setattr(updates, "APP_ROOT", fake_opt)
     assert updates.deployment()["mode"] == "deb"
     assert updates.deployment()["version"] == "0.5.2-abcdef1234"
-    # check() should return immediately in deb mode without network I/O
-    monkeypatch.setattr(
-        updates,
-        "fetch",
-        lambda force=False: (_ for _ in ()).throw(AssertionError("deb check must not fetch OTA channel")),
-    )
+
+    # Build a freshly signed .deb OTA manifest
+    priv = Ed25519PrivateKey.generate()
+    pub_b64 = base64.b64encode(
+        priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    ).decode()
+    manifest = {
+        "format": protocol.FORMAT,
+        "package_format": "deb",
+        "channel": "stable",
+        "version": "0.5.3-1234567890",
+        "deb_version": "0.5.3+200.1234567890",
+        "display_name": "1Cat Studio 0.5.3",
+        "headline": "ColorOS 风格系统更新与动态显存预估",
+        "highlights": [{"category": "系统升级", "icon": "sparkles", "title": "一键远程 OTA", "items": ["断点续传", "自动回滚"]}],
+        "source_commit": "a" * 40,
+        "sequence": 200,
+        "url": "http://45.192.107.73:8089/onecat/studio/onecat-studio_0.5.3.deb",
+        "mirrors": ["http://156.226.174.161:8089/onecat/studio/onecat-studio_0.5.3.deb"],
+        "sha256": "b" * 64,
+        "size": 310_000_000,
+        "unpacked_size": 860_000_000,
+        "target": "linux-x86_64",
+        "min_updater": 1,
+        "key_id": "test-key",
+        "release_date": "2026-12-03T05:00:00Z",
+        "notes": "Test notes",
+    }
+    manifest["signature"] = base64.b64encode(priv.sign(protocol.canonical(manifest))).decode()
+    verified = protocol.verify(manifest, keys={"test-key": pub_b64})
+    assert verified["package_format"] == "deb"
+
+    monkeypatch.setattr(updates, "fetch", lambda force=False: verified)
+    monkeypatch.setattr(updates.protocol, "supported_host", lambda: True)
+
+    # Without updater helper installed, OTA is clearly blocked
+    monkeypatch.setattr(updates, "deb_updater_available", lambda force=False: False)
+    info_no_helper = updates.check(force=True)
+    assert info_no_helper["supported"] is False
+    assert info_no_helper["available"] is True
+    assert info_no_helper["verified"] is True
+    assert ".deb" in (info_no_helper["blocked_reason"] or "")
+
+    # With updater helper installed, OTA is fully enabled
+    monkeypatch.setattr(updates, "deb_updater_available", lambda force=False: True)
     info = updates.check(force=True)
-    assert info["supported"] is False
-    assert info["error"] is None
-    assert info["deployment"]["mode"] == "deb"
-    assert ".deb" in (info["blocked_reason"] or "")
+    assert info["supported"] is True
+    assert info["available"] is True
+    assert info["latest_display"] == "0.5.3"
+    assert info["current_display"] == "0.5.2"
+    assert info["headline"] == "ColorOS 风格系统更新与动态显存预估"
+    assert len(info["highlights"]) == 1
+    assert info["blocked_reason"] is None
 
 
 def test_parse_release_detects_pep440_plus_cu128_without_prose_cuda():

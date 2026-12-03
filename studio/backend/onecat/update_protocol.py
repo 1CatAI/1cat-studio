@@ -97,7 +97,16 @@ def verify(manifest: dict, keys: dict | None = None) -> dict:
         raise ValueError("Unsupported update platform")
     if manifest.get("channel") not in {"stable", "preview"}:
         raise ValueError("Unknown update channel")
+    pkg_fmt = manifest.get("package_format", "tar.gz")
+    if pkg_fmt not in {"tar.gz", "deb"}:
+        raise ValueError("Unsupported update package format")
     validate_url(manifest.get("url", ""))
+    mirrors = manifest.get("mirrors")
+    if mirrors is not None:
+        if not isinstance(mirrors, list) or any(not isinstance(u, str) for u in mirrors):
+            raise ValueError("Invalid update mirrors list")
+        for mirror_url in mirrors:
+            validate_url(mirror_url)
     return manifest
 
 
