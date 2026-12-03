@@ -53,11 +53,13 @@ export function Page({
   title,
   description,
   action,
+  className = "",
   children,
 }: {
   title: string;
   description?: string;
   action?: ReactNode;
+  className?: string;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLElement>(null);
@@ -96,9 +98,9 @@ export function Page({
   const { enabled } = useInterfaceMotion();
   return (
     <motion.section
-      className="oc-page"
+      className={`oc-page ${className}`.trim()}
       ref={ref}
-      initial={enabled ? { opacity: 0, y: 10 } : false}
+      initial={enabled ? { opacity: 0, y: 8 } : false}
       animate={{ opacity: 1, y: 0 }}
       transition={enabled ? SPRING.gentle : { duration: 0 }}
     >

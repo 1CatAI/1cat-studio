@@ -49,8 +49,8 @@
 .perf-fresh.online i { background: #32d74b; box-shadow: 0 0 0 4px rgb(50 215 75 / 0.16); }
 .perf-signal-body { display: grid; grid-template-columns: minmax(140px, .31fr) minmax(0, 1fr); gap: 24px; align-items: center; margin-top: 12px; }
 .perf-metrics > span, .perf-decode > span, .perf-limit { font-size: 12px; color: #bdcec3; }
-.perf-metrics > strong { display: block; font-family: 'Space Grotesk Variable',Inter,sans-serif; font-size: clamp(44px,6.2cqw,78px); line-height: 1.05; font-weight: 540; letter-spacing: -.065em; margin: 3px 0 5px; }
-.perf-metrics strong small { font-size: .31em; font-weight: 450; letter-spacing: 0; color: #c7ddcc; }
+.perf-metrics > strong { display: inline-flex; align-items: baseline; gap: 5px; font-family: 'Space Grotesk Variable',Inter,sans-serif; font-size: clamp(44px,6.2cqw,74px); line-height: 1.05; font-weight: 560; letter-spacing: -.05em; margin: 4px 0 6px; }
+.perf-metrics strong small { font-size: .32em; font-weight: 500; letter-spacing: 0; color: rgb(245 245 247 / 0.65); }
 .perf-decode { margin-top: 17px; border-top: 1px solid #ffffff20; padding-top: 12px; display: grid; gap: 2px; }
 .perf-decode b { font-size: 15px; font-weight: 520; }
 .perf-plot { min-width: 0; }
@@ -71,9 +71,18 @@
 .perf-board-name small, .perf-board-toggle small, .perf-temp { color: var(--muted-foreground); font-size: 11px; }
 .perf-temp { display: flex; align-items: center; gap: 3px; }
 .perf-memory { display: grid; gap: 5px; }
-.perf-track { height: 4px; border-radius: 5px; background: var(--border); overflow: hidden; }
-.perf-track i { display: block; height: 100%; border-radius: inherit; background: var(--muted-foreground); transition: width .22s; }
-.selected .perf-track i { background: var(--oc-accent-text); }
+.perf-track { height: 5px; border-radius: 999px; background: var(--secondary); overflow: hidden; }
+.perf-track i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--oc-success), color-mix(in srgb, var(--primary) 85%, var(--oc-success)));
+  will-change: transform;
+  transition: transform 360ms var(--oc-motion-ease);
+}
+.selected .perf-track i { background: var(--primary); }
 .perf-disclose { transition: transform .18s; }
 .selected .perf-disclose { transform: rotate(180deg); }
 .perf-board-detail { display: flex; gap: 8px 22px; flex-wrap: wrap; padding: 0 22px 14px; font-size: 11px; color: var(--muted-foreground); animation: perf-in .18s ease-out; }

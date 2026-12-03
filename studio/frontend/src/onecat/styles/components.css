@@ -54,9 +54,7 @@
   margin: 18px 0;
   background: var(--card);
   box-shadow: var(--oc-shadow-card), var(--oc-surface-specular);
-  transition:
-    box-shadow 260ms var(--oc-motion-ease),
-    border-color 220ms var(--oc-motion-ease);
+  contain: layout style;
 }
 .oc-field {
   display: flex;
@@ -141,15 +139,50 @@
   font-weight: 400;
 }
 .oc-field select,
-select.oc-select {
+select.oc-select,
+.oc-page select,
+.oc-dialog select {
   width: 100%;
   min-width: 0;
-  height: 38px;
+  height: 40px;
+  appearance: none;
+  -webkit-appearance: none;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--background);
+  border-radius: 12px;
+  background-color: var(--card);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238e8e93' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 15px 15px;
   color: var(--foreground);
-  padding: 6px 10px;
+  padding: 6px 36px 6px 13px;
+  font-size: 13.5px;
+  font-weight: 480;
+  cursor: pointer;
+  transition:
+    border-color 180ms var(--oc-motion-ease),
+    background-color 180ms var(--oc-motion-ease);
+}
+.dark .oc-field select,
+.dark select.oc-select,
+.dark .oc-page select,
+.dark .oc-dialog select {
+  background-color: rgb(255 255 255 / 0.05);
+  border-color: rgb(255 255 255 / 0.11);
+}
+.oc-field select:hover,
+select.oc-select:hover,
+.oc-page select:hover,
+.oc-dialog select:hover {
+  border-color: color-mix(in srgb, var(--foreground) 22%, var(--border));
+}
+.oc-field select:focus-visible,
+select.oc-select:focus-visible,
+.oc-page select:focus-visible,
+.oc-dialog select:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--primary) 60%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 13%, transparent);
 }
 .oc-toggle-row {
   display: flex;
@@ -291,9 +324,7 @@ select.oc-select {
   flex: none;
   border-top: 1px solid var(--border);
   padding: 14px 24px;
-  background: color-mix(in srgb, var(--card) 84%, var(--background));
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  background: var(--card);
   display: flex;
   align-items: center;
   justify-content: space-between;

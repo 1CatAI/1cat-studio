@@ -140,11 +140,9 @@ export function VramMeter({
   }
 
   return (
-    <motion.div
+    <div
       className="oc-panel oc-vram-panel"
       data-status={safeEst.status}
-      layout
-      transition={barTransition}
     >
       <div className="oc-vram-hero">
         <div className="oc-vram-readout">
@@ -180,10 +178,11 @@ export function VramMeter({
                   data-active={active || undefined}
                 >
                   <motion.i
+                    style={{ height: "100%", transformOrigin: "bottom center" }}
                     animate={{
-                      height: active
-                        ? `${Math.min(100, usedBasePct + kvPct)}%`
-                        : "0%",
+                      scaleY: active
+                        ? Math.min(1, (usedBasePct + kvPct) / 100)
+                        : 0,
                     }}
                     transition={barTransition}
                   />
@@ -292,6 +291,6 @@ export function VramMeter({
           <span>{t(safeEst.advice_zh, safeEst.advice_en)}</span>
         </div>
       )}
-    </motion.div>
+    </div>
   );
 }

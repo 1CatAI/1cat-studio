@@ -99,65 +99,45 @@ const STEP_INDEX: Record<string, number> = {
   installed: 4,
 };
 
-/** Editorial silk-ribbon artwork inspired by ColorOS 17 Living Flow. */
+/** Editorial luminous silk-ribbon artwork inspired by ColorOS 17 Living Flow (GPU-composited, zero jagged seams). */
 function SilkHeroArt() {
   return (
-    <svg
-      className="oc-ota-silk-svg"
-      viewBox="0 0 960 400"
-      preserveAspectRatio="xMidYMid slice"
-      aria-hidden="true"
-    >
-      <defs>
-        <linearGradient id="oc-silk-bg" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#1b1c48" />
-          <stop offset="52%" stopColor="#2c2459" />
-          <stop offset="100%" stopColor="#1b1734" />
-        </linearGradient>
-        <linearGradient id="oc-silk-warm" x1="0%" y1="100%" x2="100%" y2="0%">
-          <stop offset="0%" stopColor="#ff4d1a" />
-          <stop offset="55%" stopColor="#ff7b3b" />
-          <stop offset="100%" stopColor="#ffb380" stopOpacity="0.92" />
-        </linearGradient>
-        <linearGradient id="oc-silk-violet" x1="15%" y1="0%" x2="85%" y2="100%">
-          <stop offset="0%" stopColor="#a78bfa" stopOpacity="0.82" />
-          <stop offset="52%" stopColor="#7c5ce6" stopOpacity="0.62" />
-          <stop offset="100%" stopColor="#ff6a33" stopOpacity="0.88" />
-        </linearGradient>
-        <linearGradient id="oc-silk-sheen" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.28" />
-          <stop offset="48%" stopColor="#c4b5fd" stopOpacity="0.08" />
-          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
-        </linearGradient>
-        <radialGradient id="oc-silk-glow" cx="50%" cy="62%" r="58%">
-          <stop offset="0%" stopColor="#ff8c5a" stopOpacity="0.32" />
-          <stop offset="55%" stopColor="#7c5ce6" stopOpacity="0.14" />
-          <stop offset="100%" stopColor="#1b1734" stopOpacity="0" />
-        </radialGradient>
-      </defs>
-      <rect width="960" height="400" fill="url(#oc-silk-bg)" />
-      <rect width="960" height="400" fill="url(#oc-silk-glow)" />
-      <g className="oc-ota-silk-layer-1">
+    <div className="oc-ota-silk-canvas" aria-hidden="true">
+      <div className="oc-ota-silk-mesh oc-ota-silk-mesh-a" />
+      <div className="oc-ota-silk-mesh oc-ota-silk-mesh-b" />
+      <div className="oc-ota-silk-mesh oc-ota-silk-mesh-c" />
+      <svg
+        className="oc-ota-silk-arc"
+        viewBox="0 0 960 400"
+        preserveAspectRatio="xMidYMid slice"
+      >
+        <defs>
+          <linearGradient id="oc-rim-warm" x1="0%" y1="100%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#ff884d" stopOpacity="0" />
+            <stop offset="42%" stopColor="#ffb48a" stopOpacity="0.62" />
+            <stop offset="76%" stopColor="#e9d5ff" stopOpacity="0.34" />
+            <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id="oc-rim-cool" x1="100%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stopColor="#ffffff" stopOpacity="0" />
+            <stop offset="50%" stopColor="#c4b5fd" stopOpacity="0.4" />
+            <stop offset="100%" stopColor="#ff7b47" stopOpacity="0" />
+          </linearGradient>
+        </defs>
         <path
-          d="M-80,420 C60,160 280,145 480,295 C640,415 800,260 1040,120 L1040,440 L-80,440 Z"
-          fill="url(#oc-silk-warm)"
-          opacity="0.9"
+          d="M-40,388 C170,190 420,168 625,282 C755,355 865,245 1010,95"
+          fill="none"
+          stroke="url(#oc-rim-warm)"
+          strokeWidth="1.6"
         />
-      </g>
-      <g className="oc-ota-silk-layer-2">
         <path
-          d="M-60,390 C130,310 310,60 565,55 C760,52 885,175 1030,360 L1030,440 L-60,440 Z"
-          fill="url(#oc-silk-violet)"
-          opacity="0.72"
+          d="M90,415 C280,145 520,38 920,12"
+          fill="none"
+          stroke="url(#oc-rim-cool)"
+          strokeWidth="1.2"
         />
-      </g>
-      <g className="oc-ota-silk-layer-3">
-        <path
-          d="M210,430 C320,165 540,15 840,-20 L1020,-20 L1020,245 C780,210 560,290 420,430 Z"
-          fill="url(#oc-silk-sheen)"
-        />
-      </g>
-    </svg>
+      </svg>
+    </div>
   );
 }
 
@@ -220,15 +200,21 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
   const sawRestart = useRef(false);
 
   const release = checked || query.data;
+  const [pollMs, setPollMs] = useState(15000);
   const progress = useQuery<{
     current: string;
     status: Status;
     blocked_reason: string | null;
-  }>("/api/updates/progress", 1000);
+  }>("/api/updates/progress", pollMs);
 
   const status = progress.data?.status;
   const stage = status?.stage;
   const busy = starting || (!!stage && !TERMINAL.has(stage));
+
+  // Poll at 1Hz only during active OTA; stay quiet (15s) when idle to prevent unnecessary renders.
+  useEffect(() => {
+    setPollMs(busy || reconnecting ? 1000 : 15000);
+  }, [busy, reconnecting]);
   const currentVersion = progress.data?.current || release?.current || "—";
   const currentShort = shortVersion(currentVersion);
   const latestVersion = release?.latest || null;
@@ -407,11 +393,7 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
   return (
     <section className="oc-ota-shell" id="settings-updates" data-state={cardMode}>
       {/* 1. Clean ColorOS 17-inspired Silk Hero Poster */}
-      <motion.div
-        className="oc-ota-hero"
-        layout
-        transition={cardTransition}
-      >
+      <div className="oc-ota-hero">
         <SilkHeroArt />
 
         <motion.button
@@ -447,7 +429,7 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
               : t("超流畅，更懂你", "Fluid intelligence, local by design")}
           </p>
         </div>
-      </motion.div>
+      </div>
 
       {/* 2. Single Unified Morphing Status Card (ColorOS 17 signature pattern) */}
       <motion.div

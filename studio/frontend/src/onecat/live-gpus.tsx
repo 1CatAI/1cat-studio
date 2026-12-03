@@ -101,7 +101,9 @@ export function LiveGPUs({changes, devices, pending}: Props) {
             {t("显存","VRAM")}{" "}
             {memory != null ? <SpringNumber value={Math.round(memory * 100)} suffix="%" /> : "—%"}
           </small>
-          <span className="perf-track"><i style={{width: (memory == null ? 0 : Math.min(100, memory * 100)) + "%"}}/></span>
+          <span className="perf-track">
+            <i style={{ transform: `scaleX(${memory == null ? 0 : Math.max(0, Math.min(1, memory))})` }} />
+          </span>
         </span>
         <ChevronDown size={16} className="perf-disclose"/>
       </button>

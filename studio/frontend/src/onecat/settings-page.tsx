@@ -3,9 +3,13 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   Download,
+  Monitor,
+  Moon,
   PackageOpen,
   FileDown,
+  Sun,
 } from "lucide-react";
+import { Segments } from "./motion";
 import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
 import { Switch } from "@/onecat/ui";
@@ -121,7 +125,7 @@ export function SettingsPage() {
   return (
     <Page
       title={t("设置", "Settings")}
-
+      className="oc-settings-page"
     >
       <nav className="oc-settings-nav" aria-label={t("设置分类", "Settings sections")}>
         {[
@@ -138,26 +142,54 @@ export function SettingsPage() {
         <>
           <div className="oc-panel" id="settings-appearance">
             <h2>{t("外观与交互", "Appearance and interaction")}</h2>
-            <div className="oc-form-grid">              <Field label={t("界面语言", "Language")}>
-                <select
-                  value={settings.locale}
-                  onChange={e => change("locale", e.target.value as Settings["locale"])}
-                >
-                  <option value="zh-CN">简体中文</option>
-                  <option value="en">English</option>
-                </select>
-              </Field>
-              <Field label={t("主题", "Appearance")}>
-                <select
-                  value={settings.theme}
-                  onChange={e => change("theme", e.target.value as Settings["theme"])}
-                >
-                  <option value="system">{t("跟随系统", "System")}</option>
-                  <option value="light">{t("浅色", "Light")}</option>
-                  <option value="dark">{t("深色", "Dark")}</option>
-                </select>
-              </Field>
-</div>
+            <div className="oc-appearance-rows">
+              <div className="oc-appearance-row">
+                <div>
+                  <strong>{t("外观主题", "Appearance")}</strong>
+                  <small>{t("切换深浅色界面或跟随系统设置", "Switch light, dark, or match your system")}</small>
+                </div>
+                <Segments className="oc-appearance-seg" role="radiogroup" aria-label={t("主题", "Appearance")}>
+                  {([
+                    ["system", t("跟随系统", "System"), Monitor],
+                    ["light", t("浅色", "Light"), Sun],
+                    ["dark", t("深色", "Dark"), Moon],
+                  ] as const).map(([value, label, Icon]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={settings.theme === value}
+                      onClick={() => change("theme", value)}
+                    >
+                      <Icon size={14} aria-hidden="true" />
+                      {label}
+                    </button>
+                  ))}
+                </Segments>
+              </div>
+              <div className="oc-appearance-row">
+                <div>
+                  <strong>{t("界面语言", "Language")}</strong>
+                  <small>{t("即时切换工作台显示语言", "Switch workspace display language")}</small>
+                </div>
+                <Segments className="oc-appearance-seg" role="radiogroup" aria-label={t("界面语言", "Language")}>
+                  {([
+                    ["zh-CN", "简体中文"],
+                    ["en", "English"],
+                  ] as const).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={settings.locale === value}
+                      onClick={() => change("locale", value)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </Segments>
+              </div>
+            </div>
           </div>
           <LogAnalysisSettings />
       <div className="oc-panel" id="settings-runtimes">

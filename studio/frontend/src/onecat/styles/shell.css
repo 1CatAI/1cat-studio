@@ -409,8 +409,9 @@ textarea {
   inset: 0;
   z-index: 70;
   background: rgb(0 0 0 / 0.36);
-  backdrop-filter: blur(10px) saturate(140%);
-  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  will-change: opacity;
 }
 .oc-history-overlay {
   position: fixed;
@@ -421,10 +422,9 @@ textarea {
   max-width: calc(100vw - 96px);
   border-radius: 24px;
   border: 1px solid var(--oc-glass-border);
-  background: var(--oc-glass-bg);
-  backdrop-filter: blur(30px) saturate(180%);
-  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  background: var(--card);
   box-shadow: var(--oc-shadow-dialog), var(--oc-surface-specular);
+  will-change: transform, opacity;
 }
 .oc-history-overlay[data-state="open"],
 .oc-mobile-drawer[data-state="open"] {

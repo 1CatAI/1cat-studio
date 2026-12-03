@@ -26,7 +26,7 @@
 .oc-model-stats, .oc-model-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; color: var(--muted-foreground); margin: 16px 0; }
 .oc-model-stats > span { display: inline-flex; align-items: center; gap: 5px; }
 .oc-model-tags { gap: 6px; }
-.oc-model-tags > span { background: var(--muted); border-radius: 6px; padding: 3px 7px; overflow-wrap: anywhere; max-width: 100%; }
+.oc-model-tags > span { background: var(--secondary); border-radius: 999px; padding: 3px 10px; font-weight: 520; overflow-wrap: anywhere; max-width: 100%; }
 .oc-model-readme { border-top: 1px solid var(--border); margin-top: 24px; padding-top: 18px; min-width: 0; overflow-wrap: anywhere; }
 .oc-model-readme > h3 { display: flex; gap: 12px; justify-content: space-between; font-size: 14px; margin: 0 0 24px; }
 .oc-model-readme > h3 > span { color: var(--muted-foreground); font-size: 12px; font-weight: 400; }

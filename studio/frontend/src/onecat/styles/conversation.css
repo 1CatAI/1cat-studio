@@ -7,7 +7,7 @@
 .oc-chat-empty .oc-conversation-shell {
   flex: none;
   min-height: 0;
-  margin-top: clamp(12px, 3vh, 32px);
+  margin-top: clamp(56px, 12vh, 132px);
 }
 .oc-chat-empty .oc-conversation {
   height: auto;

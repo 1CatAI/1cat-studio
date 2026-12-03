@@ -129,14 +129,15 @@
   border-radius: 22px;
   background: var(--card);
   box-shadow: var(--oc-shadow-card), var(--oc-surface-specular);
+  contain: layout style;
+  will-change: transform;
   transition:
-    transform 280ms var(--oc-motion-spring),
-    box-shadow 260ms var(--oc-motion-ease),
-    border-color 220ms var(--oc-motion-ease);
+    transform 260ms var(--oc-motion-spring),
+    border-color 200ms var(--oc-motion-ease);
 }
 .oc-model-card:hover {
   transform: translateY(-2px);
-  box-shadow: var(--oc-shadow-float), var(--oc-surface-specular);
+  border-color: color-mix(in srgb, var(--foreground) 18%, var(--border));
 }
 .oc-model-card h2 {
   overflow-wrap: anywhere;
@@ -598,10 +599,12 @@
   gap: 6px;
 }
 .oc-support-features span {
-  font-size: 11px;
-  border-radius: 6px;
-  padding: 3px 7px;
-  background: var(--muted);
+  font-size: 11.5px;
+  font-weight: 520;
+  border-radius: 999px;
+  padding: 3px 10px;
+  background: var(--secondary);
+  color: var(--secondary-foreground);
 }
 .oc-support-footer {
   display: flex;
@@ -691,16 +694,14 @@
   flex-shrink: 0;
 }
 .oc-chat-composer {
-  padding: 10px 14px;
+  padding: 12px 14px;
   border: 1px solid var(--oc-glass-border);
   border-radius: 24px;
-  background: var(--oc-glass-bg);
-  backdrop-filter: blur(26px) saturate(180%);
-  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  background: var(--card);
   box-shadow: var(--oc-shadow-float), var(--oc-surface-specular);
   transition:
-    border-color var(--oc-motion-state) var(--oc-motion-ease),
-    box-shadow var(--oc-motion-state) var(--oc-motion-ease);
+    border-color var(--oc-motion-fast) var(--oc-motion-ease),
+    box-shadow var(--oc-motion-fast) var(--oc-motion-ease);
 }
 .oc-chat-composer textarea {
   border: 0;
@@ -1617,6 +1618,45 @@
   margin-left: 6px;
   font-weight: normal;
 }
+.oc-settings-page {
+  max-width: 860px;
+}
+.oc-appearance-rows {
+  display: flex;
+  flex-direction: column;
+  margin-top: 8px;
+}
+.oc-appearance-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 0;
+}
+.oc-appearance-row + .oc-appearance-row {
+  border-top: 1px solid var(--border);
+}
+.oc-appearance-row > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.oc-appearance-row strong {
+  font-size: 14px;
+  font-weight: 560;
+  color: var(--foreground);
+}
+.oc-appearance-row small {
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+.oc-appearance-seg .oc-segment-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .oc-settings-nav {
   display: flex;
   gap: 8px;
@@ -3299,39 +3339,81 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   margin-bottom: 20px;
 }
 
-/* 1. Editorial Silk Hero Poster (Zero badge clutter) */
+/* 1. Editorial Luminous Silk Hero Poster (ColorOS 17 Living Flow, GPU-composited) */
 .oc-ota-hero {
   position: relative;
   overflow: hidden;
-  border-radius: 24px;
-  min-height: 232px;
-  padding: 22px 24px 28px;
+  border-radius: 26px;
+  min-height: 244px;
+  padding: 24px 28px 30px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   color: #ffffff;
-  background: #1b1c48;
+  background: linear-gradient(145deg, #151436 0%, #241d52 46%, #16132b 100%);
   box-shadow: var(--oc-shadow-float), inset 0 1px 0 rgb(255 255 255 / 0.16);
+  contain: layout paint;
 }
-.oc-ota-silk-svg {
+.oc-ota-silk-canvas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.oc-ota-silk-mesh {
+  position: absolute;
+  border-radius: 50%;
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+}
+.oc-ota-silk-mesh-a {
+  width: 78%;
+  height: 175%;
+  left: -18%;
+  bottom: -95%;
+  background: radial-gradient(
+    ellipse 56% 52% at 50% 44%,
+    rgb(255 96 38 / 0.96) 0%,
+    rgb(255 128 66 / 0.72) 34%,
+    rgb(186 92 178 / 0.36) 62%,
+    transparent 78%
+  );
+  animation: oc-silk-drift-1 18s ease-in-out infinite;
+}
+.oc-ota-silk-mesh-b {
+  width: 82%;
+  height: 170%;
+  right: -18%;
+  bottom: -82%;
+  background: radial-gradient(
+    ellipse 58% 54% at 48% 48%,
+    rgb(255 110 56 / 0.88) 0%,
+    rgb(154 98 238 / 0.66) 44%,
+    rgb(74 58 168 / 0.25) 70%,
+    transparent 82%
+  );
+  animation: oc-silk-drift-2 22s ease-in-out infinite;
+}
+.oc-ota-silk-mesh-c {
+  width: 74%;
+  height: 135%;
+  left: 16%;
+  top: -68%;
+  background: radial-gradient(
+    ellipse 54% 52% at 50% 56%,
+    rgb(148 130 255 / 0.62) 0%,
+    rgb(112 90 226 / 0.34) 48%,
+    transparent 76%
+  );
+  animation: oc-silk-drift-3 26s ease-in-out infinite;
+}
+.oc-ota-silk-arc {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  pointer-events: none;
-}
-.oc-ota-silk-layer-1 {
-  transform-origin: center;
-  animation: oc-silk-drift-1 18s ease-in-out infinite;
-}
-.oc-ota-silk-layer-2 {
-  transform-origin: center;
-  animation: oc-silk-drift-2 22s ease-in-out infinite;
-}
-.oc-ota-silk-layer-3 {
-  transform-origin: center;
-  animation: oc-silk-drift-3 26s ease-in-out infinite;
+  opacity: 0.85;
 }
 .oc-ota-icon-check {
   position: absolute;
@@ -3855,17 +3937,13 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .oc-ota-silk-layer-1,
-  .oc-ota-silk-layer-2,
-  .oc-ota-silk-layer-3,
+  .oc-ota-silk-mesh,
   .oc-ota-arc-spinner,
   .oc-ota-bar-track[data-indeterminate] .oc-ota-bar-fill {
     animation: none;
   }
 }
-:root[data-ui-motion="off"] .oc-ota-silk-layer-1,
-:root[data-ui-motion="off"] .oc-ota-silk-layer-2,
-:root[data-ui-motion="off"] .oc-ota-silk-layer-3,
+:root[data-ui-motion="off"] .oc-ota-silk-mesh,
 :root[data-ui-motion="off"] .oc-ota-arc-spinner,
 :root[data-ui-motion="off"] .oc-ota-bar-track[data-indeterminate] .oc-ota-bar-fill {
   animation: none;
