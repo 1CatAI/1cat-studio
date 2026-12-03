@@ -137,7 +137,12 @@ def prepare(project: dict, task: dict) -> tuple[list[str], dict[str, str], str, 
     if not dsh_entry:
         raise ValueError("DeepSeek Harness 运行时未安装 / DeepSeek Harness runtime unavailable")
 
-    workspace = state_root() / "agent/projects" / project["id"] / "workspace"
+    custom_path = project.get("path")
+    workspace = (
+        Path(custom_path).expanduser().resolve()
+        if isinstance(custom_path, str) and custom_path.strip()
+        else state_root() / "agent/projects" / project["id"] / "workspace"
+    )
     workspace.mkdir(parents=True, exist_ok=True)
     task_root = state_root() / "agent/tasks" / task["id"] / "dsh"
     dsh_home = task_root / "home"

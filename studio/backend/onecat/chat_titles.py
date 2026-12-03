@@ -37,16 +37,29 @@ def clean_title(text):
     return line.strip(" \t#*「」『』《》“”\"'`。")[:12].rstrip()
 
 
+def _no_thinking_kwargs() -> dict:
+    try:
+        from . import engine
+        from .model_controls import thinking_kwargs
+
+        profile = engine.private_state().get("profile") or {}
+        if profile:
+            return thinking_kwargs(profile, False)
+    except Exception:
+        pass
+    return {"enable_thinking": False}
+
+
 async def generate(thread, model, question, answer):
     request = Request({"type": "http", "method": "POST", "path": "/v1/chat/completions",
                        "headers": [(b"x-onecat-thread-id", thread.encode())]})
     request._json = {
-        "model": model, "stream": False, "max_tokens": 64,
-        "chat_template_kwargs": {"enable_thinking": False},
+        "model": model, "stream": False, "max_tokens": 1024,
+        "chat_template_kwargs": _no_thinking_kwargs(),
         "messages": [
-            {"role": "system", "content": "为下面这轮对话起一个简洁具体的中文标题，目标10个字，最多12个字。保留必要的专名。只输出标题，不加引号、前缀或解释。"},
-            {"role": "user", "content": json.dumps({"用户": excerpt(question, 1600),
-                "回复": excerpt(answer, 1400)}, ensure_ascii=False)},
+            {"role": "system", "content": "用一句话总结下面对话作为简短标题（不超过12个字），保留关键专名。只输出标题本身，不要加引号、前缀或标点。"},
+            {"role": "user", "content": json.dumps({"用户": excerpt(question, 1200),
+                "回复": excerpt(answer, 1000)}, ensure_ascii=False)},
         ],
     }
     try:
@@ -58,6 +71,64 @@ async def generate(thread, model, question, answer):
             chat_store.set_title_if_empty(thread, title)
     except Exception as error:
         logger.warning("Could not summarize chat %s (%s)", thread, type(error).__name__)
+
+
+async def generate_agent(task_id: str, model: str, question: str, answer: str):
+    from . import db
+
+    request = Request({"type": "http", "method": "POST", "path": "/v1/chat/completions",
+                       "headers": [(b"x-onecat-agent-task-id", task_id.encode())]})
+    request._json = {
+        "model": model, "stream": False, "max_tokens": 1024,
+        "chat_template_kwargs": _no_thinking_kwargs(),
+        "messages": [
+            {"role": "system", "content": "用一句话总结下面任务作为简短会话标题（不超过12个字），保留关键文件名或专名。只输出标题本身，不要加引号、前缀或标点。"},
+            {"role": "user", "content": f"任务：{excerpt(question, 1000)}\n结果：{excerpt(answer, 600)}"},
+        ],
+    }
+    try:
+        response = await asyncio.wait_for(proxy.forward(request, "/v1/chat/completions", "chat_title"), 90)
+        if response.status_code != 200:
+            raise ValueError(f"HTTP {response.status_code}")
+        raw = json.loads(response.body)["choices"][0]["message"].get("content") or ""
+        title = clean_title(raw)
+        if not title:
+            return
+        record = db.get("agent_tasks", task_id)
+        if record and not record.get("title_manual"):
+            record["title"] = title
+            record["title_generated"] = True
+            db.put("agent_tasks", task_id, record)
+    except Exception as error:
+        logger.warning("Could not summarize agent task %s (%s)", task_id, type(error).__name__)
+
+
+def schedule_agent(task_id: str, model: str | None = None):
+    key = f"agent:{task_id}"
+    if key in _pending:
+        return
+    from . import db
+
+    record = db.get("agent_tasks", task_id)
+    if not record or record.get("title_generated") or record.get("title_manual"):
+        return
+    alias = model or record.get("model")
+    if not alias:
+        return
+    items = record.get("items") or []
+    question = next((it.get("text") for it in items if it.get("type") == "userMessage" and it.get("text")), None)
+    if not question:
+        return
+    answer = next(
+        (it.get("text") for it in reversed(items) if it.get("type") == "agentMessage" and it.get("text")),
+        "",
+    )
+    if not answer:
+        tools = [it.get("command") for it in items if it.get("type") == "commandExecution" and it.get("command")]
+        answer = "; ".join(tools[:4])
+    task = asyncio.create_task(generate_agent(task_id, alias, question, answer))
+    _pending[key] = task
+    task.add_done_callback(lambda _: _pending.pop(key, None))
 
 
 def schedule(thread, model=None):

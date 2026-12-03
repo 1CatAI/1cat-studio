@@ -32,12 +32,17 @@ router = APIRouter(prefix="/api/agent", dependencies=[Depends(auth.require_admin
 
 
 class NewProject(StrictModel):
-    name: str = Field(min_length=1, max_length=80)
+    name: str = Field(default="", max_length=80)
     repository: str | None = Field(default=None, max_length=200)
+    path: str | None = Field(default=None, max_length=500)
 
 
 class UpdateProject(StrictModel):
     name: str = Field(min_length=1, max_length=80)
+
+
+class UpdateTask(StrictModel):
+    title: str = Field(min_length=1, max_length=80)
 
 
 class NewTask(StrictModel):
@@ -109,6 +114,11 @@ async def status(local: bool = Depends(agent_access)):
     return result
 
 
+@router.get("/directories")
+def browse_directories(path: str | None = Query(default=None, max_length=500)):
+    return projects.browse_directories(path)
+
+
 @router.get("/projects")
 def list_projects(local: bool = Depends(agent_access)):
     all_tasks = db.all_records("agent_tasks")
@@ -130,13 +140,15 @@ def list_projects(local: bool = Depends(agent_access)):
         if not local and desktop.private_id(p["id"]):
             continue
         pid = p["id"]
+        custom_path = p.get("path")
         items.append(
             {
                 **p,
                 "task_count": counts.get(pid, 0),
                 "active": pid in active_projects,
                 "updated_at": max(float(p.get("created_at") or 0), last_updated.get(pid, 0)),
-                "workspace": str(state_root() / "agent/projects" / pid / "workspace"),
+                "external": bool(custom_path),
+                "workspace": str(custom_path) if custom_path else str(state_root() / "agent/projects" / pid / "workspace"),
             }
         )
     items.sort(key=lambda item: item.get("updated_at", 0), reverse=True)
@@ -145,7 +157,24 @@ def list_projects(local: bool = Depends(agent_access)):
 
 @router.post("/projects")
 async def create_project(data: NewProject, local: bool = Depends(agent_access)):
-    name = data.name.strip()
+    from pathlib import Path
+
+    raw_path = (data.path or "").strip() or None
+    resolved_path: Path | None = None
+    if raw_path:
+        if data.repository:
+            raise ValueError("不能同时指定本地目录与 GitHub 仓库 / Cannot combine local path and GitHub repository")
+        resolved_path = Path(raw_path).expanduser().resolve()
+        if not resolved_path.is_dir():
+            raise ValueError("目录不存在或无法访问 / Directory does not exist or is inaccessible")
+        if not os.access(resolved_path, os.R_OK | os.X_OK):
+            raise ValueError("无权访问该目录 / Permission denied for this directory")
+        # Return existing workspace if this exact directory is already added
+        for existing in db.all_records("agent_projects"):
+            if existing.get("path") == str(resolved_path):
+                return existing
+
+    name = data.name.strip() or (resolved_path.name if resolved_path else "")
     if not name:
         raise ValueError("Enter a project name")
     if data.repository and not re.fullmatch(
@@ -157,7 +186,11 @@ async def create_project(data: NewProject, local: bool = Depends(agent_access)):
         "name": name,
         "created_at": time.time(),
         "repository": data.repository,
+        **({"path": str(resolved_path)} if resolved_path else {}),
     }
+    if resolved_path:
+        db.put("agent_projects", record["id"], record)
+        return record
     location = state_root() / "agent/projects" / record["id"] / "workspace"
     location.parent.mkdir(parents=True, mode=0o700)
     try:
@@ -226,9 +259,11 @@ def rename_project(project_id: str, data: UpdateProject):
 
 @router.delete("/projects/{project_id}")
 def delete_project(project_id: str):
-    projects.get(project_id)
+    project = projects.get(project_id)
     tasks.require_idle(project_id)
-    shutil.rmtree(projects.root(project_id).parent)
+    # Never delete an externally mounted server directory; only remove Studio-managed workspaces.
+    if not project.get("path"):
+        shutil.rmtree(state_root() / "agent/projects" / project_id, ignore_errors=True)
     for record in db.all_records("agent_tasks"):
         if record["project_id"] == project_id:
             shutil.rmtree(state_root() / "agent/tasks" / record["id"], ignore_errors=True)
@@ -292,9 +327,20 @@ def list_tasks(
     project_id: str | None = None,
     q: str = Query(default="", max_length=200),
     offset: int = Query(default=0, ge=0, le=100000),
+    limit: int = Query(default=200, ge=1, le=500),
     local: bool = Depends(agent_access),
 ):
-    return {"items": tasks.summaries(project_id, q, offset, include_desktop=local)}
+    return {"items": tasks.summaries(project_id, q, offset, limit, include_desktop=local)}
+
+
+@router.patch("/tasks/{task_id}")
+def rename_task(task_id: str, data: UpdateTask):
+    return tasks.rename(task_id, data.title)
+
+
+@router.delete("/tasks/{task_id}")
+def delete_task(task_id: str):
+    return tasks.delete(task_id)
 
 
 @router.post("/tasks")

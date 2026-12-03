@@ -27,8 +27,54 @@ def get(project_id: str) -> dict:
 
 
 def root(project_id: str) -> Path:
-    get(project_id)
+    project = get(project_id)
+    custom = project.get("path")
+    if isinstance(custom, str) and custom.strip():
+        return Path(custom).expanduser().resolve()
     return state_root() / "agent/projects" / project_id / "workspace"
+
+
+def browse_directories(raw_path: str | None = None) -> dict:
+    """List accessible subdirectories on the server for mounting as a workspace."""
+    if raw_path and raw_path.strip():
+        target = Path(raw_path).expanduser().resolve()
+    else:
+        readable_homes = []
+        if Path("/home").is_dir() and os.access(Path("/home"), os.R_OK | os.X_OK):
+            try:
+                readable_homes = [
+                    c
+                    for c in Path("/home").iterdir()
+                    if c.is_dir() and not c.name.startswith(".") and os.access(c, os.R_OK | os.X_OK)
+                ]
+            except OSError:
+                readable_homes = []
+        candidates = [
+            *(readable_homes[:1]),
+            Path.home(),
+            Path("/home"),
+            Path("/"),
+        ]
+        target = next(
+            (p for p in candidates if p.is_dir() and os.access(p, os.R_OK | os.X_OK)),
+            Path("/"),
+        )
+    if not target.is_dir():
+        raise ValueError("目录不存在或无法访问 / Directory does not exist or is inaccessible")
+    entries = []
+    try:
+        for child in sorted(target.iterdir(), key=lambda p: p.name.lower()):
+            if child.name.startswith("."):
+                continue
+            try:
+                if child.is_dir() and os.access(child, os.R_OK | os.X_OK):
+                    entries.append({"name": child.name, "path": str(child)})
+            except OSError:
+                continue
+    except OSError as exc:
+        raise ValueError(f"无法读取目录: {exc}") from exc
+    parent = str(target.parent) if target.parent != target else None
+    return {"path": str(target), "parent": parent, "entries": entries[:200]}
 
 
 def parts(path: str) -> tuple[str, ...]:

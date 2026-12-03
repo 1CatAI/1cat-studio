@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  ArrowUp,
   Check,
   Download,
+  Folder,
   FolderGit2,
   FolderOpen,
   FolderPlus,
+  HardDrive,
   LoaderCircle,
   Pencil,
   Plus,
@@ -16,8 +19,8 @@ import {
 } from "lucide-react";
 import { Button, Input } from "@/onecat/ui";
 import { ErrorNotice, Field, Modal, useText } from "./common";
-import { mutation, refreshData } from "./api";
-import { MOTION, SPRING, useInterfaceMotion } from "./motion";
+import { api, mutation, refreshData } from "./api";
+import { SPRING, useInterfaceMotion } from "./motion";
 
 export type AgentProject = {
   id: string;
@@ -25,9 +28,17 @@ export type AgentProject = {
   created_at?: number;
   updated_at?: number;
   repository?: string | null;
+  path?: string | null;
+  external?: boolean;
   task_count?: number;
   active?: boolean;
   workspace?: string;
+};
+
+type DirListing = {
+  path: string;
+  parent: string | null;
+  entries: { name: string; path: string }[];
 };
 
 function formatRelative(ts?: number, t?: (zh: string, en: string) => string) {
@@ -61,9 +72,12 @@ export function AgentProjectsModal({
   const t = useText();
   const { enabled } = useInterfaceMotion();
   const [tab, setTab] = useState<"manage" | "create">(initialMode);
-  const [createKind, setCreateKind] = useState<"blank" | "github">("blank");
+  const [createKind, setCreateKind] = useState<"local" | "blank" | "github">("local");
   const [name, setName] = useState("");
   const [repo, setRepo] = useState("");
+  const [localPath, setLocalPath] = useState("");
+  const [dirData, setDirData] = useState<DirListing | null>(null);
+  const [dirLoading, setDirLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -71,7 +85,6 @@ export function AgentProjectsModal({
   const [editingName, setEditingName] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Sync tab when modal opens
   const [lastOpen, setLastOpen] = useState(open);
   if (open !== lastOpen) {
     setLastOpen(open);
@@ -83,21 +96,48 @@ export function AgentProjectsModal({
     }
   }
 
+  async function loadDir(targetPath?: string) {
+    setDirLoading(true);
+    setError("");
+    try {
+      const q = targetPath ? `?path=${encodeURIComponent(targetPath)}` : "";
+      const result = await api<DirListing>(`/api/agent/directories${q}`);
+      setDirData(result);
+      setLocalPath(result.path);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setDirLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (open && tab === "create" && createKind === "local" && !dirData) {
+      void loadDir();
+    }
+  }, [open, tab, createKind, dirData]);
+
   const filtered = projects.filter(
     (p) =>
       !search.trim() ||
       p.name.toLowerCase().includes(search.trim().toLowerCase()) ||
+      (p.workspace || "").toLowerCase().includes(search.trim().toLowerCase()) ||
       (p.repository || "").toLowerCase().includes(search.trim().toLowerCase()),
   );
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    if (busy || !name.trim()) return;
+    if (busy) return;
+    if (createKind === "local" && !localPath.trim()) return;
+    if (createKind !== "local" && !name.trim()) return;
     setBusy(true);
     setError("");
     try {
-      const payload: { name: string; repository?: string | null } = { name: name.trim() };
-      if (createKind === "github" && repo.trim()) payload.repository = repo.trim();
+      const payload: { name: string; repository?: string | null; path?: string | null } = {
+        name: name.trim(),
+      };
+      if (createKind === "local") payload.path = localPath.trim();
+      else if (createKind === "github" && repo.trim()) payload.repository = repo.trim();
       const created = await mutation<AgentProject>("/api/agent/projects", payload);
       setName("");
       setRepo("");
@@ -149,10 +189,10 @@ export function AgentProjectsModal({
     <Modal
       open={open}
       onOpenChange={onOpenChange}
-      title={t("Agent 项目管理", "Agent project manager")}
+      title={t("工作区管理", "Workspace manager")}
       description={t(
-        "创建、切换、重命名、导入 GitHub 仓库或清理项目工作区。",
-        "Create, switch, rename, import GitHub repositories, or clean up project workspaces.",
+        "挂载本机已有目录、新建空白工作区或导入 GitHub 仓库，按工作区高效组织所有 Agent 会话。",
+        "Mount an existing folder, create a blank workspace, or import a GitHub repository.",
       )}
     >
       <div className="oc-project-manager">
@@ -169,7 +209,7 @@ export function AgentProjectsModal({
           >
             <FolderOpen size={14} />
             <span>
-              {t("全部项目", "All projects")} ({projects.length})
+              {t("全部工作区", "All workspaces")} ({projects.length})
             </span>
           </button>
           <button
@@ -183,7 +223,7 @@ export function AgentProjectsModal({
             }}
           >
             <FolderPlus size={14} />
-            <span>{t("新建项目", "New project")}</span>
+            <span>{t("添加工作区", "Add workspace")}</span>
           </button>
         </div>
 
@@ -191,14 +231,22 @@ export function AgentProjectsModal({
 
         {tab === "create" ? (
           <form className="oc-project-create-form" onSubmit={handleCreate}>
-            <div className="oc-project-kind-row">
+            <div className="oc-project-kind-row is-three">
+              <button
+                type="button"
+                className={createKind === "local" ? "is-active" : ""}
+                onClick={() => setCreateKind("local")}
+              >
+                <HardDrive size={14} />
+                <span>{t("打开本机目录", "Local folder")}</span>
+              </button>
               <button
                 type="button"
                 className={createKind === "blank" ? "is-active" : ""}
                 onClick={() => setCreateKind("blank")}
               >
                 <FolderPlus size={14} />
-                <span>{t("空白工作区", "Blank workspace")}</span>
+                <span>{t("新建空白区", "Blank workspace")}</span>
               </button>
               <button
                 type="button"
@@ -206,19 +254,78 @@ export function AgentProjectsModal({
                 onClick={() => setCreateKind("github")}
               >
                 <FolderGit2 size={14} />
-                <span>{t("导入 GitHub 仓库", "Import GitHub repo")}</span>
+                <span>{t("导入 GitHub", "GitHub repo")}</span>
               </button>
             </div>
-            <Field label={t("项目名称", "Project name")}>
+
+            {createKind === "local" && (
+              <div className="oc-dir-browser">
+                <div className="oc-dir-path-bar">
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    disabled={dirLoading || !dirData?.parent}
+                    title={t("上一级目录", "Parent folder")}
+                    onClick={() => dirData?.parent && void loadDir(dirData.parent)}
+                  >
+                    <ArrowUp size={14} />
+                  </Button>
+                  <Input
+                    value={localPath}
+                    onChange={(e) => setLocalPath(e.target.value)}
+                    placeholder="/home/ymzx/my-project"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void loadDir(localPath);
+                      }
+                    }}
+                  />
+                  <Button type="button" size="sm" variant="secondary" disabled={dirLoading} onClick={() => void loadDir(localPath)}>
+                    {dirLoading ? <LoaderCircle size={13} className="animate-spin" /> : t("打开", "Go")}
+                  </Button>
+                </div>
+                <div className="oc-dir-list">
+                  {dirData?.entries.map((entry) => (
+                    <button
+                      type="button"
+                      key={entry.path}
+                      className="oc-dir-entry"
+                      onClick={() => void loadDir(entry.path)}
+                    >
+                      <Folder size={14} />
+                      <span>{entry.name}</span>
+                    </button>
+                  ))}
+                  {dirData && !dirData.entries.length && (
+                    <p className="oc-dir-empty">{t("此目录下没有可见子文件夹，可直接挂载当前目录。", "No subfolders here. You can mount this directory directly.")}</p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <Field
+              label={
+                createKind === "local"
+                  ? t("工作区显示名称（留空则使用目录名）", "Display name (optional, defaults to folder name)")
+                  : t("工作区名称", "Workspace name")
+              }
+            >
               <Input
-                autoFocus
+                autoFocus={createKind !== "local"}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 maxLength={80}
-                placeholder={t("例如：前端重构 / 数据分析脚本", "e.g. Web app / Data pipeline")}
-                required
+                placeholder={
+                  createKind === "local"
+                    ? localPath.split("/").filter(Boolean).at(-1) || t("例如：1cat-vllm", "e.g. my-repo")
+                    : t("例如：前端重构 / 数据分析脚本", "e.g. Web app / Data pipeline")
+                }
+                required={createKind !== "local"}
               />
             </Field>
+
             {createKind === "github" && (
               <Field label={t("公开 GitHub HTTPS 地址", "Public GitHub HTTPS URL")}>
                 <Input
@@ -237,11 +344,17 @@ export function AgentProjectsModal({
                 />
               </Field>
             )}
+
             <p className="oc-agent-note">
-              {t(
-                "项目拥有独立工作目录，DeepSeek Harness 默认以完全权限在该目录中执行命令与读写文件，随时支持打包下载。",
-                "Each project gets its own workspace directory where DeepSeek Harness runs with full permissions. Download as ZIP anytime.",
-              )}
+              {createKind === "local"
+                ? t(
+                    "DeepSeek Harness 将直接以完全权限在所选目录中工作；之后移除工作区时不会删除磁盘上的原始文件。",
+                    "DeepSeek Harness works directly in this folder with full access. Removing the workspace never deletes files on disk.",
+                  )
+                : t(
+                    "项目拥有独立工作目录，DeepSeek Harness 默认以完全权限在该目录中执行命令与读写文件，随时支持打包下载。",
+                    "Each workspace gets its own directory where DeepSeek Harness runs with full permissions. Download as ZIP anytime.",
+                  )}
             </p>
             <div className="oc-project-form-actions">
               <Button type="button" variant="ghost" onClick={() => setTab("manage")}>
@@ -249,14 +362,20 @@ export function AgentProjectsModal({
               </Button>
               <Button
                 type="submit"
-                disabled={busy || !name.trim() || (createKind === "github" && !repo.trim())}
+                disabled={
+                  busy ||
+                  (createKind === "local" ? !localPath.trim() : !name.trim()) ||
+                  (createKind === "github" && !repo.trim())
+                }
               >
                 {busy ? <LoaderCircle className="animate-spin" size={15} /> : <Plus size={15} />}
                 {busy
                   ? createKind === "github"
                     ? t("正在克隆仓库…", "Cloning…")
-                    : t("正在创建…", "Creating…")
-                  : t("创建并进入", "Create & open")}
+                    : t("正在添加…", "Adding…")
+                  : createKind === "local"
+                    ? t("挂载此目录并开始", "Mount folder & open")
+                    : t("创建并进入", "Create & open")}
               </Button>
             </div>
           </form>
@@ -268,8 +387,8 @@ export function AgentProjectsModal({
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder={t("搜索项目名称或仓库…", "Search projects…")}
-                  aria-label={t("搜索项目", "Search projects")}
+                  placeholder={t("搜索工作区名称或路径…", "Search workspaces…")}
+                  aria-label={t("搜索工作区", "Search workspaces")}
                 />
               </div>
             )}
@@ -303,21 +422,10 @@ export function AgentProjectsModal({
                             onChange={(e) => setEditingName(e.target.value)}
                             maxLength={80}
                           />
-                          <Button
-                            type="submit"
-                            size="icon-sm"
-                            disabled={busy || !editingName.trim()}
-                            aria-label={t("保存", "Save")}
-                          >
+                          <Button type="submit" size="icon-sm" disabled={busy || !editingName.trim()} aria-label={t("保存", "Save")}>
                             <Check size={14} />
                           </Button>
-                          <Button
-                            type="button"
-                            size="icon-sm"
-                            variant="ghost"
-                            onClick={() => setEditingId(null)}
-                            aria-label={t("取消", "Cancel")}
-                          >
+                          <Button type="button" size="icon-sm" variant="ghost" onClick={() => setEditingId(null)} aria-label={t("取消", "Cancel")}>
                             <X size={14} />
                           </Button>
                         </form>
@@ -325,13 +433,9 @@ export function AgentProjectsModal({
                         <>
                           <div className="oc-project-item-main">
                             <div className="oc-project-item-title">
-                              <FolderOpen size={15} />
+                              {item.external ? <HardDrive size={14} /> : <FolderOpen size={15} />}
                               <strong>{item.name}</strong>
-                              {isCurrent && (
-                                <span className="oc-project-pill is-current">
-                                  {t("当前", "Active")}
-                                </span>
-                              )}
+                              {isCurrent && <span className="oc-project-pill is-current">{t("当前", "Active")}</span>}
                               {item.active && (
                                 <span className="oc-project-pill is-running">
                                   <LoaderCircle size={10} className="animate-spin" />
@@ -341,10 +445,13 @@ export function AgentProjectsModal({
                             </div>
                             <div className="oc-project-item-meta">
                               <span>
-                                {item.task_count ?? 0} {t("个任务", "tasks")}
+                                {item.task_count ?? 0} {t("个会话", "sessions")}
                               </span>
-                              {item.updated_at && (
-                                <span>· {formatRelative(item.updated_at, t)}</span>
+                              {item.updated_at && <span>· {formatRelative(item.updated_at, t)}</span>}
+                              {item.external && item.path && (
+                                <span className="oc-project-repo" title={item.path}>
+                                  · {item.path}
+                                </span>
                               )}
                               {item.repository && (
                                 <span className="oc-project-repo" title={item.repository}>
@@ -365,7 +472,7 @@ export function AgentProjectsModal({
                                   onOpenChange(false);
                                 }}
                               >
-                                {t("切换", "Open")}
+                                {t("新会话", "Open")}
                               </Button>
                             )}
                             <Button
@@ -373,8 +480,8 @@ export function AgentProjectsModal({
                               size="icon-sm"
                               variant="ghost"
                               disabled={busy}
-                              title={t("重命名项目", "Rename project")}
-                              aria-label={t("重命名项目", "Rename project")}
+                              title={t("重命名", "Rename")}
+                              aria-label={t("重命名", "Rename")}
                               onClick={() => {
                                 setConfirmDeleteId(null);
                                 setEditingId(item.id);
@@ -388,8 +495,8 @@ export function AgentProjectsModal({
                               size="icon-sm"
                               variant="ghost"
                               asChild
-                              title={t("下载项目 ZIP", "Download project ZIP")}
-                              aria-label={t("下载项目 ZIP", "Download project ZIP")}
+                              title={t("下载 ZIP", "Download ZIP")}
+                              aria-label={t("下载 ZIP", "Download ZIP")}
                             >
                               <a href={`/api/agent/projects/${item.id}/download`} download>
                                 <Download size={14} />
@@ -403,11 +510,7 @@ export function AgentProjectsModal({
                                 disabled={busy || item.active}
                                 onClick={() => void handleDelete(item.id)}
                               >
-                                {busy ? (
-                                  <LoaderCircle size={13} className="animate-spin" />
-                                ) : (
-                                  t("确认删除", "Confirm")
-                                )}
+                                {busy ? <LoaderCircle size={13} className="animate-spin" /> : item.external ? t("确认移除", "Remove") : t("确认删除", "Delete")}
                               </Button>
                             ) : (
                               <Button
@@ -417,10 +520,12 @@ export function AgentProjectsModal({
                                 disabled={busy || item.active}
                                 title={
                                   item.active
-                                    ? t("任务运行中，暂不可删除", "Stop active task before deleting")
-                                    : t("删除项目及其任务", "Delete project and its tasks")
+                                    ? t("会话运行中，暂不可操作", "Stop active session first")
+                                    : item.external
+                                      ? t("移除工作区（不删磁盘目录）", "Remove workspace (keep files)")
+                                      : t("删除工作区及其会话", "Delete workspace and sessions")
                                 }
-                                aria-label={t("删除项目", "Delete project")}
+                                aria-label={t("删除工作区", "Delete workspace")}
                                 onClick={() => setConfirmDeleteId(item.id)}
                               >
                                 <Trash2 size={14} />
@@ -437,13 +542,13 @@ export function AgentProjectsModal({
                 <div className="oc-project-empty">
                   <p>
                     {search.trim()
-                      ? t("没有匹配的项目", "No matching projects")
-                      : t("还没有任何 Agent 项目，点击上方「新建项目」开始吧。", "No Agent projects yet. Create one to get started.")}
+                      ? t("没有匹配的工作区", "No matching workspaces")
+                      : t("还没有任何工作区，点击上方「添加工作区」开始吧。", "No workspaces yet. Add one to get started.")}
                   </p>
                   {!search.trim() && (
                     <Button size="sm" onClick={() => setTab("create")}>
                       <Plus size={14} />
-                      {t("创建第一个项目", "Create first project")}
+                      {t("添加第一个工作区", "Add first workspace")}
                     </Button>
                   )}
                 </div>

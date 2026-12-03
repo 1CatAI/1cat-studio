@@ -14,11 +14,11 @@ import {
   FileEdit,
   FilePlus2,
   FileText,
-  FolderKanban,
   FolderOpen,
   GitBranch,
   Globe,
   LoaderCircle,
+  PanelLeftOpen,
   Play,
   Plus,
   RotateCcw,
@@ -46,6 +46,7 @@ import { AgentStats, formatDuration } from "./agent-stats";
 import { PreviewPanel } from "./preview-panel";
 import { SubagentTree } from "./agent-swarm";
 import { AgentProjectsModal, type AgentProject } from "./agent-projects-modal";
+import { AgentSidebar } from "./agent-sidebar";
 
 type EngineStatus = {
   installed: boolean;
@@ -377,6 +378,7 @@ export function AgentPage() {
     source ? `/api/chat/threads/${source}` : null,
   );
   const [projectModal, setProjectModal] = useState<"manage" | "create" | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useBrowserState<boolean>("onecat:agent-sidebar-open", true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [optimistic, setOptimistic] = useState<{ prompt: string; startedAt: number } | null>(null);
@@ -839,46 +841,94 @@ export function AgentPage() {
 
   return (
     <div className="oc-agent-workspace">
+      <AgentSidebar
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        projects={projects?.items || []}
+        currentProjectId={projectId}
+        currentTaskId={taskId}
+        onNewSession={(pid) => {
+          select(pid);
+          setDraft("");
+          void navigate({ to: "/agent" });
+          requestAnimationFrame(() => input.current?.focus());
+        }}
+        onOpenCreateWorkspace={() => setProjectModal("create")}
+        onOpenManageWorkspaces={() => setProjectModal("manage")}
+        onDeletedTask={(deletedId) => {
+          if (deletedId === taskId) {
+            void navigate({ to: "/agent" });
+          }
+        }}
+        onDeletedProject={(deletedPid) => {
+          if (deletedPid === projectId) {
+            const next = projects?.items.find((p) => p.id !== deletedPid)?.id || "";
+            select(next);
+            if (taskId) void navigate({ to: "/agent" });
+          }
+        }}
+      />
       <div className={"oc-agent-main" + (!isActiveView ? " oc-agent-empty" : "")}>
         <div className="oc-agent-toolbar">
           <div className="oc-agent-project-select">
-            <div className="oc-agent-project-pill">
-              <FolderOpen size={15} />
-              <select
-                aria-label={t("Agent 项目", "Agent project")}
-                value={projectId}
-                disabled={running || busy}
-                onChange={(e) => switchProject(e.target.value)}
+            {!sidebarOpen && (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                title={t("展开工作区侧边栏", "Open workspace sidebar")}
+                aria-label={t("展开工作区侧边栏", "Open workspace sidebar")}
+                onClick={() => setSidebarOpen(true)}
               >
-                <option value="">{t("选择项目", "Select project")}</option>
-                {projects?.items.map((p) => (
-                  <option value={p.id} key={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              disabled={running || busy}
-              title={t("新建项目", "New project")}
-              aria-label={t("新建项目", "New project")}
-              onClick={() => setProjectModal("create")}
-            >
-              <Plus size={16} />
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="oc-agent-manage-projects-btn"
-              onClick={() => setProjectModal("manage")}
-              title={t("管理全部项目（新建、重命名、导入仓库、删除）", "Manage projects (create, rename, import, delete)")}
-            >
-              <FolderKanban size={15} />
-              <span>{t("项目", "Projects")}</span>
-              {!!projects?.items.length && <small>{projects.items.length}</small>}
-            </Button>
+                <PanelLeftOpen size={16} />
+              </Button>
+            )}
+            {task ? (
+              <div className="oc-agent-session-heading">
+                <strong className="oc-agent-session-title" title={task.title}>
+                  {task.title}
+                </strong>
+                {project && (
+                  <button
+                    type="button"
+                    className="oc-agent-workspace-tag"
+                    title={project.workspace || project.name}
+                    onClick={() => setProjectModal("manage")}
+                  >
+                    <FolderOpen size={12} />
+                    <span>{project.name}</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="oc-agent-project-pill">
+                  <FolderOpen size={15} />
+                  <select
+                    aria-label={t("Agent 工作区", "Agent workspace")}
+                    value={projectId}
+                    disabled={running || busy}
+                    onChange={(e) => switchProject(e.target.value)}
+                  >
+                    <option value="">{t("选择工作区", "Select workspace")}</option>
+                    {projects?.items.map((p) => (
+                      <option value={p.id} key={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  disabled={running || busy}
+                  title={t("添加工作区", "Add workspace")}
+                  aria-label={t("添加工作区", "Add workspace")}
+                  onClick={() => setProjectModal("create")}
+                >
+                  <Plus size={16} />
+                </Button>
+              </>
+            )}
           </div>
           <div className="oc-agent-toolbar-actions">
             <button
@@ -892,14 +942,6 @@ export function AgentPage() {
               <span>DeepSeek Harness</span>
               {selectedRuntime?.version && <small>{selectedRuntime.version}</small>}
             </button>
-            {taskId && (
-              <Button variant="ghost" size="sm" asChild>
-                <Link to="/agent">
-                  <Plus />
-                  {t("新任务", "New task")}
-                </Link>
-              </Button>
-            )}
             <Button
               variant="ghost"
               size="sm"

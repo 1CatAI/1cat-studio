@@ -59,17 +59,44 @@ def active_project(project_id):
     return json.loads(row[0]) if row else None
 
 
-def summaries(project_id=None, query="", offset=0, *, include_desktop=True):
+def summaries(project_id=None, query="", offset=0, limit=100, *, include_desktop=True):
     # Sidebar polling never transfers full transcripts into the Python heap.
+    capped = max(1, min(int(limit or 100), 500))
     with db.connect() as conn:
         rows = conn.execute(
             "SELECT json_remove(data,'$.items','$.diff','$.request_ids','$.request_signatures','$.steering','$.plan') "
             "FROM records WHERE bucket='agent_tasks' AND (? IS NULL OR json_extract(data,'$.project_id')=?) "
             "AND (? OR id NOT LIKE 'desktop-%') AND instr(lower(json_extract(data,'$.title')), lower(?)) > 0 "
-            "ORDER BY updated DESC, id DESC LIMIT 100 OFFSET ?",
-            (project_id, project_id, include_desktop, query.strip(), max(0, offset)),
+            "ORDER BY updated DESC, id DESC LIMIT ? OFFSET ?",
+            (project_id, project_id, include_desktop, query.strip(), capped, max(0, offset)),
         ).fetchall()
     return [json.loads(row[0]) for row in rows]
+
+
+def rename(task_id: str, title: str) -> dict:
+    clean = title.strip()
+    if not clean:
+        raise ValueError("Enter a session title")
+    record = get(task_id)
+    record["title"] = clean[:80]
+    record["title_manual"] = True
+    record["updated_at"] = time.time()
+    db.put("agent_tasks", task_id, record)
+    run = runs.get(task_id)
+    if run:
+        run.record["title"] = record["title"]
+        run.record["title_manual"] = True
+        run.emit({"type": "title", "title": record["title"]})
+    return record
+
+
+def delete(task_id: str) -> dict:
+    record = get(task_id)
+    if task_id in workers or record.get("state") in ACTIVE:
+        raise HTTPException(409, "会话正在运行，请先停止后再删除 / Stop the active session before deleting")
+    shutil.rmtree(state_root() / "agent/tasks" / task_id, ignore_errors=True)
+    db.delete("agent_tasks", task_id)
+    return {"deleted": True}
 
 
 def require_idle(project_id):
@@ -2070,4 +2097,12 @@ class DshRun(Run):
                 metrics=self.record["metrics"],
                 model_calls=self.record["model_calls"],
             )
+            if (
+                self.record["state"] == "completed"
+                and not self.record.get("title_generated")
+                and not self.record.get("title_manual")
+            ):
+                from .. import chat_titles
+
+                chat_titles.schedule_agent(self.record["id"], self.record.get("model"))
             self.done.set()

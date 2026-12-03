@@ -5328,3 +5328,504 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   align-items: center;
   gap: 12px;
 }
+
+/* ===== DeepSeek Harness Style Grouped Workspace & Sessions Sidebar ===== */
+.oc-dsh-sidebar {
+  flex-shrink: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card) 58%, var(--background));
+}
+.oc-dsh-sidebar-inner {
+  width: 272px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 10px 10px 8px;
+  gap: 6px;
+}
+.oc-dsh-sidebar-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.oc-dsh-new-session {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 560;
+  cursor: pointer;
+  box-shadow: var(--oc-shadow-control);
+  transition: border-color var(--oc-motion-fast), background var(--oc-motion-fast), transform var(--oc-motion-fast);
+}
+.oc-dsh-new-session:hover {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  background: var(--secondary);
+}
+.oc-dsh-new-session:active {
+  transform: scale(0.985);
+}
+.oc-dsh-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 6px 2px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--muted-foreground);
+}
+.oc-dsh-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.oc-dsh-section-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background var(--oc-motion-fast), color var(--oc-motion-fast);
+}
+.oc-dsh-section-actions button:hover,
+.oc-dsh-section-actions button.is-active {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+.oc-dsh-search-wrap {
+  overflow: hidden;
+}
+.oc-dsh-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 0 2px 4px;
+}
+.oc-dsh-search-box > svg {
+  position: absolute;
+  left: 11px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.oc-dsh-search-box input {
+  height: 32px;
+  padding-left: 30px;
+  padding-right: 26px;
+  font-size: 12.5px;
+  border-radius: 8px;
+}
+.oc-dsh-search-box > button {
+  position: absolute;
+  right: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  padding: 2px;
+}
+.oc-dsh-tree {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+}
+.oc-dsh-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.oc-dsh-group-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 8px;
+  padding: 2px 4px;
+  transition: background var(--oc-motion-fast);
+}
+.oc-dsh-group-row:hover {
+  background: color-mix(in srgb, var(--secondary) 75%, transparent);
+}
+.oc-dsh-group-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  padding: 5px 4px;
+  font-size: 13px;
+  font-weight: 560;
+  text-align: left;
+  cursor: pointer;
+}
+.oc-dsh-group-toggle svg {
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.oc-dsh-group.is-selected .oc-dsh-group-toggle > svg:nth-child(2) {
+  color: var(--oc-accent-text, var(--primary));
+}
+.oc-dsh-group-caret {
+  transition: transform 160ms ease;
+}
+.oc-dsh-group-caret.is-open {
+  transform: rotate(90deg);
+}
+.oc-dsh-group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-dsh-group-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+.oc-dsh-group-row:hover .oc-dsh-group-actions,
+.oc-dsh-group-row:focus-within .oc-dsh-group-actions,
+.oc-dsh-group.is-selected .oc-dsh-group-actions {
+  opacity: 1;
+}
+.oc-dsh-group-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.oc-dsh-group-actions button:hover {
+  background: var(--card);
+  color: var(--foreground);
+}
+.oc-dsh-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-left: 16px;
+}
+.oc-dsh-session-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+  transition: background var(--oc-motion-fast);
+}
+.oc-dsh-session-row:hover {
+  background: color-mix(in srgb, var(--secondary) 80%, transparent);
+}
+.oc-dsh-session-row.is-active {
+  background: color-mix(in srgb, var(--primary) 12%, var(--secondary));
+}
+.oc-dsh-session-link {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  color: var(--foreground);
+  text-decoration: none;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+.oc-dsh-session-row.is-active .oc-dsh-session-link {
+  font-weight: 560;
+}
+.oc-dsh-spin {
+  flex-shrink: 0;
+  color: var(--oc-accent-text, var(--primary));
+}
+.oc-dsh-session-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-dsh-session-age {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  transition: opacity 120ms ease;
+}
+.oc-dsh-session-hover-actions {
+  position: absolute;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.oc-dsh-session-row:hover .oc-dsh-session-age,
+.oc-dsh-session-row:focus-within .oc-dsh-session-age {
+  opacity: 0;
+}
+.oc-dsh-session-row:hover .oc-dsh-session-hover-actions,
+.oc-dsh-session-row:focus-within .oc-dsh-session-hover-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.oc-dsh-session-hover-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 0;
+  background: color-mix(in srgb, var(--card) 90%, transparent);
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.oc-dsh-session-hover-actions button:hover {
+  color: var(--foreground);
+  background: var(--card);
+}
+.oc-dsh-expand-more,
+.oc-dsh-empty-session {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.oc-dsh-expand-more:hover,
+.oc-dsh-empty-session:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--secondary) 70%, transparent);
+}
+.oc-dsh-inline-edit {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+}
+.oc-dsh-inline-edit input {
+  height: 28px;
+  font-size: 12.5px;
+  padding: 2px 8px;
+}
+.oc-dsh-inline-edit button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 0;
+  background: var(--secondary);
+  color: var(--foreground);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.oc-dsh-tree-empty {
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.oc-dsh-sidebar-footer {
+  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  padding-top: 6px;
+}
+.oc-dsh-sidebar-footer button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.oc-dsh-sidebar-footer button:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+/* Session heading in main top toolbar */
+.oc-agent-session-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.oc-agent-session-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: min(420px, 38vw);
+}
+.oc-agent-workspace-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.oc-agent-workspace-tag:hover {
+  color: var(--foreground);
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+}
+
+/* Local server directory browser inside Workspace Manager */
+.oc-project-kind-row.is-three {
+  grid-template-columns: repeat(3, 1fr);
+}
+.oc-dir-browser {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+}
+.oc-dir-path-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--secondary) 60%, transparent);
+}
+.oc-dir-path-bar input {
+  height: 32px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+}
+.oc-dir-list {
+  max-height: 170px;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.oc-dir-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.oc-dir-entry svg {
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.oc-dir-entry:hover {
+  background: var(--secondary);
+}
+.oc-dir-empty {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.oc-dropdown-menu {
+  min-width: 180px;
+  padding: 5px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--popover);
+  box-shadow: var(--oc-shadow-float);
+  z-index: 60;
+}
+.oc-dropdown-menu [role="menuitem"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--foreground);
+  text-decoration: none;
+  cursor: pointer;
+  outline: none;
+}
+.oc-dropdown-menu [role="menuitem"]:hover,
+.oc-dropdown-menu [role="menuitem"][data-highlighted] {
+  background: var(--secondary);
+}
+.oc-dropdown-menu [role="menuitem"].is-danger {
+  color: var(--destructive);
+}
+.oc-dropdown-menu [role="menuitem"][data-disabled] {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.oc-dropdown-menu [role="separator"] {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 6px;
+}
+
+@media (max-width: 960px) {
+  .oc-dsh-sidebar {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    z-index: 25;
+    box-shadow: var(--oc-shadow-float);
+  }
+}
