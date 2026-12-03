@@ -200,7 +200,7 @@ export type RequestMetrics = {
   average_gpu_w?: number | null;
   energy_wh?: number | null;
   concurrent?: boolean;
-  agent_engine?: "codex" | "pi" | null;
+  agent_engine?: "dsh" | "codex" | "pi" | null;
   agent_task_id?: string | null;
   swarm_id?: string | null;
   queue_s?: number | null;
@@ -228,7 +228,7 @@ export type DecodeAggregate = {
   observed_tokens?: number;
   decode_tokens?: number;
   queue_source?: string;
-  buckets: { total: number | null; pi: number | null; codex: number | null; chat: number | null; api: number | null };
+  buckets: { total: number | null; dsh?: number | null; pi: number | null; codex: number | null; chat: number | null; api: number | null };
   source: string;
   quality: string;
   reason?: string | null;

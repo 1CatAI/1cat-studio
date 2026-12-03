@@ -64,8 +64,7 @@ def main():
         raise SystemExit("Node.js/npm is required to build the Studio frontend")
     subprocess.run([npm, "run", "build:onecat"], cwd=STUDIO / "frontend", check=True)
     subprocess.run([shutil.which("python3"), str(STUDIO / "scripts/check-source.py")], check=True)
-    subprocess.run([shutil.which("python3"), str(STUDIO / "scripts/prepare-agent.py")], check=True)
-    subprocess.run([shutil.which("python3"), str(STUDIO / "scripts/prepare-pi.py")], check=True)
+    subprocess.run([shutil.which("python3"), str(STUDIO / "scripts/prepare-dsh.py")], check=True)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     base = args.base.resolve()
@@ -122,8 +121,11 @@ def main():
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
     shutil.copytree(STUDIO / "frontend/dist", stage / "studio/frontend/dist")
-    shutil.copytree(STUDIO / "vendor/codex", stage / "studio/vendor/codex", symlinks=True)
-    shutil.copytree(STUDIO / "vendor/oh-my-pi", stage / "studio/vendor/oh-my-pi", symlinks=True)
+    shutil.copytree(
+        STUDIO / "vendor/deepseek-harness",
+        stage / "studio/vendor/deepseek-harness",
+        symlinks=True,
+    )
     shutil.copytree(
         STUDIO / "scripts", stage / "scripts", ignore=shutil.ignore_patterns("__pycache__")
     )

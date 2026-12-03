@@ -31,7 +31,7 @@ export function SetupPage() {
   );
   const { data: models } = useQuery<{ items: Model[] }>("/api/models/list", 5000);
   const { data: engine } = useQuery<Engine>("/api/inference/status", 3000);
-  const { data: agent } = useQuery<{ installed: boolean; sandbox_ready: boolean; version: string; source: string }>("/api/agent/status");
+  const { data: agent } = useQuery<{ installed: boolean; ready?: boolean; sandbox_ready?: boolean; version: string; source: string }>("/api/agent/status");
   const hasRuntime = !!runtimes?.items.some((r) => r.validated);
   const hasModel = !!models?.items.length;
   const isReady = engine?.state === "ready";
@@ -257,10 +257,10 @@ export function SetupPage() {
         </p>
       </div>
       <div className="oc-panel oc-agent-component">
-        <div><h2>{t("Agent 引擎", "Agent engine")} · Codex {agent?.version || ""}</h2>
-          <p className="oc-muted">{agent?.installed && agent.sandbox_ready
-            ? t("已随 Studio 安装，项目沙箱已就绪。", "Included with Studio. The project sandbox is ready.")
-            : t("完成 Agent 组件和沙箱配置后即可使用。", "Finish setting up the Agent component and sandbox to use Agent.")}</p></div>
+        <div><h2>{t("Agent 引擎", "Agent engine")} · DeepSeek Harness {agent?.version || ""}</h2>
+          <p className="oc-muted">{agent?.installed && agent.ready !== false
+            ? t("已内置 DeepSeek Harness，默认完全权限并自动接入当前运行模型。", "Bundled DeepSeek Harness is ready with full access and automatic model wiring.")
+            : t("DeepSeek Harness 运行环境未就绪，请检查安装包完整性。", "DeepSeek Harness runtime is not ready. Check the installation.")}</p></div>
         <Button variant="outline" asChild><Link to="/agent">{t("打开 Agent", "Open Agent")}<ArrowRight /></Link></Button>
       </div>
       </details>

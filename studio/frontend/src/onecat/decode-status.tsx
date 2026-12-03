@@ -19,8 +19,7 @@ export function DecodeStatus() {
   const live = activeCount > 0 || (rate != null && rate > 0);
   const hasRate = rate != null && rate > 0;
   const buckets = [
-    ["pi", "PI"],
-    ["codex", "Codex"],
+    ["dsh", "DeepSeek Harness"],
     ["chat", t("聊天", "Chat")],
     ["api", "API"],
   ] as const;

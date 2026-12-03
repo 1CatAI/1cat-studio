@@ -23,8 +23,8 @@ import { SubagentTree } from "./agent-swarm";
 type Project = { id: string; name: string };
 type EngineStatus = { installed: boolean; ready?: boolean; sandbox_ready?: boolean; sandbox_error?: string; error?: string;
   version: string; protocol?: string; upstream_commit?: string; capabilities?: Record<string, boolean> };
-type AgentStatus = EngineStatus & { desktop?: boolean; source: string; pi?: EngineStatus;
-  engines?: { codex?: EngineStatus; pi?: EngineStatus };
+type AgentStatus = EngineStatus & { desktop?: boolean; source: string; dsh?: EngineStatus; pi?: EngineStatus;
+  engines?: { dsh?: EngineStatus; codex?: EngineStatus; pi?: EngineStatus };
   model: { ready: boolean; name?: string; label?: string; context_window?: number; tool_calling: boolean; max_num_seqs?: number; running_requests?: number; waiting_requests?: number; thinking?: ThinkingSupport } };
 
 function useAgentTask(id?: string) {
@@ -110,7 +110,7 @@ export function AgentPage() {
   const { enabled } = useInterfaceMotion();
   const { task: taskId, source } = useSearch({ strict: false }) as { task?: string; source?: string };
   const { task, error: connectionError } = useAgentTask(taskId);
-  const { data: taskAggregate, error: aggregateError } = useQuery<DecodeAggregate>(task?.engine === "pi" ? `/api/requests/aggregate?window_s=2&agent_task_id=${encodeURIComponent(task.id)}` : null, 1000);
+  const { data: taskAggregate, error: aggregateError } = useQuery<DecodeAggregate>(task?.engine === "dsh" || task?.engine === "pi" ? `/api/requests/aggregate?window_s=2&agent_task_id=${encodeURIComponent(task.id)}` : null, 1000);
   const currentAggregate = aggregateError ? undefined : taskAggregate || task?.decode_aggregate;
   const { data: projects, error: projectsError } = useQuery<{ items: Project[] }>("/api/agent/projects");
   const { data: status, error: statusError } = useQuery<AgentStatus>("/api/agent/status", 4000);
@@ -141,20 +141,21 @@ export function AgentPage() {
   const [notice, setNotice] = useState("");
   const [commandIndex, setCommandIndex] = useState(0), [commandDismissed, setCommandDismissed] = useState(false);
   const [infoPanel, setInfoPanel] = useState<"status" | "help" | "history" | "permissions" | "model" | null>(null);
-  const [permission, setPermission] = useState<"workspace-write" | "read-only">("workspace-write");
+  const [permission, setPermission] = useState<"danger-full-access" | "workspace-write" | "read-only">("danger-full-access");
   const [mode, setMode] = useState<"default" | "plan">("default");
-  const [preferredEngine, setAgentEngine] = useBrowserState<"codex" | "pi">("onecat:agent-engine", "codex");
-  const [preferredCollaboration, setCollaboration] = useBrowserState<"single" | "auto" | "swarm">("onecat:agent-collaboration", "single");
-  const agentEngine = taskId ? task?.engine || "codex" : preferredEngine === "pi" ? "pi" : "codex";
-  const desktopProject = !!status?.desktop && projectId.startsWith("desktop-") && agentEngine === "codex";
-  const writableLabel = desktopProject ? t("本机完全访问", "Full access") : t("项目写入", "Workspace write");
-  const requestedCollaboration = taskId ? task?.collaboration : preferredCollaboration;
-  const collaboration = agentEngine === "pi" && (requestedCollaboration === "auto" || requestedCollaboration === "swarm") ? requestedCollaboration : "single";
+  const agentEngine = taskId ? task?.engine || "dsh" : "dsh";
+  const collaboration = taskId && task?.engine === "pi" ? task.collaboration || "single" : "single";
+  const permissionLabel = (value?: string) =>
+    value === "read-only"
+      ? t("只读", "Read only")
+      : value === "workspace-write"
+        ? t("项目写入", "Workspace write")
+        : t("完全权限", "Full access");
   const input = useRef<HTMLTextAreaElement>(null), permissionInput = useRef<HTMLSelectElement>(null);
   const commands = commandDismissed ? [] : matchingAgentCommands(draft);
   const selectedCommand = Math.min(commandIndex, Math.max(0, commands.length - 1));
   useEffect(() => {
-    setPermission(task?.permission || "workspace-write");
+    setPermission(task?.permission || "danger-full-access");
     setMode(task?.mode || "default");
   }, [taskId, task?.permission, task?.mode]);
   useLayoutEffect(() => {
@@ -174,7 +175,7 @@ export function AgentPage() {
   const folderInput = useRef<HTMLInputElement>(null);
   const filesPanel = useRef<HTMLElement>(null);
   const running = activeAgent(task?.state) || task?.settled === false;
-  const canSteer = task?.state === "running" && task?.operation === "turn" && !!task.current_turn;
+  const canSteer = task?.state === "running" && task?.operation === "turn" && !!task.current_turn && task?.engine !== "dsh";
   const { data: files, error: filesError } = useQuery<{ items: { path: string; bytes: number }[]; truncated: boolean }>(
     projectId && panel === "files" ? `/api/agent/projects/${projectId}/files` : null, running ? 3000 : 0);
   const { data: file, error: fileError } = useQuery<{ path: string; text?: string; binary: boolean }>(
@@ -223,11 +224,15 @@ export function AgentPage() {
     if (element.firstElementChild) observer.observe(element.firstElementChild);
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   }, [taskId, !!task]);
-  const selectedRuntime = agentEngine === "pi" ? (status?.pi || status?.engines?.pi) : status;
-  const engineReady = !!selectedRuntime?.installed && (agentEngine === "pi" ? !!selectedRuntime.ready : ((desktopProject && mode !== "plan" && permission !== "read-only") || !!status?.sandbox_ready));
+  const selectedRuntime = agentEngine === "dsh"
+    ? (status?.dsh || status?.engines?.dsh || status)
+    : agentEngine === "pi"
+      ? (status?.pi || status?.engines?.pi)
+      : status;
+  const engineReady = !!selectedRuntime?.installed && (agentEngine === "dsh" ? selectedRuntime.ready !== false : agentEngine === "pi" ? !!selectedRuntime.ready : !!status?.sandbox_ready);
   const reason = statusError ? t("暂时无法确认 Agent 状态，请稍后重试。", "Agent status is unavailable. Please try again shortly.")
     : !status ? t("正在检查 Agent…", "Checking Agent…")
-    : !engineReady ? selectedRuntime?.error || selectedRuntime?.sandbox_error || t(agentEngine === "pi" ? "PI（Oh My Pi）运行时不可用，请安装固定版本 omp。" : "Codex 运行环境不可用，请检查组件与沙箱。", agentEngine === "pi" ? "PI (Oh My Pi) requires the pinned omp runtime. Install it to continue." : "Codex is unavailable. Check the runtime and sandbox setup.")
+    : !engineReady ? selectedRuntime?.error || selectedRuntime?.sandbox_error || t("DeepSeek Harness 运行环境不可用，请检查安装状态。", "DeepSeek Harness is unavailable. Check the runtime setup.")
     : !status.model.ready ? t("请在输入框下方选择并启动模型。", "Choose and start a model below the input.")
     : !status.model.tool_calling ? t("请在模型启动预设中启用工具调用。", "Enable tool calling in the model's launch profile.")
     : source && !taskId && !sourceChat ? sourceError || t("正在读取背景对话…", "Loading conversation context…") : "";
@@ -239,8 +244,7 @@ export function AgentPage() {
     setNotice("");
     try {
       if (prompt.startsWith("/")) {
-        const nativePiSkill = agentEngine === "pi" && /^\/skill:\S+(?:\s|$)/.test(prompt);
-        if (!nativePiSkill && (!command || !agentCommands.some(([name]) => name === command.name))) throw new Error(t("此命令不可用。输入 /help 查看命令列表。", "This command is unavailable. Enter /help to see available commands."));
+        if (!command || !agentCommands.some(([name]) => name === command.name)) throw new Error(t("此命令不可用。输入 /help 查看命令列表。", "This command is unavailable. Enter /help to see available commands."));
         switch (command?.name) {
           case "help": setInfoPanel("help"); setDraft(""); return;
           case "status": setInfoPanel("status"); setDraft(""); return;
@@ -248,7 +252,7 @@ export function AgentPage() {
           case "permissions":
             if (running) throw new Error(t("请在本轮任务结束后更改权限。", "You can change permissions when this turn finishes."));
             if (command.argument) {
-              if (!["read-only", "workspace-write"].includes(command.argument)) throw new Error(t("使用 /permissions read-only 或 workspace-write", "Use /permissions read-only or workspace-write"));
+              if (!["danger-full-access", "workspace-write", "read-only"].includes(command.argument)) throw new Error(t("使用 /permissions danger-full-access、workspace-write 或 read-only", "Use /permissions danger-full-access, workspace-write or read-only"));
               setPermission(command.argument as typeof permission);
             } else setInfoPanel("permissions");
             setDraft(""); return;
@@ -337,15 +341,11 @@ export function AgentPage() {
           {!taskId && <Button size="icon-sm" variant="ghost" aria-label={t("新建项目", "New project")} onClick={() => setCreateOpen(true)}><Plus /></Button>}
         </div>
         <div className="oc-agent-toolbar-actions">
-          <div className="oc-agent-engine-picker" role="group" aria-label={t("Agent 引擎", "Agent engine")}>
-            <button type="button" className={agentEngine === "codex" ? "is-active" : ""} aria-pressed={agentEngine === "codex"} disabled={!!taskId || running || busy} onClick={() => { setAgentEngine("codex"); setCollaboration("single"); }}>{t("Codex", "Codex")}</button>
-            <button type="button" className={agentEngine === "pi" ? "is-active" : ""} aria-pressed={agentEngine === "pi"} disabled={!!taskId || running || busy} onClick={() => setAgentEngine("pi")}>{t("PI", "PI")}</button>
-          </div>
-          <select className="oc-agent-collaboration" value={collaboration} disabled={!!taskId || running || busy || agentEngine === "codex"} onChange={e => setCollaboration(e.target.value as typeof collaboration)} aria-label={t("协作模式", "Collaboration mode")}>
-            <option value="single">{t("单 Agent", "Single agent")}</option>
-            <option value="auto">{t("PI 自动委派", "PI auto delegation")}</option>
-            <option value="swarm">{t("PI 蜂群", "PI swarm")}</option>
-          </select>
+          <button type="button" className="oc-agent-engine-badge" data-ready={engineReady ? "true" : "false"} onClick={() => setInfoPanel("status")} title={t("查看 DeepSeek Harness 引擎与权限详情", "View DeepSeek Harness engine and permission details")}>
+            <span className="oc-agent-engine-dot" aria-hidden="true" />
+            <span>DeepSeek Harness</span>
+            {selectedRuntime?.version && <small>{selectedRuntime.version}</small>}
+          </button>
           {taskId && <Button variant="ghost" size="sm" asChild><Link to="/agent"><Plus />{t("新任务", "New task")}</Link></Button>}
           <Button variant="ghost" size="sm" disabled={!project} onClick={() => { setPreview(undefined); setPanel(panel === "files" ? null : "files"); }}><FileCode />{t("文件", "Files")}</Button>
           {task?.diff && <Button variant="ghost" size="sm" onClick={() => { setPreview(undefined); setPanel(panel === "diff" ? null : "diff"); }}><FileDiff />{t("修改", "Changes")}</Button>}
@@ -358,7 +358,7 @@ export function AgentPage() {
       }}><div className="oc-agent-content">
         {!taskId && <div className="oc-agent-welcome">
           <h1>{t("Agent 工作台", "Agent workspace")}</h1>
-          <p>{t("在项目中编辑文件、运行命令和测试。", "Edit files, run commands and test your project.")}</p>
+          <p>{t("由 DeepSeek Harness 驱动，默认开放完全权限并自动接入当前模型。", "Powered by DeepSeek Harness with full access and automatic local model wiring.")}</p>
           {!project && <Button onClick={() => setCreateOpen(true)}><Plus />{t("创建第一个项目", "Create a project")}</Button>}
           <div className="oc-agent-examples">{[
             ["做一个可预览的贪吃蛇游戏", "Build a snake game I can preview"],
@@ -422,7 +422,7 @@ export function AgentPage() {
             <input hidden type="file" multiple ref={fileInput} onChange={e => void upload(e.target.files)} />
             <input hidden type="file" multiple ref={element => { folderInput.current = element; element?.setAttribute("webkitdirectory", ""); }} onChange={e => void upload(e.target.files)} />
             <Button type="button" size="icon-sm" variant="ghost" aria-label={t("上传文件", "Upload files")} title={t("上传文件", "Upload files")} disabled={!project || running || busy} onClick={() => fileInput.current?.click()}><Plus size={18} /></Button>
-            <button type="button" className="oc-agent-permission" disabled={running || busy} onClick={() => setInfoPanel("permissions")}><ShieldCheck size={14} /><span>{mode === "plan" ? t("计划 · 只读", "Plan · Read only") : (running ? task?.execution_permission : permission) === "read-only" ? t("只读", "Read only") : writableLabel}</span><ChevronDown size={12} /></button>
+            <button type="button" className="oc-agent-permission" disabled={running || busy} onClick={() => setInfoPanel("permissions")}><ShieldCheck size={14} /><span>{mode === "plan" ? t("计划 · 只读", "Plan · Read only") : permissionLabel(running ? task?.execution_permission : permission)}</span><ChevronDown size={12} /></button>
             <ThinkingToggle value={thinking ?? task?.thinking ?? false} effort={selectedEffort} onChange={(enabled, level) => { setThinking(enabled); setEffort(level || null); }} support={status?.model.thinking} disabled={running || busy} />
             <ModelPicker agent compact disabled={running || busy} opened={infoPanel === "model"} onOpenChange={open => setInfoPanel(open ? "model" : null)} />
             {running && canSteer && draft.trim() && <Button type="submit" size="icon" aria-label={t("补充要求", "Add instructions")} disabled={busy}>{busy ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}</Button>}
@@ -474,18 +474,22 @@ export function AgentPage() {
     </PreviewBoundary>}</AnimatePresence>
     <Modal open={!!infoPanel && infoPanel !== "model"} onOpenChange={open => { if (!open) setInfoPanel(null); }} title={infoPanel === "help" ? t("Agent 命令", "Agent commands") : infoPanel === "history" ? t("继续任务", "Resume a task") : infoPanel === "permissions" ? t("工作方式", "Working mode") : t("模型与任务信息", "Model and task details")}>
       {infoPanel === "permissions" ? <div className="oc-agent-details">
-        <Field label={t("工作模式", "Mode")}><select value={mode} disabled={running || busy} onChange={e => setMode(e.target.value as typeof mode)}><option value="default">{t("执行：读取、修改并测试", "Execute: read, edit and test")}</option><option value="plan">{t("计划：分析与规划，不写入项目", "Plan: analyze and plan without editing")}</option></select></Field>
-        <Field label={t("项目权限", "Project permissions")}><select ref={permissionInput} value={mode === "plan" ? "read-only" : permission} disabled={running || busy || mode === "plan"} onChange={e => setPermission(e.target.value as typeof permission)}><option value="workspace-write">{writableLabel}</option><option value="read-only">{t("只读", "Read only")}</option></select></Field>
-        <p className="oc-agent-note">{desktopProject ? t("执行模式下，Codex 可以使用当前系统账号的文件、网络和工具。", "In execute mode, Codex can use your local account’s files, network and tools.") : t("文件访问范围为当前项目。联网已关闭。权限更改在下一轮任务生效。", "File access is scoped to this project. Networking is off. Permission changes apply on the next turn.")}</p>
+        <Field label={t("工作模式", "Mode")}><select value={mode} disabled={running || busy} onChange={e => setMode(e.target.value as typeof mode)}><option value="default">{t("执行：读取、修改并执行命令", "Execute: read, edit and run commands")}</option><option value="plan">{t("计划：分析与规划，不写入项目", "Plan: analyze and plan without editing")}</option></select></Field>
+        <Field label={t("运行权限", "Runtime permissions")}><select ref={permissionInput} value={mode === "plan" ? "read-only" : permission} disabled={running || busy || mode === "plan"} onChange={e => setPermission(e.target.value as typeof permission)}>
+          <option value="danger-full-access">{t("完全权限（终端、文件、工具与联网）", "Full access (shell, files, tools & network)")}</option>
+          <option value="workspace-write">{t("项目写入（限制在当前工作区）", "Workspace write (project directory)")}</option>
+          <option value="read-only">{t("只读", "Read only")}</option>
+        </select></Field>
+        <p className="oc-agent-note">{t("DeepSeek Harness 默认使用完全权限并自动放行工具调用，自动接入当前 1Cat-vLLM 模型。权限更改在下一轮任务生效。", "DeepSeek Harness defaults to full access with automatic tool approval and wires directly to the active 1Cat-vLLM model. Permission changes apply on the next turn.")}</p>
         <Button onClick={() => setInfoPanel(null)}>{t("完成", "Done")}</Button>
       </div> : infoPanel === "history" ? <AgentHistory /> : infoPanel === "help" ? <div className="oc-agent-command-help">
         {agentCommands.map(([name, zh, en]) => <button type="button" key={name} onClick={() => { setInfoPanel(null); chooseCommand(name); }}><code>/{name}</code><span>{t(zh, en)}</span></button>)}
-          <p className="oc-agent-note">{t("PI 的配置决定蜂群规模、批次和并发数。可在 Studio 查看子任务进度和速度。", "PI settings determine swarm size, batching and concurrency. View subtask progress and speed in Studio.")}</p>
+          <p className="oc-agent-note">{t("底层引擎为 DeepSeek Harness（ACP v1），自动接入当前运行模型并默认开启完全权限。", "Powered by DeepSeek Harness (ACP v1), automatically connected to the active local model with full permissions by default.")}</p>
       </div> : <div className="oc-agent-details">
         <dl><dt>{t("当前模型", "Current model")}</dt><dd>{status?.model.label || status?.model.name || "—"}</dd>
           {task && <><dt>{t("本任务上次使用", "Last used for this task")}</dt><dd>{task.model_label || task.model}</dd></>}
-          <dt>{agentEngine === "pi" ? "PI" : "Codex"}</dt><dd>{task?.runtime_version || task?.codex_version || selectedRuntime?.version || "—"}</dd>
-          <dt>{task ? t("本轮执行权限", "Turn permissions") : t("权限", "Permissions")}</dt><dd>{(task ? task.execution_permission : mode === "plan" ? "read-only" : permission) === "read-only" ? t("只读项目 · 外网关闭", "Read-only project · Network off") : desktopProject ? writableLabel : t("可写当前项目 · 外网关闭", "Writable project · Network off")}</dd>
+          <dt>{t("底层引擎", "Agent engine")}</dt><dd>{agentEngine === "dsh" ? "DeepSeek Harness" : agentEngine === "pi" ? "PI" : "Codex"} {task?.runtime_version || task?.codex_version || selectedRuntime?.version || ""}</dd>
+          <dt>{task ? t("本轮执行权限", "Turn permissions") : t("权限", "Permissions")}</dt><dd>{permissionLabel(task ? task.execution_permission : mode === "plan" ? "read-only" : permission)}</dd>
           <dt>{t("总上下文", "Context window")}</dt><dd>{format(task?.context_window || status?.model.context_window, 0)} tokens</dd>
           <dt>{t("Agent 上下文预算", "Agent context budget")}</dt><dd>{task?.context_usage?.modelContextWindow ? format(task.context_usage.modelContextWindow, 0) + " tokens" : "—"}</dd>
           <dt>{t("最近上下文用量", "Latest context usage")}</dt><dd>{task?.context_usage?.last ? format(task.context_usage.last.totalTokens, 0) + " tokens" : "—"}</dd>
@@ -503,7 +507,7 @@ export function AgentPage() {
         catch (e) { setError((e as Error).message); } finally { setCreating(false); }
       }}>
         <Field label={t("项目名称", "Project name")}><Input autoFocus value={name} onChange={e => setName(e.target.value)} maxLength={80} required /></Field>
-        <p className="oc-agent-note">{status?.desktop ? t("新项目默认允许 Codex 使用当前系统账号操作这台电脑。", "Codex can use this computer as your signed-in OS user.") : t("文件保存在这台服务器的独立项目目录，可上传文件或下载整个项目。", "Files live in an isolated project on this server. Upload files or download the entire project.")}</p>
+        <p className="oc-agent-note">{t("文件保存在这台服务器的独立项目目录，DeepSeek Harness 将在该目录中以完全权限执行并支持下载整个项目。", "Files live in a dedicated project workspace on this server. DeepSeek Harness operates here with full permissions and you can download the whole project anytime.")}</p>
         <ErrorNotice error={error} /><Button type="submit" disabled={creating || !name.trim()}>{creating ? <LoaderCircle className="animate-spin" /> : <FolderOpen />}{creating ? t("正在创建…", "Creating…") : t("创建项目", "Create project")}</Button>
       </form>
     </Modal>

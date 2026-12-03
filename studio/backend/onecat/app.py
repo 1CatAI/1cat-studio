@@ -1436,13 +1436,14 @@ def create_app() -> FastAPI:
     # PI request is attributed to its parent task in request history and in the
     # rolling Decode aggregate.
     async def internal_pi_context(request: Request):
-        from .agent.pi_runtime import model_context
+        from .agent.dsh_runtime import model_context as dsh_model_context
+        from .agent.pi_runtime import model_context as pi_model_context
 
         authorization = request.headers.get("authorization", "")
         token = authorization[7:] if authorization.lower().startswith("bearer ") else ""
-        context = model_context(token)
+        context = dsh_model_context(token) or pi_model_context(token)
         if not context:
-            raise HTTPException(401, "PI model token is missing or expired")
+            raise HTTPException(401, "Agent model token is missing or expired")
         request.state.onecat_agent_context = context
         return context
 

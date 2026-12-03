@@ -111,7 +111,7 @@ def begin(
     db.patch("engine", "active", {"last_request_at": now})
     context = agent_context or {}
     bucket = context.get("engine") if source == "agent" else source
-    if bucket not in {"pi", "codex"}:
+    if bucket not in {"dsh", "pi", "codex"}:
         bucket = "chat" if source in {"studio", "chat_title"} else "api"
     decode_aggregator.begin(
         id,

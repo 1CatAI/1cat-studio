@@ -8,7 +8,7 @@ export const agentCommands = [
   ["compact", "压缩当前任务上下文", "Compact this task's context"],
   ["skills", "列出当前引擎的项目技能", "List project skills for this engine"],
   ["init", "检查项目并创建 AGENTS.md", "Inspect the project and create AGENTS.md"],
-  ["permissions", "选择只读或项目写入", "Choose read-only or workspace write"],
+  ["permissions", "选择完全权限、项目写入或只读", "Choose full access, workspace write or read-only"],
   ["model", "选择并加载已下载模型", "Choose and load a downloaded model"],
   ["status", "查看执行统计与权限", "View statistics and permissions"],
   ["diff", "查看本轮文件修改", "View this turn's changes"],

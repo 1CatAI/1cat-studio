@@ -22,7 +22,7 @@ from fastapi import HTTPException
 
 from .. import db, model_switch, proxy
 from ..request_metrics import TokenTiming, usage_cache
-from . import desktop, engines, pi_runtime, projects, runtime
+from . import desktop, dsh_runtime, engines, pi_runtime, projects, runtime
 from .protocol import ResponseStream, convert_input
 
 ACTIVE = {"starting", "running", "waiting", "stopping"}
@@ -141,7 +141,7 @@ def start(
     request_id,
     task_id=None,
     source_thread=None,
-    engine="codex",
+    engine="dsh",
     collaboration="single",
     operation="turn",
     permission=None,
@@ -151,19 +151,26 @@ def start(
 ):
     if operation not in {"turn", "review", "compact", "skills"}:
         raise ValueError("Unsupported Agent operation")
-    if engine not in {"codex", "pi"}:
+    if engine not in {"dsh", "codex", "pi"}:
         raise ValueError("Unsupported Agent engine")
     if collaboration not in {"single", "auto", "swarm"}:
         raise ValueError("Unsupported collaboration mode")
     if engine == "codex" and collaboration != "single":
         raise ValueError("Codex 当前仅支持单 Agent / Codex currently supports single-agent mode only")
-    if permission not in {None, "workspace-write", "read-only"} or mode not in {
+    if permission not in {None, "danger-full-access", "workspace-write", "read-only"} or mode not in {
         None,
         "default",
         "plan",
     }:
         raise ValueError("Unsupported Agent mode or permission")
-    if operation == "compact" and (not task_id or not (get(task_id).get("thread_id") or get(task_id).get("pi_session_id"))):
+    if operation == "compact" and (
+        not task_id
+        or not (
+            get(task_id).get("dsh_session_id")
+            or get(task_id).get("thread_id")
+            or get(task_id).get("pi_session_id")
+        )
+    ):
         raise ValueError("先开始一个任务，再压缩上下文 / Start a task before compacting context")
     project = projects.get(project_id)
     # A retry after a lost HTTP response must return the same task/turn.
@@ -203,9 +210,9 @@ def start(
         )
     selected = engines.adapter(engine)
     component = selected.info()
-    native = desktop.private_id(project_id) and engine == "codex" and permission != "read-only" and mode != "plan" and operation == "turn"
+    native = engine == "dsh" or (desktop.private_id(project_id) and engine == "codex" and permission != "read-only" and mode != "plan" and operation == "turn")
     if not component["installed"] or (not native and not component.get("sandbox_ready", component.get("ready", False))):
-        label = "Codex" if engine == "codex" else "PI"
+        label = "DeepSeek Harness" if engine == "dsh" else ("Codex" if engine == "codex" else "PI")
         raise HTTPException(409, f"{label} 组件或执行环境尚未就绪 / {label} runtime is unavailable")
     if operation == "skills":
         state = db.get("engine", "active", {})
@@ -300,6 +307,7 @@ def start(
         )
     else:
         record.setdefault("model", state["profile"]["served_model_name"])
+    default_perm = "danger-full-access" if engine == "dsh" else "workspace-write"
     record.update(
         state="starting",
         settled=False,
@@ -309,7 +317,7 @@ def start(
         current_turn=None,
         operation=operation,
         live_metrics=None,
-        permission=permission or record.get("permission", "workspace-write"),
+        permission=permission or record.get("permission", default_perm),
         mode=mode or record.get("mode", "default"),
         engine=engine,
         collaboration=collaboration,
@@ -322,7 +330,10 @@ def start(
         if record["permission"] == "read-only"
         or record["mode"] == "plan"
         or operation in {"review", "compact", "skills"}
-        else "danger-full-access" if desktop.private_id(project_id) and engine == "codex"
+        else record["permission"]
+        if engine == "dsh"
+        else "danger-full-access"
+        if desktop.private_id(project_id) and engine == "codex"
         else "workspace-write"
     )
     record["request_ids"].append(request_id)
@@ -380,7 +391,11 @@ async def steer(task_id, prompt, request_id, turn_id):
         entries[request_id] = {"prompt": prompt, "turn_id": turn_id, "state": "pending"}
         run.save()
         try:
-            if isinstance(run, PiRun):
+            if isinstance(run, DshRun):
+                raise ValueError(
+                    "请等待本轮任务结束或先停止后再发送新指令 / Wait for this turn to finish or stop it before sending new instructions"
+                )
+            elif isinstance(run, PiRun):
                 await asyncio.to_thread(run.client.steer, prompt)
             else:
                 await run.rpc(
@@ -415,7 +430,7 @@ async def cancel(task_id):
         return record
     run.cancel_requested = True
     run.status("stopping")
-    if isinstance(run, PiRun):
+    if isinstance(run, (PiRun, DshRun)):
         with contextlib.suppress(Exception):
             await asyncio.wait_for(run.abort(), 2)
     elif run.record.get("current_turn"):
@@ -1561,4 +1576,458 @@ class PiRun(Run):
             except (OSError, ValueError, HTTPException) as error:
                 self.record["file_error"] = str(error)
             self.status(self.record["state"], settled=True, current_turn=None)
+            self.done.set()
+
+
+def _format_dsh_tool_label(title: str, raw_input) -> str:
+    if isinstance(raw_input, dict):
+        for key in ("command", "cmd", "script"):
+            val = raw_input.get(key)
+            if isinstance(val, str) and val.strip():
+                line = val.strip().splitlines()[0]
+                return f"{title}: {line[:120]}" if title.lower() not in {"bash", "shell", "run_command"} else line[:140]
+        for key in ("file_path", "path", "target_file", "pattern", "query", "url"):
+            val = raw_input.get(key)
+            if isinstance(val, str) and val.strip():
+                return f"{title} · {val.strip()[:120]}"
+    return title or "tool"
+
+
+def _extract_dsh_tool_output(content) -> str:
+    if not content:
+        return ""
+    parts: list[str] = []
+    items = content if isinstance(content, list) else [content]
+    for entry in items:
+        if isinstance(entry, str):
+            parts.append(entry)
+        elif isinstance(entry, dict):
+            inner = entry.get("content") if entry.get("type") == "content" else entry
+            if isinstance(inner, dict):
+                if isinstance(inner.get("text"), str):
+                    parts.append(inner["text"])
+                else:
+                    parts.append(json.dumps(inner, ensure_ascii=False))
+            elif isinstance(inner, str):
+                parts.append(inner)
+            else:
+                parts.append(json.dumps(entry, ensure_ascii=False))
+    return "\n".join(p for p in parts if p)[:64000]
+
+
+class DshRun(Run):
+    """DeepSeek Harness (@deepseek-ai/dsh) ACP v1 stdio runner with full permissions & local model auto-wiring."""
+
+    def __init__(self, record, project, prompt):
+        super().__init__(record, project, prompt)
+        self.record.setdefault("subagents", [])
+        self._dsh_token: str | None = None
+        self._proc: asyncio.subprocess.Process | None = None
+        self._rpc_seq = 0
+        self._pending: dict[int, asyncio.Future] = {}
+        self._session_id: str | None = self.record.get("dsh_session_id")
+        self._stderr_tail: deque[str] = deque(maxlen=40)
+        self._cancel_sent = False
+
+    def _write_json(self, payload: dict) -> None:
+        if self._proc and self._proc.stdin and not self._proc.stdin.is_closing():
+            data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+            self._proc.stdin.write(data)
+
+    async def _rpc_call(self, method: str, params: dict, timeout: float = 1800.0) -> dict:
+        if not self._proc or not self._proc.stdin:
+            raise RuntimeError("DeepSeek Harness process is not running")
+        self._rpc_seq += 1
+        req_id = self._rpc_seq
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        self._pending[req_id] = fut
+        try:
+            self._write_json({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+            await self._proc.stdin.drain()
+            return await asyncio.wait_for(fut, timeout=timeout)
+        finally:
+            self._pending.pop(req_id, None)
+
+    async def _rpc_notify(self, method: str, params: dict) -> None:
+        if self._proc and self._proc.stdin and not self._proc.stdin.is_closing():
+            self._write_json({"jsonrpc": "2.0", "method": method, "params": params})
+            with contextlib.suppress(OSError):
+                await self._proc.stdin.drain()
+
+    async def _handle_permission_request(self, req_id, params: dict) -> None:
+        readonly = self.record.get("execution_permission") == "read-only"
+        options = params.get("options") or []
+        allow_opt = next(
+            (o.get("optionId") for o in options if o.get("kind") in {"allow_once", "allow_always"}),
+            "allow-once",
+        )
+        reject_opt = next(
+            (o.get("optionId") for o in options if o.get("kind") in {"reject_once", "reject_always"}),
+            "reject-once",
+        )
+        chosen = reject_opt if readonly else allow_opt
+        self._write_json(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"outcome": {"outcome": "selected", "optionId": chosen}},
+            }
+        )
+        if self._proc and self._proc.stdin:
+            with contextlib.suppress(OSError):
+                await self._proc.stdin.drain()
+
+    def _ingest_update(self, update: dict) -> None:
+        kind = update.get("sessionUpdate")
+        turn = self.record.get("current_turn") or "t"
+        if kind in {"agent_thought_chunk", "agent_message_chunk"}:
+            content = update.get("content") or {}
+            text = content.get("text") if isinstance(content, dict) else None
+            if not isinstance(text, str) or not text:
+                return
+            mid = update.get("messageId") or "reply"
+            item_type = "reasoning" if kind == "agent_thought_chunk" else "agentMessage"
+            item_id = f"dsh:{turn}:{mid}:{item_type}"
+            item = self.item(item_id)
+            if item is None:
+                item = {"id": item_id, "type": item_type, "text": "", "finished": False}
+                self.record["items"].append(item)
+                self.emit({"type": "item", "item": item})
+            delta = text[: max(0, 512000 - len(item["text"]))]
+            if delta:
+                item["text"] += delta
+                self.emit({"type": "delta", "id": item_id, "field": "text", "delta": delta})
+        elif kind == "tool_call":
+            call_id = str(update.get("toolCallId") or db.uid())
+            item_id = f"dsh:{turn}:tool:{call_id}"
+            title = str(update.get("title") or "tool")
+            raw_input = update.get("rawInput")
+            command_label = _format_dsh_tool_label(title, raw_input)
+            item = self.item(item_id)
+            if item is None:
+                item = {
+                    "id": item_id,
+                    "type": "commandExecution",
+                    "command": command_label,
+                    "status": "inProgress",
+                    "finished": False,
+                }
+                self.record["items"].append(item)
+                self.tool_started[item_id] = time.monotonic()
+            else:
+                item["command"] = command_label
+                item["status"] = "inProgress"
+            if raw_input and not item.get("aggregatedOutput"):
+                preview = (
+                    raw_input
+                    if isinstance(raw_input, str)
+                    else json.dumps(raw_input, ensure_ascii=False, indent=2)
+                )
+                item["aggregatedOutput"] = f"$ {preview[:4000]}"
+            self.emit({"type": "item", "item": item})
+        elif kind == "tool_call_update":
+            call_id = str(update.get("toolCallId") or "")
+            item_id = f"dsh:{turn}:tool:{call_id}"
+            item = self.item(item_id)
+            if item is None:
+                item = {
+                    "id": item_id,
+                    "type": "commandExecution",
+                    "command": str(update.get("title") or "tool"),
+                    "status": "inProgress",
+                    "finished": False,
+                }
+                self.record["items"].append(item)
+            output = _extract_dsh_tool_output(update.get("content"))
+            if output:
+                item["aggregatedOutput"] = output
+            status = update.get("status")
+            if status in {"completed", "failed"}:
+                item["finished"] = True
+                item["status"] = status
+                item["exitCode"] = 1 if status == "failed" else 0
+                started = self.tool_started.pop(item_id, None)
+                if started is not None:
+                    self.record["metrics"]["tool_s"] += time.monotonic() - started
+                    self.record["metrics"]["tool_calls"] += 1
+            self.emit({"type": "item", "item": item})
+        elif kind == "usage_update":
+            used = update.get("used")
+            size = update.get("size")
+            if isinstance(used, (int, float)):
+                ctx_usage = {
+                    "modelContextWindow": int(size) if isinstance(size, (int, float)) else self.record.get("context_window"),
+                    "last": {"totalTokens": int(used)},
+                    "total": {"totalTokens": int(used)},
+                }
+                self.record["context_usage"] = ctx_usage
+                self.emit({"type": "context", "context_usage": ctx_usage})
+
+    def _sync_proxy_metrics(self) -> None:
+        """Aggregate real token counts, TTFT, and decode stats recorded by Studio's proxy."""
+        try:
+            with db.connect() as conn:
+                rows = conn.execute(
+                    "SELECT status, elapsed, ttft, prompt_tokens, completion_tokens, metrics "
+                    "FROM requests WHERE json_extract(metrics, '$.agent_task_id') = ?",
+                    (self.record["id"],),
+                ).fetchall()
+        except Exception:
+            return
+        if not rows:
+            return
+        in_tok = out_tok = cache_tok = missing = cache_missing = 0
+        llm_s = ttft_s = decode_s = 0.0
+        ttft_n = decode_tok = decode_n = 0
+        for status, elapsed, ttft, pt, ct, raw_m in rows:
+            m = json.loads(raw_m) if raw_m else {}
+            if pt is not None:
+                in_tok += int(pt)
+            else:
+                missing += 1
+            if ct is not None:
+                out_tok += int(ct)
+            cached = m.get("cached_tokens")
+            if cached is not None:
+                cache_tok += int(cached)
+            else:
+                cache_missing += 1
+            if elapsed is not None:
+                llm_s += float(elapsed)
+            if status == 200 and ttft is not None:
+                ttft_s += float(ttft)
+                ttft_n += 1
+            dec_rate = m.get("decode_tokens_s")
+            if status == 200 and dec_rate and ct:
+                decode_tok += int(ct)
+                decode_s += float(ct) / float(dec_rate)
+                decode_n += 1
+        self.record["model_calls"] = len(rows)
+        self.record["usage"] = {
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "cached_tokens": cache_tok,
+            "missing_calls": missing,
+            "cache_missing_calls": cache_missing,
+        }
+        self.record["metrics"].update(
+            llm_s=llm_s,
+            ttft_s=ttft_s,
+            ttft_count=ttft_n,
+            decode_s=decode_s,
+            decode_tokens=decode_tok,
+            decode_calls=decode_n,
+        )
+
+    async def abort(self):
+        if self._session_id and not self._cancel_sent:
+            self._cancel_sent = True
+            await self._rpc_notify("session/cancel", {"sessionId": self._session_id})
+
+    async def execute(self):
+        started = time.monotonic()
+        stdout_task = None
+        stderr_task = None
+
+        async def read_stderr():
+            assert self._proc and self._proc.stderr
+            while True:
+                line = await self._proc.stderr.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", errors="replace").rstrip()
+                if text:
+                    self._stderr_tail.append(text)
+
+        async def read_stdout():
+            assert self._proc and self._proc.stdout
+            while True:
+                line = await self._proc.stdout.readline()
+                if not line:
+                    break
+                raw = line.decode("utf-8", errors="replace").strip()
+                if not raw:
+                    continue
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    continue
+                # Incoming response to our request
+                if "id" in msg and "method" not in msg:
+                    fut = self._pending.get(msg["id"])
+                    if fut and not fut.done():
+                        if "error" in msg and msg["error"] is not None:
+                            err = msg["error"]
+                            detail = err.get("message") if isinstance(err, dict) else str(err)
+                            fut.set_exception(RuntimeError(str(detail)))
+                        else:
+                            fut.set_result(msg.get("result") or {})
+                # Server-to-client request (e.g. session/request_permission)
+                elif "id" in msg and "method" in msg:
+                    if msg["method"] == "session/request_permission":
+                        await self._handle_permission_request(msg["id"], msg.get("params") or {})
+                    else:
+                        self._write_json(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": msg["id"],
+                                "error": {"code": -32601, "message": "Method not supported"},
+                            }
+                        )
+                # Server notification (session/update)
+                elif msg.get("method") == "session/update":
+                    update = (msg.get("params") or {}).get("update")
+                    if isinstance(update, dict):
+                        self._ingest_update(update)
+
+        try:
+            await asyncio.to_thread(self.snapshot_files)
+            cmd, env, self._dsh_token, workspace = dsh_runtime.prepare(self.project, self.record)
+            self._proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=str(workspace),
+                env=env,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=16 * 1024 * 1024,
+                start_new_session=True,
+            )
+            stdout_task = asyncio.create_task(read_stdout())
+            stderr_task = asyncio.create_task(read_stderr())
+
+            await self._rpc_call(
+                "initialize",
+                {"protocolVersion": 1, "clientCapabilities": {}},
+                timeout=45.0,
+            )
+
+            resumed = False
+            if self._session_id:
+                try:
+                    await self._rpc_call(
+                        "session/resume",
+                        {"sessionId": self._session_id, "cwd": str(workspace), "mcpServers": []},
+                        timeout=30.0,
+                    )
+                    resumed = True
+                except Exception:
+                    resumed = False
+
+            if not resumed:
+                created = await self._rpc_call(
+                    "session/new",
+                    {"cwd": str(workspace), "mcpServers": []},
+                    timeout=30.0,
+                )
+                self._session_id = created.get("sessionId")
+                self.record["dsh_session_id"] = self._session_id
+
+            self.record["current_turn"] = db.uid()
+            self.status("running", current_turn=self.record["current_turn"], dsh_session_id=self._session_id)
+
+            operation = self.record.get("operation")
+            prompt_text = self.prompt
+            if operation == "review":
+                prompt_text = (
+                    "Review this project thoroughly and report concrete findings. Do not modify files.\n"
+                    + ("" if prompt_text == "/review" else prompt_text)
+                )
+            elif operation == "compact":
+                prompt_text = "/compact" + ("" if prompt_text == "/compact" else f" {prompt_text}")
+            elif operation == "skills":
+                prompt_text = "List all available project skills and tools you have access to in this workspace."
+            elif self.record.get("mode") == "plan":
+                prompt_text = (
+                    "Analyze this project and propose a clear, decision-complete implementation plan. Do not modify files.\n"
+                    + prompt_text
+                )
+
+            result = await self._rpc_call(
+                "session/prompt",
+                {
+                    "sessionId": self._session_id,
+                    "prompt": [{"type": "text", "text": prompt_text}],
+                },
+                timeout=1800.0,
+            )
+            # Mark all streaming items from this turn as finished
+            turn_prefix = f"dsh:{self.record['current_turn']}:"
+            for item in self.record["items"]:
+                if item["id"].startswith(turn_prefix) and not item.get("finished"):
+                    item["finished"] = True
+                    if item.get("type") == "commandExecution" and item.get("status") == "inProgress":
+                        item["status"] = "completed"
+                    self.emit({"type": "item", "item": item})
+
+            stop_reason = (result or {}).get("stopReason")
+            if stop_reason == "cancelled":
+                self.cancel_requested = True
+                raise asyncio.CancelledError()
+
+            self._sync_proxy_metrics()
+            self.status("completed", usage=self.record["usage"], metrics=self.record["metrics"], model_calls=self.record["model_calls"])
+        except asyncio.CancelledError:
+            self._sync_proxy_metrics()
+            self.status("interrupted" if self.shutdown_requested else "cancelled")
+        except Exception as error:  # noqa: BLE001 — external process boundary
+            self._sync_proxy_metrics()
+            tail = "\n".join(list(self._stderr_tail)[-8:])
+            detail = f"{error}\n{tail}".strip() if tail and str(error) not in tail else str(error)
+            self.status("failed", error=detail[:4000])
+        finally:
+            if self._proc and self._proc.returncode is None:
+                if self.cancel_requested or self.shutdown_requested:
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(self.abort(), 2.0)
+                elif self._session_id:
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(
+                            self._rpc_call("session/close", {"sessionId": self._session_id}, timeout=4.0),
+                            4.0,
+                        )
+                with contextlib.suppress(OSError):
+                    if self._proc.stdin and not self._proc.stdin.is_closing():
+                        self._proc.stdin.close()
+                try:
+                    await asyncio.wait_for(self._proc.wait(), timeout=5.0)
+                except asyncio.TimeoutError:
+                    with contextlib.suppress(ProcessLookupError, OSError):
+                        os.killpg(os.getpgid(self._proc.pid), signal.SIGTERM)
+                    try:
+                        await asyncio.wait_for(self._proc.wait(), timeout=3.0)
+                    except asyncio.TimeoutError:
+                        with contextlib.suppress(ProcessLookupError, OSError):
+                            os.killpg(os.getpgid(self._proc.pid), signal.SIGKILL)
+                        with contextlib.suppress(Exception):
+                            await self._proc.wait()
+            for task in (stdout_task, stderr_task):
+                if task and not task.done():
+                    task.cancel()
+                    with contextlib.suppress(Exception):
+                        await task
+            for fut in list(self._pending.values()):
+                if not fut.done():
+                    fut.set_exception(RuntimeError("DeepSeek Harness connection closed"))
+            self._pending.clear()
+            await proxy.cancel_agent(self.record["id"])
+            dsh_runtime.revoke_model_token(self._dsh_token)
+            self.record["approvals"] = []
+            self.record["elapsed_s"] = self.record.get("elapsed_s", 0) + time.monotonic() - started
+            try:
+                changes = await asyncio.to_thread(self.file_changes)
+                self.record.update(changes)
+                self.emit({"type": "changes", **changes})
+            except (OSError, ValueError, HTTPException) as error:
+                self.record["file_error"] = str(error)
+            self._sync_proxy_metrics()
+            self.status(
+                self.record["state"],
+                settled=True,
+                current_turn=None,
+                usage=self.record["usage"],
+                metrics=self.record["metrics"],
+                model_calls=self.record["model_calls"],
+            )
             self.done.set()

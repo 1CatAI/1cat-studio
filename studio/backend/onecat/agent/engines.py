@@ -1,7 +1,22 @@
 # SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 """Engine boundary shared by task creation and capability discovery."""
 
-from . import pi_runtime, runtime
+from . import dsh_runtime, pi_runtime, runtime
+
+
+class DshEngineAdapter:
+    name = "dsh"
+    version = dsh_runtime.VERSION
+
+    @staticmethod
+    def info():
+        return dsh_runtime.info()
+
+    @staticmethod
+    def create_run(record, project, prompt):
+        from .tasks import DshRun
+
+        return DshRun(record, project, prompt)
 
 
 class CodexEngineAdapter:
@@ -34,7 +49,9 @@ class PiEngineAdapter:
         return PiRun(record, project, prompt)
 
 
-def adapter(name="codex"):
+def adapter(name="dsh"):
+    if name == "dsh":
+        return DshEngineAdapter
     if name == "codex":
         return CodexEngineAdapter
     if name == "pi":

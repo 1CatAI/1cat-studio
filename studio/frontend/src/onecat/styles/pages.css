@@ -2799,6 +2799,45 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 .oc-agent-file-tools small {
   color: var(--muted-foreground);
 }
+.oc-agent-engine-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  padding: 0.34rem 0.72rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
+  background: color-mix(in srgb, var(--primary) 8%, var(--card));
+  color: var(--foreground);
+  font-size: 0.78rem;
+  font-weight: 550;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease;
+}
+.oc-agent-engine-badge:hover {
+  border-color: color-mix(in srgb, var(--primary) 52%, var(--border));
+  background: color-mix(in srgb, var(--primary) 13%, var(--card));
+}
+.oc-agent-engine-badge:active {
+  transform: scale(0.98);
+}
+.oc-agent-engine-badge small {
+  color: var(--muted-foreground);
+  font-size: 0.72rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.oc-agent-engine-dot {
+  width: 0.46rem;
+  height: 0.46rem;
+  border-radius: 999px;
+  background: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.oc-agent-engine-badge[data-ready="true"] .oc-agent-engine-dot {
+  background: #10b981;
+  box-shadow: 0 0 0 3px color-mix(in srgb, #10b981 22%, transparent);
+}
 .oc-agent-engine-picker {
   display: inline-flex;
   align-items: center;

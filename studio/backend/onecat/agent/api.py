@@ -19,7 +19,7 @@ from starlette.responses import StreamingResponse
 from .. import auth, db
 from ..config import state_root
 from ..schemas import DEFAULT_MAX_NUM_SEQS, StrictModel
-from . import desktop, pi_runtime, projects, runtime, tasks
+from . import desktop, dsh_runtime, pi_runtime, projects, runtime, tasks
 
 def agent_access(request: Request):
     local = desktop.local_session(request)
@@ -42,11 +42,11 @@ class NewTask(StrictModel):
     request_id: str = Field(min_length=8, max_length=100)
     source_thread: str | None = None
     operation: Literal["turn", "review", "compact", "skills"] = "turn"
-    permission: Literal["workspace-write", "read-only"] = "workspace-write"
+    permission: Literal["danger-full-access", "workspace-write", "read-only"] = "danger-full-access"
     thinking: bool | None = None
     thinking_effort: Literal["low", "medium", "high", "xhigh"] | None = None
     mode: Literal["default", "plan"] = "default"
-    engine: Literal["codex", "pi"] = "codex"
+    engine: Literal["dsh", "codex", "pi"] = "dsh"
     collaboration: Literal["single", "auto", "swarm"] = "single"
 
 
@@ -56,11 +56,11 @@ class ContinueTask(StrictModel):
     )
     request_id: str = Field(min_length=8, max_length=100)
     operation: Literal["turn", "review", "compact", "skills"] = "turn"
-    permission: Literal["workspace-write", "read-only"] | None = None
+    permission: Literal["danger-full-access", "workspace-write", "read-only"] | None = None
     thinking: bool | None = None
     thinking_effort: Literal["low", "medium", "high", "xhigh"] | None = None
     mode: Literal["default", "plan"] | None = None
-    engine: Literal["codex", "pi"] | None = None
+    engine: Literal["dsh", "codex", "pi"] | None = None
     collaboration: Literal["single", "auto", "swarm"] | None = None
 
 
@@ -77,10 +77,9 @@ class Decision(StrictModel):
 
 @router.get("/status")
 async def status(local: bool = Depends(agent_access)):
-    result = await asyncio.to_thread(runtime.info)
+    dsh = await asyncio.to_thread(dsh_runtime.info)
+    result = dsh.copy()
     result["desktop"] = local
-    codex = result.copy()
-    pi = await asyncio.to_thread(pi_runtime.info)
     from .. import engine
 
     state = engine.private_state()
@@ -101,9 +100,8 @@ async def status(local: bool = Depends(agent_access)):
     aggregate = aggregator.snapshot(2)
     result["model"]["running_requests"] = aggregate["active_requests"]
     result["model"]["waiting_requests"] = aggregate["waiting_requests"]
-    result["engines"] = {"codex": codex, "pi": pi}
-    # These top-level Codex fields are kept for existing Studio clients.
-    result["pi"] = pi
+    result["engines"] = {"dsh": dsh}
+    result["dsh"] = dsh
     return result
 
 
@@ -290,7 +288,7 @@ async def continue_task(task_id: str, data: ContinueTask):
         data.prompt,
         data.request_id,
         task_id=task_id,
-        engine=data.engine or record.get("engine", "codex"),
+        engine=data.engine or record.get("engine", "dsh"),
         collaboration=data.collaboration or record.get("collaboration", "single"),
         operation=data.operation,
         permission=data.permission,
