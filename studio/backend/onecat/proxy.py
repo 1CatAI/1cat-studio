@@ -402,7 +402,15 @@ async def _forward(request: Request, endpoint: str, source: str):
                     task_metrics["decode_tokens"] += max(0, timing.tokens - timing.first_tokens)
                     task_metrics["decode_calls"] += 1
                 run.record["live_metrics"] = None
-                run.emit({"type": "usage", "usage": dict(totals), "model_calls": run.record["model_calls"], "metrics": task_metrics})
+                run.emit(
+                    {
+                        "type": "usage",
+                        "usage": dict(totals),
+                        "model_calls": run.record["model_calls"],
+                        "metrics": task_metrics,
+                        "live_metrics": None,
+                    }
+                )
         schedule_measurements(id, base, headers, before, usage, state, started, end, status, result)
         return result
 
@@ -464,7 +472,7 @@ async def _forward(request: Request, endpoint: str, source: str):
                             from .agent import tasks as agent_tasks
 
                             run = agent_tasks.runs.get(agent_context["task_id"])
-                            if run and now - last_aggregate >= 0.25:
+                            if run and now - last_aggregate >= 0.12:
                                 last_aggregate = now
                                 run.record["decode_aggregate"] = decode_aggregator.snapshot(
                                     2, agent_context["task_id"]

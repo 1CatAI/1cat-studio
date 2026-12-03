@@ -4832,3 +4832,499 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
     grid-template-columns: 1fr;
   }
 }
+
+/* ===== 0.7.1 DeepSeek Harness Agent UX, Telemetry HUD & Project Manager ===== */
+.oc-agent-project-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  color: var(--foreground);
+  transition: border-color var(--oc-motion-fast), background var(--oc-motion-fast);
+}
+.oc-agent-project-pill:hover {
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+  background: var(--secondary);
+}
+.oc-agent-project-pill svg {
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.oc-agent-project-pill select {
+  width: auto;
+  max-width: 220px;
+  min-width: 100px;
+  padding: 4px 2px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--foreground);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.oc-agent-project-pill select:focus-visible {
+  outline: none;
+}
+.oc-agent-manage-projects-btn {
+  gap: 5px;
+  color: var(--muted-foreground);
+}
+.oc-agent-manage-projects-btn small {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+}
+
+/* Live DeepSeek Harness active stage banner (eliminates blank wait states) */
+.oc-agent-live-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0 8px;
+  padding: 9px 14px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+  background: color-mix(in srgb, var(--primary) 7%, var(--card));
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.oc-agent-live-text {
+  font-weight: 500;
+}
+.oc-agent-live-timer {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+}
+
+/* Smooth animated DeepSeek Harness reasoning & semantic tool cards */
+.oc-agent-card {
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  margin: 8px 0;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  overflow: hidden;
+  transition:
+    border-color var(--oc-motion-fast),
+    background var(--oc-motion-fast),
+    box-shadow var(--oc-motion-fast);
+}
+.oc-agent-card:hover {
+  border-color: color-mix(in srgb, var(--foreground) 18%, var(--border));
+}
+.oc-agent-card.is-live {
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 16%, transparent);
+}
+.oc-agent-card.is-failed {
+  border-color: color-mix(in srgb, var(--destructive) 42%, var(--border));
+}
+.oc-agent-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 13px;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+}
+.oc-agent-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  flex-shrink: 0;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+}
+.oc-agent-card-icon.is-reasoning {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--oc-accent-text, var(--primary));
+}
+.oc-agent-card-icon.is-tool-bash {
+  background: color-mix(in srgb, #3b82f6 12%, transparent);
+  color: #3b82f6;
+}
+.oc-agent-card-icon.is-tool-write,
+.oc-agent-card-icon.is-tool-edit {
+  background: color-mix(in srgb, #10b981 12%, transparent);
+  color: #10b981;
+}
+.oc-agent-card-icon.is-tool-read,
+.oc-agent-card-icon.is-tool-search {
+  background: color-mix(in srgb, #8b5cf6 12%, transparent);
+  color: #8b5cf6;
+}
+.oc-agent-card-icon.is-tool-web {
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  color: #f59e0b;
+}
+.oc-agent-card-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+}
+.oc-agent-card-title > strong {
+  font-weight: 560;
+  flex-shrink: 0;
+  color: var(--foreground);
+}
+.oc-agent-card-snippet {
+  font-style: normal;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-agent-tool-kind {
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.oc-agent-tool-cmd {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-agent-card-time {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--secondary);
+}
+.oc-agent-card-state {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.oc-agent-card-ok {
+  color: var(--oc-success, #10b981);
+}
+.oc-agent-card-err {
+  font-size: 11.5px;
+  color: var(--destructive);
+  font-weight: 550;
+}
+.oc-agent-card-chevron {
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.oc-agent-card.is-open .oc-agent-card-chevron {
+  transform: rotate(180deg);
+}
+.oc-agent-card-body {
+  overflow: hidden;
+}
+.oc-agent-card-inner {
+  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  padding: 12px 14px 14px;
+}
+.oc-agent-card-reasoning .oc-agent-card-inner {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--muted-foreground);
+  max-height: 360px;
+  overflow-y: auto;
+}
+.oc-agent-card-tool .oc-agent-card-inner pre {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--foreground);
+}
+
+/* DeepSeek Harness Bottom Telemetry HUD */
+.oc-agent-status {
+  align-items: center;
+}
+.oc-agent-status > span:first-child.is-running {
+  color: var(--foreground);
+  font-weight: 520;
+}
+.oc-agent-status-clock {
+  font-style: normal;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  font-weight: 450;
+}
+.oc-agent-hud {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background var(--oc-motion-fast), color var(--oc-motion-fast);
+}
+.oc-agent-hud:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+.oc-agent-hud-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--secondary) 82%, transparent);
+  white-space: nowrap;
+}
+.oc-agent-hud-chip em {
+  font-style: normal;
+  color: var(--muted-foreground);
+}
+.oc-agent-hud-chip strong {
+  font-weight: 580;
+  color: var(--foreground);
+}
+.oc-agent-hud-chip small {
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+}
+.oc-agent-hud-chip.is-speed svg {
+  color: var(--oc-success, #10b981);
+}
+.oc-agent-hud-chip.is-tool-live {
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--oc-accent-text, var(--primary));
+}
+.oc-agent-hud-chip.is-tool-live svg,
+.oc-agent-hud-chip.is-tool-live strong {
+  color: var(--oc-accent-text, var(--primary));
+}
+.oc-agent-hud-chevron {
+  flex-shrink: 0;
+  opacity: 0.7;
+}
+.oc-agent-follow-wrap {
+  position: absolute;
+  bottom: 185px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+}
+.oc-agent-follow-wrap .oc-agent-follow {
+  position: static;
+  transform: none;
+}
+
+/* Agent Project Manager Modal */
+.oc-project-manager {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: min(520px, 84vw);
+}
+.oc-project-tabs {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--secondary);
+  gap: 4px;
+  align-self: flex-start;
+}
+.oc-project-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 520;
+  cursor: pointer;
+  transition: background var(--oc-motion-fast), color var(--oc-motion-fast);
+}
+.oc-project-tabs button.is-active {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--oc-shadow-control);
+}
+.oc-project-kind-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.oc-project-kind-row button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 520;
+  cursor: pointer;
+  transition: border-color var(--oc-motion-fast), background var(--oc-motion-fast), color var(--oc-motion-fast);
+}
+.oc-project-kind-row button.is-active {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--foreground);
+}
+.oc-project-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.oc-project-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+.oc-project-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.oc-project-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.oc-project-search svg {
+  position: absolute;
+  left: 11px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.oc-project-search input {
+  padding-left: 34px;
+}
+.oc-project-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(420px, 52dvh);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.oc-project-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  transition: border-color var(--oc-motion-fast), background var(--oc-motion-fast);
+}
+.oc-project-item.is-current {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  background: color-mix(in srgb, var(--primary) 6%, var(--card));
+}
+.oc-project-item-main {
+  min-width: 0;
+  flex: 1;
+}
+.oc-project-item-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+}
+.oc-project-item-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-project-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 550;
+  padding: 1px 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.oc-project-pill.is-current {
+  background: color-mix(in srgb, var(--primary) 15%, transparent);
+  color: var(--oc-accent-text, var(--primary));
+}
+.oc-project-pill.is-running {
+  background: color-mix(in srgb, #10b981 16%, transparent);
+  color: #10b981;
+}
+.oc-project-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.oc-project-repo {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-project-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.oc-project-rename-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.oc-project-empty {
+  text-align: center;
+  padding: 28px 16px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}

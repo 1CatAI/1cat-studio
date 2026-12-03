@@ -15,10 +15,11 @@ from . import db
 
 
 @lru_cache(maxsize=64)
-def _template_support(files: tuple) -> tuple[bool, tuple[str, ...], bool]:
+def _template_support(files: tuple) -> tuple[bool, tuple[str, ...], bool, str]:
     supported = False
     efforts = ()
     preserve = False
+    mode = "enable_thinking"
     for filename, _, _ in files:
         path = Path(filename)
         try:
@@ -30,6 +31,7 @@ def _template_support(files: tuple) -> tuple[bool, tuple[str, ...], bool]:
                 text = template if isinstance(template, str) else json.dumps(template)
             if "enable_thinking" in text:
                 supported = True
+                mode = "enable_thinking"
             if "preserve_thinking" in text:
                 preserve = True
             # Only advertise levels explicitly accepted by the deployed template.
@@ -38,9 +40,19 @@ def _template_support(files: tuple) -> tuple[bool, tuple[str, ...], bool]:
                 values = ast.literal_eval(accepted[1])
                 if isinstance(values, (tuple, list)):
                     efforts = tuple(v for v in ("low", "medium", "high", "xhigh") if v in values)
+            # Support templates that drive thinking via reasoning_effort / effort_map (e.g. Inkling-2-Mini Loop).
+            if not efforts:
+                effort_map = re.search(r"\beffort_map\s*=\s*(\{[^}]*\})", text)
+                if effort_map:
+                    mapping = ast.literal_eval(effort_map[1])
+                    if isinstance(mapping, dict):
+                        efforts = tuple(v for v in ("low", "medium", "high", "xhigh") if v in mapping)
+                        if efforts and not supported:
+                            supported = True
+                            mode = "reasoning_effort"
         except (OSError, ValueError, SyntaxError):
             continue
-    return supported, efforts, preserve
+    return supported, efforts, preserve, mode
 
 
 def thinking_support(profile: dict) -> dict:
@@ -54,11 +66,19 @@ def thinking_support(profile: dict) -> dict:
                 files.append((str(file), stat.st_mtime_ns, stat.st_size))
             except OSError:
                 pass
-    supported, efforts, preserve = _template_support(tuple(files))
+    supported, efforts, preserve, mode = _template_support(tuple(files))
+    default_effort = (
+        "high"
+        if mode == "reasoning_effort" and "high" in efforts
+        else "xhigh"
+        if "xhigh" in efforts
+        else (efforts[-1] if efforts else None)
+    )
     return {
         "supported": supported,
+        "mode": mode if supported else None,
         "efforts": list(efforts) if supported else [],
-        "default_effort": "xhigh" if "xhigh" in efforts else (efforts[-1] if efforts else None),
+        "default_effort": default_effort,
         "preserve_thinking": supported and preserve,
         "reason": None
         if supported
@@ -97,6 +117,17 @@ def thinking_kwargs(profile: dict, thinking: bool | None, effort: str | None = N
                 409,
                 "当前模型不支持切换思考，请选择支持此功能的模型 / Select a model with a thinking switch",
             )
+        return {}
+    if support.get("mode") == "reasoning_effort":
+        if not thinking:
+            return {"reasoning_effort": "none"}
+        chosen = effort if effort is not None else support.get("default_effort")
+        if chosen is not None:
+            if chosen not in support["efforts"]:
+                raise HTTPException(
+                    409, "当前模型不支持此思考强度 / This model does not support this thinking level"
+                )
+            return {"reasoning_effort": chosen}
         return {}
     result = {"enable_thinking": thinking}
     if thinking and support["preserve_thinking"]:

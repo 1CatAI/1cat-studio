@@ -1678,6 +1678,20 @@ class DshRun(Run):
             with contextlib.suppress(OSError):
                 await self._proc.stdin.drain()
 
+    def _close_open_reasoning(self, turn: str) -> None:
+        prefix = f"dsh:{turn}:"
+        now_wall = time.time()
+        for existing in self.record["items"]:
+            if (
+                existing["id"].startswith(prefix)
+                and existing.get("type") == "reasoning"
+                and not existing.get("finished")
+            ):
+                existing["finished"] = True
+                if existing.get("started_at") and existing.get("duration_ms") is None:
+                    existing["duration_ms"] = max(0, int((now_wall - existing["started_at"]) * 1000))
+                self.emit({"type": "item", "item": existing})
+
     def _ingest_update(self, update: dict) -> None:
         kind = update.get("sessionUpdate")
         turn = self.record.get("current_turn") or "t"
@@ -1688,10 +1702,18 @@ class DshRun(Run):
                 return
             mid = update.get("messageId") or "reply"
             item_type = "reasoning" if kind == "agent_thought_chunk" else "agentMessage"
+            if item_type == "agentMessage":
+                self._close_open_reasoning(turn)
             item_id = f"dsh:{turn}:{mid}:{item_type}"
             item = self.item(item_id)
             if item is None:
-                item = {"id": item_id, "type": item_type, "text": "", "finished": False}
+                item = {
+                    "id": item_id,
+                    "type": item_type,
+                    "text": "",
+                    "finished": False,
+                    "started_at": time.time(),
+                }
                 self.record["items"].append(item)
                 self.emit({"type": "item", "item": item})
             delta = text[: max(0, 512000 - len(item["text"]))]
@@ -1699,6 +1721,7 @@ class DshRun(Run):
                 item["text"] += delta
                 self.emit({"type": "delta", "id": item_id, "field": "text", "delta": delta})
         elif kind == "tool_call":
+            self._close_open_reasoning(turn)
             call_id = str(update.get("toolCallId") or db.uid())
             item_id = f"dsh:{turn}:tool:{call_id}"
             title = str(update.get("title") or "tool")
@@ -1709,13 +1732,16 @@ class DshRun(Run):
                 item = {
                     "id": item_id,
                     "type": "commandExecution",
+                    "tool_name": title,
                     "command": command_label,
                     "status": "inProgress",
                     "finished": False,
+                    "started_at": time.time(),
                 }
                 self.record["items"].append(item)
                 self.tool_started[item_id] = time.monotonic()
             else:
+                item["tool_name"] = title
                 item["command"] = command_label
                 item["status"] = "inProgress"
             if raw_input and not item.get("aggregatedOutput"):
@@ -1734,9 +1760,11 @@ class DshRun(Run):
                 item = {
                     "id": item_id,
                     "type": "commandExecution",
+                    "tool_name": str(update.get("title") or "tool"),
                     "command": str(update.get("title") or "tool"),
                     "status": "inProgress",
                     "finished": False,
+                    "started_at": time.time(),
                 }
                 self.record["items"].append(item)
             output = _extract_dsh_tool_output(update.get("content"))
@@ -1749,8 +1777,11 @@ class DshRun(Run):
                 item["exitCode"] = 1 if status == "failed" else 0
                 started = self.tool_started.pop(item_id, None)
                 if started is not None:
-                    self.record["metrics"]["tool_s"] += time.monotonic() - started
+                    elapsed_tool = time.monotonic() - started
+                    item["duration_ms"] = max(0, int(elapsed_tool * 1000))
+                    self.record["metrics"]["tool_s"] += elapsed_tool
                     self.record["metrics"]["tool_calls"] += 1
+                    self.emit({"type": "metrics", "metrics": dict(self.record["metrics"])})
             self.emit({"type": "item", "item": item})
         elif kind == "usage_update":
             used = update.get("used")
@@ -1925,7 +1956,13 @@ class DshRun(Run):
                 self.record["dsh_session_id"] = self._session_id
 
             self.record["current_turn"] = db.uid()
-            self.status("running", current_turn=self.record["current_turn"], dsh_session_id=self._session_id)
+            self.record["turn_started_at"] = time.time()
+            self.status(
+                "running",
+                current_turn=self.record["current_turn"],
+                turn_started_at=self.record["turn_started_at"],
+                dsh_session_id=self._session_id,
+            )
 
             operation = self.record.get("operation")
             prompt_text = self.prompt
@@ -1954,9 +1991,12 @@ class DshRun(Run):
             )
             # Mark all streaming items from this turn as finished
             turn_prefix = f"dsh:{self.record['current_turn']}:"
+            now_wall = time.time()
             for item in self.record["items"]:
                 if item["id"].startswith(turn_prefix) and not item.get("finished"):
                     item["finished"] = True
+                    if item.get("started_at") and item.get("duration_ms") is None:
+                        item["duration_ms"] = max(0, int((now_wall - item["started_at"]) * 1000))
                     if item.get("type") == "commandExecution" and item.get("status") == "inProgress":
                         item["status"] = "completed"
                     self.emit({"type": "item", "item": item})

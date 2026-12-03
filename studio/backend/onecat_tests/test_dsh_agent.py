@@ -307,3 +307,25 @@ for line in sys.stdin:
     assert any(c["path"] == "created.txt" and c["kind"] == "added" for c in record.get("changes", []))
     assert "hello dsh" in (record.get("diff") or "")
 
+
+def test_inkling_effort_map_thinking_support(tmp_path):
+    from onecat.model_controls import thinking_kwargs, thinking_support
+
+    tpl = tmp_path / "chat_template.jinja"
+    tpl.write_text(
+        '{%- set effort_map = {"none": 0.0, "minimal": 0.1, "low": 0.2, "medium": 0.7, "high": 0.9, "xhigh": 0.99, "max": 0.99} -%}\n'
+        '{%- set eff = reasoning_effort if reasoning_effort is defined else 0.9 -%}\n',
+        encoding="utf-8",
+    )
+    profile = {"model_path": str(tmp_path)}
+    support = thinking_support(profile)
+    assert support["supported"] is True
+    assert support["mode"] == "reasoning_effort"
+    assert support["efforts"] == ["low", "medium", "high", "xhigh"]
+    assert support["default_effort"] == "high"
+    assert thinking_kwargs(profile, False) == {"reasoning_effort": "none"}
+    assert thinking_kwargs(profile, True, "low") == {"reasoning_effort": "low"}
+    assert thinking_kwargs(profile, True, "xhigh") == {"reasoning_effort": "xhigh"}
+    assert thinking_kwargs(profile, True) == {"reasoning_effort": "high"}
+
+

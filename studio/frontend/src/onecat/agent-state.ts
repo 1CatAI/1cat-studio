@@ -8,6 +8,7 @@ export type Subagent = {
 };
 export type AgentItem = {
   id: string; type: string; text?: string; status?: string; command?: string; finished?: boolean;
+  tool_name?: string; started_at?: number; duration_ms?: number;
   aggregatedOutput?: string; exitCode?: number | null; summary?: string[]; review?: string;
   changes?: { path: string; diff?: string; kind?: { type?: string } }[];
 };
@@ -28,7 +29,7 @@ export type AgentTask = {
   settled?: boolean;
   model_label?: string; context_window?: number; codex_version?: string;
   permission?: "danger-full-access" | "workspace-write" | "read-only"; mode?: "default" | "plan"; turn_count?: number;
-  thinking?: boolean; thinking_effort?: "low" | "medium" | "high" | "xhigh" | null; current_turn?: string; operation?: string;
+  thinking?: boolean; thinking_effort?: "low" | "medium" | "high" | "xhigh" | null; current_turn?: string; turn_started_at?: number; operation?: string;
   execution_permission?: "workspace-write" | "read-only" | "danger-full-access";
   engine?: "dsh" | "codex" | "pi";
   collaboration?: "single" | "auto" | "swarm";

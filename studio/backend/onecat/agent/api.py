@@ -36,6 +36,10 @@ class NewProject(StrictModel):
     repository: str | None = Field(default=None, max_length=200)
 
 
+class UpdateProject(StrictModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
 class NewTask(StrictModel):
     project_id: str
     prompt: str = Field(min_length=1, max_length=64000)
@@ -107,7 +111,36 @@ async def status(local: bool = Depends(agent_access)):
 
 @router.get("/projects")
 def list_projects(local: bool = Depends(agent_access)):
-    return {"items": [p for p in db.all_records("agent_projects") if local or not desktop.private_id(p["id"])]}
+    all_tasks = db.all_records("agent_tasks")
+    counts: dict[str, int] = {}
+    last_updated: dict[str, float] = {}
+    active_projects: set[str] = set()
+    for t in all_tasks:
+        pid = t.get("project_id")
+        if not pid:
+            continue
+        counts[pid] = counts.get(pid, 0) + 1
+        upd = float(t.get("updated_at") or t.get("created_at") or 0)
+        if upd > last_updated.get(pid, 0):
+            last_updated[pid] = upd
+        if t.get("id") in tasks.workers or t.get("state") in tasks.ACTIVE:
+            active_projects.add(pid)
+    items = []
+    for p in db.all_records("agent_projects"):
+        if not local and desktop.private_id(p["id"]):
+            continue
+        pid = p["id"]
+        items.append(
+            {
+                **p,
+                "task_count": counts.get(pid, 0),
+                "active": pid in active_projects,
+                "updated_at": max(float(p.get("created_at") or 0), last_updated.get(pid, 0)),
+                "workspace": str(state_root() / "agent/projects" / pid / "workspace"),
+            }
+        )
+    items.sort(key=lambda item: item.get("updated_at", 0), reverse=True)
+    return {"items": items}
 
 
 @router.post("/projects")
@@ -177,6 +210,17 @@ async def create_project(data: NewProject, local: bool = Depends(agent_access)):
     except BaseException:
         shutil.rmtree(location.parent, ignore_errors=True)
         raise
+    return record
+
+
+@router.patch("/projects/{project_id}")
+def rename_project(project_id: str, data: UpdateProject):
+    record = projects.get(project_id)
+    name = data.name.strip()
+    if not name:
+        raise ValueError("Enter a project name")
+    record["name"] = name
+    db.put("agent_projects", project_id, record)
     return record
 
 
@@ -367,7 +411,7 @@ async def events(task_id: str, request: Request):
                 return
             try:
                 await asyncio.wait_for(run.changed.wait(), 0.5)
-                await asyncio.sleep(0.08)
+                await asyncio.sleep(0.016)
             except TimeoutError:
                 yield ": keepalive\n\n"
 
