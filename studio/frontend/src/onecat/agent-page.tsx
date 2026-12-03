@@ -239,24 +239,52 @@ function livePhaseText(
   optimistic: boolean,
   t: (zh: string, en: string) => string,
 ) {
-  if (optimistic && !task) return t("正在启动 DeepSeek Harness 并分析请求…", "Starting DeepSeek Harness and analyzing request…");
+  if (optimistic && !task) return t("正在启动 DeepSeek Harness…", "Starting DeepSeek Harness…");
   if (!task) return "";
-  if (task.state === "starting") return t("正在连接模型并初始化工作区…", "Connecting to model and preparing workspace…");
+  if (task.state === "starting") return t("正在连接当前模型并初始化会话…", "Connecting to model and initializing session…");
+
+  const live = task.live_metrics;
+  const speedSuffix =
+    live?.decode_tokens_s != null && live.decode_tokens_s > 0
+      ? ` · ${live.decode_tokens_s.toFixed(1)} tok/s`
+      : "";
+
+  const activeTool = [...task.items].reverse().find((it) => it.type === "commandExecution" && !it.finished);
+  if (activeTool) {
+    const meta = classifyTool(activeTool.tool_name, activeTool.command);
+    const cmdPreview = (activeTool.command || "").trim();
+    const shortCmd = cmdPreview.length > 48 ? cmdPreview.slice(0, 48) + "…" : cmdPreview;
+    return shortCmd ? `${t(meta.activeZh, meta.activeEn)}：${shortCmd}` : `${t(meta.activeZh, meta.activeEn)}…`;
+  }
+
+  if (task.live_phase?.kind === "tool_prep") {
+    const meta = classifyTool(task.live_phase.tool);
+    return `${t(`准备${meta.zh}`, `Preparing ${meta.en}`)}${speedSuffix}`;
+  }
+  if (task.live_phase?.kind === "thinking") {
+    return `${t("正在实时思考", "Thinking live")}${speedSuffix}`;
+  }
+  if (task.live_phase?.kind === "answering") {
+    return `${t("正在流式输出回复", "Streaming reply")}${speedSuffix}`;
+  }
+
   const last = task.items.at(-1);
   if (!last || last.type === "userMessage" || last.type === "commandMessage") {
     return t("等待模型首字响应…", "Waiting for first token…");
   }
   if (last.type === "reasoning" && !last.finished) {
-    return t("正在深度思考…", "Thinking…");
-  }
-  if (last.type === "commandExecution" && !last.finished) {
-    const meta = classifyTool(last.tool_name, last.command);
-    return `${t(meta.activeZh, meta.activeEn)}…`;
+    return `${t("正在实时思考", "Thinking live")}${speedSuffix}`;
   }
   if (last.type === "agentMessage" && !last.finished) {
-    return t("正在流式生成回复…", "Streaming response…");
+    return `${t("正在流式输出回复", "Streaming reply")}${speedSuffix}`;
   }
-  return t("深度求索中，等待下一步决策…", "Deep diving into next step…");
+  if (live) {
+    return `${t("模型正在推理生成", "Model generating")}${speedSuffix}`;
+  }
+  if (last.type === "commandExecution" && last.finished) {
+    return t("工具已返回结果，等待模型继续响应…", "Tool finished, waiting for model response…");
+  }
+  return t("等待模型响应…", "Waiting for model response…");
 }
 
 function useLiveClock(active: boolean, startedAtSec?: number | null) {
@@ -1873,6 +1901,7 @@ const Activity = memo(function Activity({
         ? { kind: "edit" as const, zh: "修改文件", en: "Edit files" }
         : classifyTool(item.tool_name, item.command);
     const failed = item.status === "failed" || (item.exitCode != null && item.exitCode !== 0);
+    const aborted = item.status === "cancelled" || item.status === "interrupted";
     const outputText =
       item.aggregatedOutput ||
       item.changes?.map((change) => `${change.path}\n${change.diff || ""}`).join("\n") ||
@@ -1906,6 +1935,8 @@ const Activity = memo(function Activity({
           <span className="oc-agent-card-state">
             {failed ? (
               <span className="oc-agent-card-err">{t(`退出 ${item.exitCode ?? 1}`, `Exit ${item.exitCode ?? 1}`)}</span>
+            ) : aborted ? (
+              <span className="oc-agent-card-aborted">{t("已中止", "Aborted")}</span>
             ) : item.status === "completed" || !running ? (
               <Check size={14} className="oc-agent-card-ok" />
             ) : (

@@ -329,3 +329,51 @@ def test_inkling_effort_map_thinking_support(tmp_path):
     assert thinking_kwargs(profile, True) == {"reasoning_effort": "high"}
 
 
+def test_dsh_proxy_live_streaming_reconciles_without_duplicates(tmp_path, monkeypatch):
+    monkeypatch.setenv("ONECAT_STUDIO_HOME", str(tmp_path))
+    record = {
+        "id": "task-stream",
+        "project_id": "proj-stream",
+        "title": "Stream",
+        "state": "running",
+        "model": "inkling-2-mini",
+        "engine": "dsh",
+        "current_turn": "t1",
+        "context_window": 262144,
+        "items": [],
+        "approvals": [],
+        "model_calls": 0,
+        "usage": {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0, "missing_calls": 0, "cache_missing_calls": 0},
+        "metrics": {"llm_s": 0, "tool_s": 0, "tool_calls": 0, "ttft_s": 0, "ttft_count": 0, "decode_s": 0, "decode_tokens": 0, "decode_calls": 0},
+    }
+    run = tasks.DshRun(record, {"id": "proj-stream", "name": "Demo"}, "hi")
+    run.ingest_proxy_delta("req-1", {"reasoning_content": "step 1 "})
+    run.ingest_proxy_delta("req-1", {"reasoning_content": "step 2"})
+    assert record["live_phase"] == {"kind": "thinking"}
+    run.ingest_proxy_delta("req-1", {"content": "Final "})
+    run.ingest_proxy_delta("req-1", {"content": "answer"})
+    assert record["live_phase"] == {"kind": "answering"}
+    run.finish_proxy_stream("req-1")
+
+    # Now ACP emits its post-hoc committed blocks: must reconcile in place with ZERO duplicates
+    run._ingest_update({
+        "sessionUpdate": "agent_thought_chunk",
+        "messageId": "m-1",
+        "content": {"type": "text", "text": "step 1 step 2"},
+    })
+    run._ingest_update({
+        "sessionUpdate": "agent_message_chunk",
+        "messageId": "m-1",
+        "content": {"type": "text", "text": "Final answer"},
+    })
+
+    reasonings = [it for it in record["items"] if it["type"] == "reasoning"]
+    answers = [it for it in record["items"] if it["type"] == "agentMessage"]
+    assert len(reasonings) == 1
+    assert len(answers) == 1
+    assert reasonings[0]["text"] == "step 1 step 2"
+    assert answers[0]["text"] == "Final answer"
+    assert reasonings[0]["duration_ms"] is not None
+
+
+

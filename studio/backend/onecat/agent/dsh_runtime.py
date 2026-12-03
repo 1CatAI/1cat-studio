@@ -156,8 +156,13 @@ def prepare(project: dict, task: dict) -> tuple[list[str], dict[str, str], str, 
     )
     try:
         model_id = str(task["model"])
-        context_window = int(task.get("context_window") or 131072)
-        max_tokens = min(32768, max(4096, context_window // 2))
+        raw_ctx = task.get("context_window")
+        if not raw_ctx:
+            from .. import engine
+
+            raw_ctx = (engine.private_state().get("profile") or {}).get("max_model_len")
+        context_window = int(raw_ctx or 32768)
+        max_tokens = min(65536, max(4096, context_window // 2))
         base_url = _studio_internal_base_url()
 
         # JSON is valid YAML 1.2 and safely escapes arbitrary model identifiers/URLs.

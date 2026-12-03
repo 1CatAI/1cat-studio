@@ -81,6 +81,16 @@ export function Shell() {
   const t = useText();
   const [chatToolsTarget, setChatToolsTarget] = useState<HTMLDivElement | null>(null);
   const path = useRouterState({ select: (s) => s.location.pathname });
+  const prevPath = useRef(path);
+  const routeDirection =
+    prevPath.current === "/chat" && path === "/agent"
+      ? 1
+      : prevPath.current === "/agent" && path === "/chat"
+        ? -1
+        : 0;
+  useEffect(() => {
+    prevPath.current = path;
+  }, [path]);
   const conversation = useConversationNavigation();
   const currentThread = useRouterState({
     select: (s) => (s.location.search as { thread?: string }).thread,
@@ -589,7 +599,23 @@ export function Shell() {
           }
           tabIndex={conversation.mode ? 0 : undefined}
         >
-          <ChatToolsTarget.Provider value={chatToolsTarget}><Outlet /></ChatToolsTarget.Provider>
+          <ChatToolsTarget.Provider value={chatToolsTarget}>
+            <motion.div
+              key={path}
+              className="oc-route-stage"
+              initial={
+                enabled
+                  ? routeDirection !== 0
+                    ? { opacity: 0, x: routeDirection * 18 }
+                    : { opacity: 0, y: 6 }
+                  : false
+              }
+              animate={{ opacity: 1, x: 0, y: 0 }}
+              transition={enabled ? { duration: 0.24, ease: [0.22, 1, 0.36, 1] } : { duration: 0 }}
+            >
+              <Outlet />
+            </motion.div>
+          </ChatToolsTarget.Provider>
         </main>
       </section>
       <Dialog.Root open={historyOpen && !pinned} onOpenChange={setHistoryOpen}>

@@ -42,6 +42,7 @@ export type AgentTask = {
     decode_s: number; decode_tokens: number; decode_calls: number };
   live_metrics?: { output_tokens?: number | null; elapsed_s: number; ttft_s?: number | null;
     decode_tokens_s?: number | null; reason?: string | null } | null;
+  live_phase?: { kind: "thinking" | "answering" | "tool_prep"; tool?: string } | null;
   context_usage?: { modelContextWindow?: number | null; last: { totalTokens: number }; total: { totalTokens: number } };
   plan?: { step: string; status: string }[];
 };

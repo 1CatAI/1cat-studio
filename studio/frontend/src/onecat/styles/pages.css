@@ -5031,6 +5031,22 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   color: var(--destructive);
   font-weight: 550;
 }
+.oc-agent-card-aborted {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--secondary);
+}
+.oc-route-stage {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+  will-change: transform, opacity;
+}
 .oc-agent-card-chevron {
   color: var(--muted-foreground);
   flex-shrink: 0;

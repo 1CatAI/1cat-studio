@@ -230,10 +230,15 @@ def start(
                 "请求标识已用于不同操作 / Request ID was already used for a different operation",
             )
         return previous
-    require_idle(project_id)
-    if len(workers) >= 2:
+    if project_id in uploading:
         raise HTTPException(
-            409, "最多同时运行两个 Agent 任务 / At most two Agent tasks may run at once"
+            409,
+            "项目文件正在上传，请稍后重试 / Project files are uploading; retry after completion",
+        )
+    if task_id and (task_id in workers or get(task_id).get("state") in ACTIVE):
+        raise HTTPException(
+            409,
+            "当前会话正在执行中，请等待本轮结束或先停止 / This session is already running",
         )
     selected = engines.adapter(engine)
     component = selected.info()
@@ -251,6 +256,12 @@ def start(
         }
     else:
         state = model_state()
+    max_concurrent = max(12, int((state.get("profile") or {}).get("max_num_seqs") or 4) * 3)
+    if len(workers) >= max_concurrent:
+        raise HTTPException(
+            409,
+            f"当前并发会话已达上限（{max_concurrent}），请稍候再试 / Concurrent session limit ({max_concurrent}) reached",
+        )
     now = time.time()
     if task_id:
         record = get(task_id)
@@ -1655,6 +1666,10 @@ class DshRun(Run):
         self._session_id: str | None = self.record.get("dsh_session_id")
         self._stderr_tail: deque[str] = deque(maxlen=40)
         self._cancel_sent = False
+        self._proxy_steps: dict[str, dict] = {}
+        self._streamed_reasoning: deque[str] = deque()
+        self._streamed_messages: deque[str] = deque()
+        self._acp_reconciled: dict[tuple[str, str], str] = {}
 
     def _write_json(self, payload: dict) -> None:
         if self._proc and self._proc.stdin and not self._proc.stdin.is_closing():
@@ -1719,6 +1734,104 @@ class DshRun(Run):
                     existing["duration_ms"] = max(0, int((now_wall - existing["started_at"]) * 1000))
                 self.emit({"type": "item", "item": existing})
 
+    def _set_live_phase(self, phase: dict | None) -> None:
+        if self.record.get("live_phase") != phase:
+            self.record["live_phase"] = phase
+            self.emit({"type": "live_phase", "live_phase": phase})
+
+    def ingest_proxy_delta(self, request_id: str, delta: dict) -> None:
+        """Stream token-by-token reasoning, content, and tool-prep straight from vLLM proxy."""
+        turn = self.record.get("current_turn") or "t"
+        step = self._proxy_steps.setdefault(request_id, {})
+
+        r_text = delta.get("reasoning_content") or delta.get("reasoning")
+        if isinstance(r_text, str) and r_text:
+            item_id = step.get("reasoning_id")
+            if not item_id:
+                item_id = f"dsh:{turn}:stream:{request_id}:reasoning"
+                step["reasoning_id"] = item_id
+                item = {
+                    "id": item_id,
+                    "type": "reasoning",
+                    "text": "",
+                    "finished": False,
+                    "started_at": time.time(),
+                }
+                self.record["items"].append(item)
+                self.emit({"type": "item", "item": item})
+            else:
+                item = self.item(item_id)
+            if item is not None:
+                chunk = r_text[: max(0, 512000 - len(item["text"]))]
+                if chunk:
+                    item["text"] += chunk
+                    self.emit({"type": "delta", "id": item_id, "field": "text", "delta": chunk})
+            self._set_live_phase({"kind": "thinking"})
+
+        c_text = delta.get("content")
+        if isinstance(c_text, str) and c_text:
+            if step.get("reasoning_id"):
+                self._close_open_reasoning(turn)
+            item_id = step.get("message_id")
+            if not item_id:
+                item_id = f"dsh:{turn}:stream:{request_id}:agentMessage"
+                step["message_id"] = item_id
+                item = {
+                    "id": item_id,
+                    "type": "agentMessage",
+                    "text": "",
+                    "finished": False,
+                    "started_at": time.time(),
+                }
+                self.record["items"].append(item)
+                self.emit({"type": "item", "item": item})
+            else:
+                item = self.item(item_id)
+            if item is not None:
+                chunk = c_text[: max(0, 512000 - len(item["text"]))]
+                if chunk:
+                    item["text"] += chunk
+                    self.emit({"type": "delta", "id": item_id, "field": "text", "delta": chunk})
+            self._set_live_phase({"kind": "answering"})
+
+        tool_calls = delta.get("tool_calls")
+        if isinstance(tool_calls, list) and tool_calls:
+            if step.get("reasoning_id"):
+                self._close_open_reasoning(turn)
+            for tc in tool_calls:
+                if isinstance(tc, dict):
+                    fn = tc.get("function")
+                    if isinstance(fn, dict) and isinstance(fn.get("name"), str) and fn["name"].strip():
+                        step["tool_prep"] = fn["name"].strip()
+            self._set_live_phase({"kind": "tool_prep", "tool": step.get("tool_prep") or "tool"})
+
+    def finish_proxy_stream(self, request_id: str) -> None:
+        """Finalize proxy-streamed items so subsequent post-hoc ACP updates reconcile cleanly."""
+        step = self._proxy_steps.pop(request_id, None)
+        if not step:
+            return
+        now_wall = time.time()
+        r_id = step.get("reasoning_id")
+        if r_id:
+            item = self.item(r_id)
+            if item and not item.get("finished"):
+                item["finished"] = True
+                if item.get("started_at") and item.get("duration_ms") is None:
+                    item["duration_ms"] = max(0, int((now_wall - item["started_at"]) * 1000))
+                self.emit({"type": "item", "item": item})
+            self._streamed_reasoning.append(r_id)
+        m_id = step.get("message_id")
+        if m_id:
+            item = self.item(m_id)
+            if item and not item.get("finished"):
+                item["finished"] = True
+                if item.get("started_at") and item.get("duration_ms") is None:
+                    item["duration_ms"] = max(0, int((now_wall - item["started_at"]) * 1000))
+                self.emit({"type": "item", "item": item})
+            self._streamed_messages.append(m_id)
+        if not step.get("tool_prep"):
+            self._set_live_phase(None)
+
     def _ingest_update(self, update: dict) -> None:
         kind = update.get("sessionUpdate")
         turn = self.record.get("current_turn") or "t"
@@ -1727,10 +1840,26 @@ class DshRun(Run):
             text = content.get("text") if isinstance(content, dict) else None
             if not isinstance(text, str) or not text:
                 return
-            mid = update.get("messageId") or "reply"
+            mid = str(update.get("messageId") or "reply")
             item_type = "reasoning" if kind == "agent_thought_chunk" else "agentMessage"
             if item_type == "agentMessage":
                 self._close_open_reasoning(turn)
+            # Reconcile against items already streamed live via proxy.py to avoid duplicates.
+            reconcile_key = (mid, item_type)
+            existing_id = self._acp_reconciled.get(reconcile_key)
+            if existing_id is None:
+                queue = self._streamed_reasoning if item_type == "reasoning" else self._streamed_messages
+                if queue:
+                    existing_id = queue.popleft()
+                    self._acp_reconciled[reconcile_key] = existing_id
+            if existing_id is not None:
+                item = self.item(existing_id)
+                if item is not None:
+                    # Keep the live-streamed text & accurate duration; ensure text is at least as complete.
+                    if len(text) > len(item.get("text") or ""):
+                        item["text"] = text[:512000]
+                        self.emit({"type": "item", "item": item})
+                    return
             item_id = f"dsh:{turn}:{mid}:{item_type}"
             item = self.item(item_id)
             if item is None:
@@ -1749,6 +1878,7 @@ class DshRun(Run):
                 self.emit({"type": "delta", "id": item_id, "field": "text", "delta": delta})
         elif kind == "tool_call":
             self._close_open_reasoning(turn)
+            self._set_live_phase(None)
             call_id = str(update.get("toolCallId") or db.uid())
             item_id = f"dsh:{turn}:tool:{call_id}"
             title = str(update.get("title") or "tool")
@@ -2080,6 +2210,17 @@ class DshRun(Run):
             self._pending.clear()
             await proxy.cancel_agent(self.record["id"])
             dsh_runtime.revoke_model_token(self._dsh_token)
+            self._set_live_phase(None)
+            now_wall = time.time()
+            terminal_status = "cancelled" if self.record.get("state") in {"cancelled", "interrupted"} else "failed"
+            for item in self.record["items"]:
+                if not item.get("finished"):
+                    item["finished"] = True
+                    if item.get("started_at") and item.get("duration_ms") is None:
+                        item["duration_ms"] = max(0, int((now_wall - item["started_at"]) * 1000))
+                    if item.get("type") == "commandExecution" and item.get("status") == "inProgress":
+                        item["status"] = "completed" if self.record.get("state") == "completed" else terminal_status
+                    self.emit({"type": "item", "item": item})
             self.record["approvals"] = []
             self.record["elapsed_s"] = self.record.get("elapsed_s", 0) + time.monotonic() - started
             try:
@@ -2093,6 +2234,7 @@ class DshRun(Run):
                 self.record["state"],
                 settled=True,
                 current_turn=None,
+                live_phase=None,
                 usage=self.record["usage"],
                 metrics=self.record["metrics"],
                 model_calls=self.record["model_calls"],

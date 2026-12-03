@@ -368,6 +368,8 @@ async def _forward(request: Request, endpoint: str, source: str):
 
             run = agent_tasks.runs.get(agent_context["task_id"])
             if run:
+                if hasattr(run, "finish_proxy_stream"):
+                    run.finish_proxy_stream(id)
                 run.record["model_calls"] = run.record.get("model_calls", 0) + 1
                 totals = run.record.setdefault(
                     "usage",
@@ -472,6 +474,12 @@ async def _forward(request: Request, endpoint: str, source: str):
                             from .agent import tasks as agent_tasks
 
                             run = agent_tasks.runs.get(agent_context["task_id"])
+                            if run and hasattr(run, "ingest_proxy_delta"):
+                                choices = event.get("choices") or []
+                                if choices and isinstance(choices[0], dict):
+                                    delta = choices[0].get("delta")
+                                    if isinstance(delta, dict):
+                                        run.ingest_proxy_delta(id, delta)
                             if run and now - last_aggregate >= 0.12:
                                 last_aggregate = now
                                 run.record["decode_aggregate"] = decode_aggregator.snapshot(
