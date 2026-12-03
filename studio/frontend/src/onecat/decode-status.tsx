@@ -16,7 +16,8 @@ export function DecodeStatus() {
   const label = t("实时聚合 Decode", "Live aggregate Decode");
   const activeCount = data?.active_requests ?? 0;
   const rate = data?.decode_tokens_s ?? null;
-  const live = activeCount > 0 && rate != null && rate > 0;
+  const live = activeCount > 0 || (rate != null && rate > 0);
+  const hasRate = rate != null && rate > 0;
   const buckets = [
     ["pi", "PI"],
     ["codex", "Codex"],
@@ -45,7 +46,9 @@ export function DecodeStatus() {
             <span className="oc-fluid-idle-dot" aria-hidden="true" />
           )}
           <span className="oc-fluid-value">
-            {rate != null ? (
+            {live && !hasRate ? (
+              t("生成中", "Streaming")
+            ) : rate != null ? (
               <SpringNumber
                 value={Number(rate.toFixed(1))}
                 format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}

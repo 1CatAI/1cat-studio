@@ -64,7 +64,7 @@ export function ThinkingToggle({ value, effort, onChange, support, disabled }: {
       <button type="button" className="oc-thinking-control" aria-label={t("深度思考", "Thinking")}
         aria-pressed={value} aria-description={label} disabled={disabled}>
         <ThinkingMark depth={depth} />
-        <span className="oc-thinking-caption" data-reserve={t("思考 · 极高", "Think · Extra high")}>
+        <span className="oc-thinking-caption">
           <span>{t("思考", "Think")}{value ? ` · ${label}` : ""}</span>
         </span>
         <ChevronDown className="oc-thinking-chevron" size={12} aria-hidden="true" />

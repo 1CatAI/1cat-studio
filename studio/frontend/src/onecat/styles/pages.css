@@ -3481,6 +3481,7 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 
 /* 2. Single Unified Morphing Status Card */
 .oc-ota-card {
+  min-height: 152px;
   border-radius: 22px;
   border: 1px solid var(--border);
   background: var(--card);
@@ -3797,6 +3798,7 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  background: linear-gradient(155deg, #100b24 0%, #1a113b 48%, #261438 100%);
   color: #ffffff;
 }
 .oc-ota-spotlight-hero-copy {
@@ -4012,4 +4014,27 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 }
 @media (max-width: 640px) {
   .oc-bench-grid { grid-template-columns: 1fr; }
+}
+
+/* Compact hardware compatibility callout on Creative workspace */
+.oc-creative-hw-warn {
+  margin: 4px 0 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--oc-warning) 30%, var(--border));
+  background: color-mix(in srgb, var(--oc-warning) 9%, var(--card));
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.5;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.oc-creative-hw-warn::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--oc-warning);
+  flex-shrink: 0;
 }

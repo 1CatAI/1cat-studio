@@ -225,7 +225,7 @@ export function ServicePage() {
                 <h3><Terminal size={15} aria-hidden="true" /> {t("一键接入客户端", "Quick-connect snippets")}</h3>
                 <Segments role="radiogroup" aria-label={t("客户端类型", "Client snippet")}>
                   {([
-                    ["claude", "Claude Code"],
+                    ["claude", "OpenAI CLI"],
                     ["cursor", "Cursor"],
                     ["python", "Python"],
                     ["curl", "cURL"],
@@ -244,12 +244,23 @@ export function ServicePage() {
               </div>
               {(() => {
                 const served = engine?.profile?.served_model_name || "YOUR_MODEL";
-                const apiKeyHint = keys?.items[0]?.prefix ? `${keys.items[0].prefix}…` : "YOUR_API_KEY";
+                const isRemoteOrigin =
+                  typeof window !== "undefined" &&
+                  !["127.0.0.1", "localhost", "::1"].includes(window.location.hostname) &&
+                  currentEndpoint !== endpoint;
+                const activeUrl = isRemoteOrigin ? currentEndpoint : endpoint;
+                const apiKeyVal = secret || "<YOUR_API_KEY>";
+                const keyNote = secret
+                  ? ""
+                  : t(
+                      "# 请在下方「创建密钥」获取完整 API Key 后替换 <YOUR_API_KEY>\n",
+                      "# Create an API key below and replace <YOUR_API_KEY>\n",
+                    );
                 const snippets = {
-                  claude: `# Claude Code / OpenAI-compatible CLI\nexport OPENAI_BASE_URL="${endpoint}"\nexport OPENAI_API_KEY="${apiKeyHint}"\nexport OPENAI_MODEL="${served}"`,
-                  cursor: `// Cursor Settings -> Models -> OpenAI API Key\n// Override OpenAI Base URL: ${endpoint}\n// Model Name: ${served}\n// API Key: ${apiKeyHint}`,
-                  python: `from openai import OpenAI\n\nclient = OpenAI(base_url="${endpoint}", api_key="${apiKeyHint}")\nresp = client.chat.completions.create(\n    model="${served}",\n    messages=[{"role": "user", "content": "Hello!"}],\n    stream=True,\n)\nfor chunk in resp:\n    print(chunk.choices[0].delta.content or "", end="", flush=True)`,
-                  curl: `curl ${endpoint}/chat/completions \\\n  -H 'Authorization: Bearer ${apiKeyHint}' \\\n  -H 'Content-Type: application/json' \\\n  -d '${JSON.stringify({ model: served, messages: [{ role: "user", content: "Hello" }], stream: true })}'`,
+                  claude: `${keyNote}export OPENAI_BASE_URL="${activeUrl}"\nexport OPENAI_API_KEY="${apiKeyVal}"\nexport OPENAI_MODEL="${served}"`,
+                  cursor: `// Cursor Settings -> Models -> OpenAI API Key\n// Override OpenAI Base URL: ${activeUrl}\n// Model Name: ${served}\n// API Key: ${apiKeyVal}`,
+                  python: `${keyNote}from openai import OpenAI\n\nclient = OpenAI(base_url="${activeUrl}", api_key="${apiKeyVal}")\nresp = client.chat.completions.create(\n    model="${served}",\n    messages=[{"role": "user", "content": "Hello!"}],\n    stream=True,\n)\nfor chunk in resp:\n    print(chunk.choices[0].delta.content or "", end="", flush=True)`,
+                  curl: `${keyNote}curl ${activeUrl}/chat/completions \\\n  -H 'Authorization: Bearer ${apiKeyVal}' \\\n  -H 'Content-Type: application/json' \\\n  -d '${JSON.stringify({ model: served, messages: [{ role: "user", content: "Hello" }], stream: true })}'`,
                 };
                 const code = snippets[clientTab];
                 return (

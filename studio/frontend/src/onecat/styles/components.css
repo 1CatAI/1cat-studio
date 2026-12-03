@@ -445,7 +445,7 @@ select.oc-select:focus-visible,
 :is(.oc-shell, .oc-dialog, .oc-login, .oc-history-panel) [data-slot="input"],
 .oc-field select {
   border-radius: 12px;
-  background: var(--card);
+  background-color: var(--card);
   transition:
     border-color var(--oc-motion-fast),
     box-shadow var(--oc-motion-fast);

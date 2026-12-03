@@ -365,39 +365,39 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
 
   const spotlightPillars = [
     {
-      icon: Sparkles,
-      tag: t("物理动效", "Fluid Motion"),
-      title: t("柔性反拨，随你而动", "Tactile springs, effortlessly fluid"),
+      icon: Cpu,
+      tag: t("Loop 循环架构", "Loop Architecture"),
+      title: t("Inkling-2-Mini + DSpark7 原生支持", "Inkling-2-Mini with built-in DSpark7"),
       body: t(
-        "全局交互引入真实弹簧物理模型，按钮按压、标签滑移、卡片形变与页面转场皆可即时中断、自然回弹。",
-        "Every press, segmented control, morphing card, and sheet follows interruptible spring physics.",
-      ),
-    },
-    {
-      icon: Layers,
-      tag: t("光学材质", "Living Glass"),
-      title: t("纯净中性色，轻盈景深", "Optical neutrality, quiet depth"),
-      body: t(
-        "告别沉重边框与杂乱装饰，采用黑曜石深色与纯白柔影浅色双主题，辅以液态毛玻璃浮层与平滑数字滚轮。",
-        "Pure obsidian dark and alabaster light surfaces with translucent glass sheets and rolling numbers.",
+        "模型库原生内置 Loop 循环架构模型与 3× 循环显存精准预估，搭配内置 DSpark7 投机采样，4×V100 16GB 开箱即用。",
+        "Native Loop architecture support with per-GPU Loop KV estimation and built-in DSpark7 speculative decoding.",
       ),
     },
     {
       icon: ShieldCheck,
-      tag: t("无感 OTA", "Zero-Downtime OTA"),
-      title: t("模型不掉线，异常自回滚", "Live models stay online"),
+      tag: t("整机一体化 OTA", "Unified System OTA"),
+      title: t("Studio 与推理引擎一次升级，模型零中断", "Studio + 1Cat-vLLM in one signed OTA"),
       body: t(
-        "香港主源与德国备源双节点断点续传，Ed25519 签名强校验；升级期间已加载的大模型推理服务持续在线。",
-        "Resumable multi-mirror downloads verified by Ed25519 while active vLLM inference stays uninterrupted.",
+        "单次 Ed25519 签名校验同步覆盖控制面与 1Cat-vLLM 推理引擎，香港/德国双节点断点续传，升级期间在线推理服务不掉线。",
+        "One Ed25519-signed update covers both Studio and 1Cat-vLLM with resumable mirrors and zero model downtime.",
       ),
     },
     {
-      icon: Cpu,
-      tag: t("显存洞察", "Dynamic VRAM"),
-      title: t("多卡显存占用，一眼明晰", "Real-time per-GPU headroom"),
+      icon: Sparkles,
+      tag: t("旗舰交互与高刷", "Flagship Fluid UI"),
+      title: t("全局 ⌘K 命令面板 · 顶栏流体云", "Global ⌘K palette & Fluid Cloud pill"),
       body: t(
-        "根据本机真实 GPU 规格、上下文长度与并发实时预估每卡显存与 KV 容量，配合 DFlash2 一键加速。",
-        "Live per-GPU VRAM and KV cache capacity telemetry tailored to your exact hardware topology.",
+        "新增液态玻璃 ⌘K 全局命令面板、实时声波流体云药丸与六阶段联通加载轨道，全程不锁 60fps，原生适配 120Hz/240Hz 高刷屏。",
+        "Liquid glass ⌘K command palette, live Fluid Cloud pill, and 6-stage launch rail running at native display refresh rates.",
+      ),
+    },
+    {
+      icon: Zap,
+      tag: t("性能洞察与测速", "Insights & Benchmark"),
+      title: t("双轴能效联动曲线 · API 一键测速", "Dual-axis telemetry & live probe"),
+      body: t(
+        "性能页支持功率/速度/联动双轴同屏对比与实时能效比（tok/J）；服务 API 页提供多端接入代码与在线一键测速（TTFT + tok/s）。",
+        "Dual-axis power & decode charts with real-time tok/J efficiency, plus copy-ready client snippets and one-click live benchmarking.",
       ),
     },
   ];

@@ -644,9 +644,9 @@ export default function CreativePage() {
           </p>
         )}
         {model && !model.hardware_available && (
-          <p>
+          <p className="oc-creative-hw-warn" role="status">
             {t(
-              "当前可用硬件不足以运行这个模型。",
+              "当前可用硬件不足以运行这个模型（需更高显存 GPU）。",
               "This model needs more compatible GPU memory.",
             )}
           </p>

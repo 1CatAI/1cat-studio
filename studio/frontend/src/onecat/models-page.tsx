@@ -417,7 +417,11 @@ export function ProfileEditor({
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
-      title={modelId ? modelLabel(initial) : t("模型运行设置", "Model settings")}
+      title={
+        initial.name || initial.catalog_id || initial.model_path
+          ? modelLabel(initial)
+          : t("模型运行设置", "Model settings")
+      }
     >
       {!!changed.length && <p className="oc-profile-change" role="status">{t("重启后应用", "Apply on restart")}: {changed.map(([label, before, after]) => `${label} ${before} → ${after}`).join(" · ")}</p>}
       {supportsAutoProfile && (

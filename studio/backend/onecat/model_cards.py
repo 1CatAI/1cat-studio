@@ -33,6 +33,9 @@ def excerpt(markdown: str, minimum_length: int = 40) -> str:
         text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", lambda m: "" if m[0].startswith("!") else m[1], paragraph)
         text = re.sub(r"<[^>]*>", "", text)
         text = " ".join(unescape(text).replace("**", "").replace("`", "").split())
+        # Skip cross-model publisher announcements (e.g. "New from us: ...").
+        if re.match(r"^(?:new from us|announcement|update)\s*:", text, flags=re.I):
+            continue
         if len(text) >= minimum_length:
             return text[:237].rstrip() + "…" if len(text) > 240 else text
     return ""

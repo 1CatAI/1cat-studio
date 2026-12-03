@@ -929,3 +929,30 @@ textarea {
   .oc-launch-rail { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 12px; }
   .oc-launch-rail-track { display: none; }
 }
+
+/* Cohesive header engine readiness chip */
+.oc-header-engine-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 540;
+  white-space: nowrap;
+}
+.oc-header-engine-state[data-ready="true"] {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--oc-success) 10%, var(--secondary));
+}
+.oc-header-engine-state[data-ready="true"]::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--oc-success);
+  flex-shrink: 0;
+}

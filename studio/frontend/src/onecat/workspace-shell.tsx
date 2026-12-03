@@ -538,7 +538,14 @@ export function Shell() {
               <Search size={13} aria-hidden="true" />
               <kbd>⌘K</kbd>
             </button>
-            <span className="oc-header-engine-state">
+            <span
+              className="oc-header-engine-state"
+              data-ready={
+                path !== "/canvas" && path !== "/creative" && !engineError && engine?.state === "ready"
+                  ? "true"
+                  : undefined
+              }
+            >
               {(path === "/canvas" || path === "/creative")
                 ? t("整机 GPU", "All GPUs")
                 : engineError ? t("连接中断", "Disconnected")
