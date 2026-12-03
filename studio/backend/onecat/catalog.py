@@ -582,6 +582,19 @@ def create_default_profile(model_id):
 
 def backfill_default_profiles() -> list[str]:
     """Create defaults for downloads completed before a compatible runtime appeared."""
+    # Auto-heal catalog-default Inkling-2-Mini profiles created with the pre-0.6.3 256K/0.85 setting
+    # that exceeded 4x16GB V100 KV headroom (~5.85 GiB needed vs 5.26 GiB available).
+    for prof in db.all_records("profiles"):
+        if (
+            prof.get("source") == "catalog-default"
+            and prof.get("catalog_id") == "thinkingmachines/Inkling-2-Mini"
+            and prof.get("max_model_len") == 262144
+            and float(prof.get("gpu_memory_utilization") or 0) <= 0.85
+        ):
+            prof["max_model_len"] = 131072
+            prof["gpu_memory_utilization"] = 0.88
+            prof["max_num_seqs"] = min(int(prof.get("max_num_seqs") or 4), 4)
+            db.put("profiles", prof["id"], prof)
     created = []
     for model in db.all_records("models"):
         if not model.get("catalog_id") or not model_entry(model.get("path", "")):

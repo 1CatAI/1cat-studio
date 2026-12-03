@@ -461,19 +461,31 @@ def test_dynamic_vram_estimator_across_gpu_topologies_and_params():
     )
     assert est_122b_32g["status"] == "ok"
 
-    # 6. Inkling-2-Mini Loop architecture (18.8 GB NVFP4+MXFP8 + built-in DSpark7) fits 4x16GB
-    est_inkling = estimate_vram(
+    # 6. Inkling-2-Mini Loop architecture calibrated to real 4xV100-16GB measurements:
+    #    128K @ 0.88 util fits comfortably, whereas 256K @ 0.85 util honestly flags overflow.
+    est_inkling_ok = estimate_vram(
         catalog_id="thinkingmachines/Inkling-2-Mini",
         devices=gpus(4, 16384),
         tensor_parallel_size=4,
-        max_model_len=32768,
+        max_model_len=131072,
         max_num_seqs=4,
-        kv_cache_dtype="auto",
-        gpu_memory_utilization=0.80,
+        kv_cache_dtype="float16",
+        gpu_memory_utilization=0.88,
     )
-    assert est_inkling["status"] == "ok"
-    assert 4.4 <= est_inkling["weights_per_gpu_gb"] <= 5.2
-    assert est_inkling["kv_pool_per_gpu_gb"] > 4.5
+    assert est_inkling_ok["status"] == "ok"
+    assert 6.4 <= est_inkling_ok["weights_per_gpu_gb"] <= 7.0
+    assert est_inkling_ok["kv_pool_per_gpu_gb"] >= 4.5
+
+    est_inkling_256k = estimate_vram(
+        catalog_id="thinkingmachines/Inkling-2-Mini",
+        devices=gpus(4, 16384),
+        tensor_parallel_size=4,
+        max_model_len=262144,
+        max_num_seqs=8,
+        kv_cache_dtype="float16",
+        gpu_memory_utilization=0.85,
+    )
+    assert est_inkling_256k["status"] == "overflow"
 
 
 def test_inkling2_mini_catalog_and_unified_runtime_ota_protocol():

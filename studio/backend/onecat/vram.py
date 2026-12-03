@@ -15,7 +15,7 @@ from . import db, gpu
 _CATALOG_KV_SPECS: dict[str, tuple[int, int, int, int, float]] = {
     "QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4": (16, 48, 4, 256, 72.0),
     "unsloth/Qwen3.8-27B-NVFP4": (16, 48, 4, 256, 72.0),
-    "thinkingmachines/Inkling-2-Mini": (8, 0, 8, 128, 28.0),
+    "thinkingmachines/Inkling-2-Mini": (24, 0, 8, 128, 32.0),
     "Qwen/Qwen3.8-27B-FP8": (16, 48, 4, 256, 72.0),
     "QuantTrio/Qwen3.6-27B-AWQ": (16, 48, 4, 256, 72.0),
     "Qwen/Qwen3.6-27B-FP8": (16, 48, 4, 256, 72.0),
@@ -72,11 +72,11 @@ def _inspect_local_model_cached(path_str: str, dir_mtime_ns: int, cfg_mtime_ns: 
     layer_types = text.get("layer_types")
     archs = [str(a).lower() for a in (cfg.get("architectures") or [])]
     if any("inkling2loop" in a for a in archs) or (model_type and "inkling" in model_type):
-        # Inkling-2-Mini Loop: 4 global layers with 2 inside the 3x loop core -> 8 effective global KV passes
-        # plus bounded 1024-window sliding layers & short conv state (~28 MB/seq).
-        full_attn = 8
+        # Calibrated to 1Cat-vLLM 1.5.5 on 4xV100-16GB:
+        # 262144 tokens in fp16 requires ~5.85 GiB/rank KV (~23.4 KB/tok/GPU on TP4 -> 24 effective KV layers).
+        full_attn = 24
         linear = 0
-        mamba_bytes_total = int(28 * 1024 * 1024)
+        mamba_bytes_total = int(32 * 1024 * 1024)
     elif isinstance(layer_types, list) and layer_types:
         full_attn = sum(1 for lt in layer_types if lt == "full_attention")
         linear = len(layer_types) - full_attn
@@ -172,7 +172,12 @@ def _effective_kv_dtype(
     # 1Cat-vLLM auto_profile selects INT8 per-token/head KV on SM70 (V100) for
     # non-QSA models so 256K context fits cleanly in 16GB/32GB VRAM.
     is_sm70 = bool(devices) and all(d.get("compute_capability") == [7, 0] for d in devices)
-    if auto_profile and is_sm70 and model_type not in {"qwen4_exp", "qwen4_exp_text", "qwen4expforconditionalgeneration"}:
+    if (
+        auto_profile
+        and is_sm70
+        and model_type not in {"qwen4_exp", "qwen4_exp_text", "qwen4expforconditionalgeneration"}
+        and not (model_type and "inkling" in model_type)
+    ):
         return "int8_per_token_head"
     return "auto"
 
@@ -256,6 +261,13 @@ def estimate_vram(
 
     weights_total_gb = float(spec.get("weight_bytes") or 0) / _GIB
     weights_per_gpu_gb = weights_total_gb / tp
+    # Inkling-2-Mini Loop replicates vision encoder / non-TP buffers + built-in DSpark7 mtp.safetensors (~6.73 GiB/rank on TP4).
+    is_inkling_loop = bool(
+        (catalog_id and "inkling" in catalog_id.lower())
+        or (spec.get("model_type") and "inkling" in str(spec.get("model_type")).lower())
+    )
+    if is_inkling_loop and tp >= 2:
+        weights_per_gpu_gb += 2.00
 
     spec_method = str((speculative_config or {}).get("method") or "").lower()
     if spec_method == "dflash":
