@@ -934,6 +934,7 @@ textarea {
 .oc-header-engine-state {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 6px;
   height: 28px;
   padding: 0 10px;
@@ -942,6 +943,12 @@ textarea {
   color: var(--muted-foreground);
   font-size: 12px;
   font-weight: 540;
+  white-space: nowrap;
+}
+.oc-cmdk-trigger,
+.oc-fluid-cloud,
+.oc-header-power {
+  flex-shrink: 0;
   white-space: nowrap;
 }
 .oc-header-engine-state[data-ready="true"] {

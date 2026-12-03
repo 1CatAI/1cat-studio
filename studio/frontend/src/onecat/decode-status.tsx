@@ -30,8 +30,8 @@ export function DecodeStatus() {
       <Popover.Trigger asChild>
         <motion.button
           type="button"
-          layout="position"
-          transition={enabled ? SPRING.fluid : { duration: 0 }}
+          whileTap={enabled ? { scale: 0.96 } : undefined}
+          transition={enabled ? SPRING.snappy : { duration: 0 }}
           className="oc-header-decode oc-fluid-cloud"
           data-live={live || undefined}
           aria-label={label}
