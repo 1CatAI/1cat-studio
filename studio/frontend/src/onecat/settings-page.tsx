@@ -5,7 +5,6 @@ import {
   Download,
   PackageOpen,
   FileDown,
-  ExternalLink,
 } from "lucide-react";
 import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
@@ -78,8 +77,7 @@ export function SettingsPage() {
   const versions = useRef<Partial<Record<keyof Settings, number>>>({});
   const baseline = saved ?? data;
   const settings = baseline && { ...baseline, ...pending };
-  const [modelscopeToken, setModelscopeToken] = useState(""),
-    [backup, setBackup] = useState(""),
+  const [backup, setBackup] = useState(""),
     [restore, setRestore] = useState(""),
     [passwordOpen, setPasswordOpen] = useState(false),
     [oldPassword, setOldPassword] = useState(""),
@@ -128,8 +126,9 @@ export function SettingsPage() {
       <nav className="oc-settings-nav" aria-label={t("设置分类", "Settings sections")}>
         {[
           ["updates", t("软件更新", "Software update")],
-          ["appearance", t("外观", "Appearance")], ["models", t("模型与环境", "Models and runtimes")],
+          ["appearance", t("外观", "Appearance")],
           ["log-analysis", t("日志分析", "Log analysis")],
+          ["runtimes", t("运行环境", "Runtimes")],
           ["policy", t("服务策略", "Service policy")], ["data", t("数据维护", "Data")],
         ].map(([id, label]) => <a key={id} href={"#settings-" + id}>{label}</a>)}
       </nav>
@@ -160,58 +159,8 @@ export function SettingsPage() {
               </Field>
 </div>
           </div>
-          <div className="oc-panel" id="settings-models">
-            <div className="oc-row oc-spaced">
-              <h2>{t("模型与下载", "Models and downloads")}</h2>
-              <Button variant="outline" asChild><Link to="/setup">{t("管理运行环境", "Manage runtimes")}</Link></Button>
-            </div>
-            <div className="oc-form-grid">
-              <Field label={t("模型存储目录", "Model directory")}>
-                <SettingInput value={settings.model_directory}
-                  onCommit={raw => change("model_directory", raw)} />
-              </Field>
-              <Field label={t("ModelScope 下载源", "ModelScope endpoint")}>
-                <SettingInput type="url" value={settings.modelscope_endpoint}
-                  onCommit={raw => change("modelscope_endpoint", raw)} />
-              </Field>
-            </div>
-            <Field
-              label="ModelScope token"
-              hint={
-                data?.modelscope_token_set
-                  ? t(
-                      "已保存 token。填写新 token 可替换。",
-                      "A token is saved. Enter a new one to replace it.",
-                    )
-                  : t("访问受限模型时需要。", "Required for gated models.")
-              }
-            >
-              <div className="oc-row">
-                <Input
-                  type="password"
-                  value={modelscopeToken}
-                  onChange={(e) => setModelscopeToken(e.target.value)}
-                  autoComplete="off"
-                />
-                <Action
-                  disabled={!modelscopeToken}
-                  variant="outline"
-                  run={async () => {
-                    await mutation(
-                      "/api/settings/modelscope-token",
-                      { token: modelscopeToken },
-                      "PUT",
-                    );
-                    setModelscopeToken("");
-                  }}
-                >
-                  {t("保存 token", "Save token")}
-                </Action>
-              </div>
-            </Field>
-          </div>
           <LogAnalysisSettings />
-      <div className="oc-panel">
+      <div className="oc-panel" id="settings-runtimes">
         <div className="oc-row">
           <h2>{t("运行包版本", "Runtime versions")}</h2>
           <Button variant="outline" asChild>
@@ -347,33 +296,6 @@ export function SettingsPage() {
             {t("恢复此备份", "Restore this backup")}
           </Action>
         </details>
-      </div>
-      <div className="oc-panel">
-        <h2>1Cat Studio {cap?.version || "0.1.0"}</h2>
-        <p className="oc-muted">
-          {t(
-            "本项目采用 1Cat 社区源码许可证。硬件预装销售与换皮销售须另行授权。",
-            "This project uses the 1Cat Community Source License. Hardware-bundled and rebranded sales require permission.",
-          )}
-        </p>
-        <div className="oc-actions oc-spaced">
-          <Button asChild variant="outline">
-            <a href="/source.tar.gz">
-              <FileDown />
-              {t("下载对应源码", "Corresponding source")}
-            </a>
-          </Button>
-          <Button asChild variant="ghost">
-            <a
-              href="/license.txt"
-              target="_blank"
-              rel="noreferrer"
-            >
-              <ExternalLink />
-              {t("查看许可证", "View license")}
-            </a>
-          </Button>
-        </div>
       </div>
       <Modal
         open={passwordOpen}
