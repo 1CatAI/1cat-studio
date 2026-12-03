@@ -3953,3 +3953,63 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 :root[data-ui-motion="off"] .oc-ota-bar-track[data-indeterminate] .oc-ota-bar-fill {
   animation: none;
 }
+
+/* Service API Quick-Connect & Live Endpoint Benchmark */
+.oc-api-connect {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.oc-api-connect h3 {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.oc-api-snippet-box {
+  position: relative;
+  margin-top: 12px;
+}
+.oc-api-snippet-box pre {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 14px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.oc-api-copy-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+.oc-bench-grid {
+  margin-top: 16px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.oc-bench-grid > div {
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.oc-bench-grid span {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.oc-bench-grid strong {
+  font-family: var(--font-heading);
+  font-size: 22px;
+  font-weight: 640;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 640px) {
+  .oc-bench-grid { grid-template-columns: 1fr; }
+}

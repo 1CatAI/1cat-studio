@@ -15,7 +15,12 @@ import {
   X,
   Download,
   Trash2,
+  Gauge,
+  LoaderCircle,
+  Play,
+  Terminal,
 } from "lucide-react";
+import { Segments, SpringNumber } from "./motion";
 import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
 import { Progress } from "@/onecat/ui";
@@ -74,7 +79,17 @@ export function ServicePage() {
   const [newKey, setNewKey] = useState(false),
     [keyName, setKeyName] = useState(""),
     [secret, setSecret] = useState(""),
-    [logName, setLogName] = useState<string | null>(null);
+    [logName, setLogName] = useState<string | null>(null),
+    [clientTab, setClientTab] = useState<"claude" | "cursor" | "python" | "curl">("claude"),
+    [benchBusy, setBenchBusy] = useState(false),
+    [benchError, setBenchError] = useState(""),
+    [benchResult, setBenchResult] = useState<{
+      ttftMs: number;
+      tps: number;
+      tokens: number;
+      totalS: number;
+      preview: string;
+    } | null>(null);
   const log = useQuery<{ text: string }>(
     logName ? "/api/logs/" + logName : null,
     2000,
@@ -205,20 +220,171 @@ export function ServicePage() {
                 <code>{currentEndpoint}</code>
               </p>
             )}
-            <details>
-              <summary>{t("调用示例", "Example request")}</summary>
-              <pre className="oc-log">
-                {"curl " +
-                  endpoint +
-                  "/chat/completions \\\n  -H 'Authorization: Bearer YOUR_API_KEY' \\\n  -H 'Content-Type: application/json' \\\n  -d '" +
-                  JSON.stringify({
-                    model: engine?.profile?.served_model_name || "YOUR_MODEL",
-                    messages: [{ role: "user", content: "Hello" }],
-                    stream: true,
-                  }) +
-                  "'"}
-              </pre>
-            </details>
+            <div className="oc-api-connect">
+              <div className="oc-row oc-spaced">
+                <h3><Terminal size={15} aria-hidden="true" /> {t("一键接入客户端", "Quick-connect snippets")}</h3>
+                <Segments role="radiogroup" aria-label={t("客户端类型", "Client snippet")}>
+                  {([
+                    ["claude", "Claude Code"],
+                    ["cursor", "Cursor"],
+                    ["python", "Python"],
+                    ["curl", "cURL"],
+                  ] as const).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="radio"
+                      aria-checked={clientTab === id}
+                      onClick={() => setClientTab(id)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </Segments>
+              </div>
+              {(() => {
+                const served = engine?.profile?.served_model_name || "YOUR_MODEL";
+                const apiKeyHint = keys?.items[0]?.prefix ? `${keys.items[0].prefix}…` : "YOUR_API_KEY";
+                const snippets = {
+                  claude: `# Claude Code / OpenAI-compatible CLI\nexport OPENAI_BASE_URL="${endpoint}"\nexport OPENAI_API_KEY="${apiKeyHint}"\nexport OPENAI_MODEL="${served}"`,
+                  cursor: `// Cursor Settings -> Models -> OpenAI API Key\n// Override OpenAI Base URL: ${endpoint}\n// Model Name: ${served}\n// API Key: ${apiKeyHint}`,
+                  python: `from openai import OpenAI\n\nclient = OpenAI(base_url="${endpoint}", api_key="${apiKeyHint}")\nresp = client.chat.completions.create(\n    model="${served}",\n    messages=[{"role": "user", "content": "Hello!"}],\n    stream=True,\n)\nfor chunk in resp:\n    print(chunk.choices[0].delta.content or "", end="", flush=True)`,
+                  curl: `curl ${endpoint}/chat/completions \\\n  -H 'Authorization: Bearer ${apiKeyHint}' \\\n  -H 'Content-Type: application/json' \\\n  -d '${JSON.stringify({ model: served, messages: [{ role: "user", content: "Hello" }], stream: true })}'`,
+                };
+                const code = snippets[clientTab];
+                return (
+                  <div className="oc-api-snippet-box">
+                    <pre className="oc-log">{code}</pre>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="oc-api-copy-btn"
+                      onClick={() => {
+                        void copyText(code);
+                      }}
+                    >
+                      <Copy size={13} />
+                      {t("复制配置", "Copy snippet")}
+                    </Button>
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+
+          <div className="oc-panel">
+            <div className="oc-row">
+              <div>
+                <h2><Gauge size={17} style={{ display: "inline", verticalAlign: "-3px", marginRight: 6 }} />{t("在线连通性与实时测速", "Live endpoint benchmark")}</h2>
+                <p className="oc-muted">
+                  {t(
+                    "向当前运行中的模型发送一次轻量流式请求（64 tokens），实测首字延迟与解码吞吐。",
+                    "Send a lightweight 64-token streaming probe to verify latency and decode speed.",
+                  )}
+                </p>
+              </div>
+              <Button
+                disabled={benchBusy || engine?.state !== "ready"}
+                onClick={async () => {
+                  setBenchBusy(true);
+                  setBenchError("");
+                  const t0 = performance.now();
+                  let firstTokenAt: number | null = null;
+                  let chunks = 0;
+                  let textOut = "";
+                  try {
+                    const res = await fetch("/api/inference/generate/stream", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        model: engine?.profile?.served_model_name || engine?.model?.name || "default",
+                        messages: [{ role: "user", content: "Count from 1 to 20 separated by commas." }],
+                        max_tokens: 64,
+                        temperature: 0,
+                        stream: true,
+                      }),
+                    });
+                    if (!res.ok || !res.body) {
+                      throw new Error(`HTTP ${res.status}`);
+                    }
+                    const reader = res.body.getReader();
+                    const dec = new TextDecoder();
+                    let buf = "";
+                    while (true) {
+                      const { done, value } = await reader.read();
+                      if (done) break;
+                      buf += dec.decode(value, { stream: true });
+                      for (const line of buf.split("\n")) {
+                        if (!line.startsWith("data:")) continue;
+                        const payload = line.slice(5).trim();
+                        if (!payload || payload === "[DONE]") continue;
+                        try {
+                          const obj = JSON.parse(payload);
+                          const delta = obj.choices?.[0]?.delta?.content || obj.choices?.[0]?.delta?.reasoning_content || "";
+                          if (delta) {
+                            if (firstTokenAt === null) firstTokenAt = performance.now();
+                            chunks += 1;
+                            textOut += delta;
+                          }
+                        } catch {
+                          /* ignore partial SSE frame */
+                        }
+                      }
+                      buf = buf.slice(buf.lastIndexOf("\n") + 1);
+                    }
+                    const tEnd = performance.now();
+                    const ttftMs = Math.max(1, (firstTokenAt ?? tEnd) - t0);
+                    const decodeS = Math.max(0.05, (tEnd - (firstTokenAt ?? t0)) / 1000);
+                    const estTokens = Math.max(chunks, Math.round(textOut.length / 3.5));
+                    setBenchResult({
+                      ttftMs,
+                      tps: estTokens / decodeS,
+                      tokens: estTokens,
+                      totalS: (tEnd - t0) / 1000,
+                      preview: textOut.trim().slice(0, 140),
+                    });
+                  } catch (err) {
+                    setBenchError(String((err as Error).message || err));
+                  } finally {
+                    setBenchBusy(false);
+                  }
+                }}
+              >
+                {benchBusy ? <LoaderCircle size={15} className="animate-spin" /> : <Play size={15} />}
+                {benchBusy ? t("测速中…", "Testing…") : t("一键测速", "Run speed test")}
+              </Button>
+            </div>
+            <ErrorNotice error={benchError} />
+            {benchResult && (
+              <div className="oc-bench-grid">
+                <div>
+                  <span>{t("首字延迟 (TTFT)", "Time to first token")}</span>
+                  <strong>
+                    <SpringNumber value={Math.round(benchResult.ttftMs)} suffix=" ms" />
+                  </strong>
+                </div>
+                <div>
+                  <span>{t("实测解码速率", "Measured decode")}</span>
+                  <strong>
+                    <SpringNumber
+                      value={Number(benchResult.tps.toFixed(1))}
+                      format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                      suffix=" tok/s"
+                    />
+                  </strong>
+                </div>
+                <div>
+                  <span>{t("总耗时", "Total latency")}</span>
+                  <strong>
+                    <SpringNumber
+                      value={Number(benchResult.totalS.toFixed(2))}
+                      format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                      suffix=" s"
+                    />
+                  </strong>
+                </div>
+              </div>
+            )}
           </div>
           <div className="oc-panel">
             <div className="oc-row">

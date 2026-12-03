@@ -107,6 +107,24 @@ def verify(manifest: dict, keys: dict | None = None) -> dict:
             raise ValueError("Invalid update mirrors list")
         for mirror_url in mirrors:
             validate_url(mirror_url)
+    runtime = manifest.get("runtime")
+    if runtime is not None:
+        if not isinstance(runtime, dict):
+            raise ValueError("Invalid bundled runtime metadata")
+        if not isinstance(runtime.get("version"), str) or not runtime["version"].strip():
+            raise ValueError("Bundled runtime version is required")
+        if runtime.get("url"):
+            validate_url(runtime["url"])
+            if not re.fullmatch(r"[a-f0-9]{64}", str(runtime.get("sha256", ""))):
+                raise ValueError("Bundled runtime SHA256 is required")
+            if type(runtime.get("size")) is not int or runtime["size"] <= 0:
+                raise ValueError("Invalid bundled runtime size")
+            r_mirrors = runtime.get("mirrors")
+            if r_mirrors is not None:
+                if not isinstance(r_mirrors, list) or any(not isinstance(u, str) for u in r_mirrors):
+                    raise ValueError("Invalid bundled runtime mirrors list")
+                for mirror_url in r_mirrors:
+                    validate_url(mirror_url)
     return manifest
 
 

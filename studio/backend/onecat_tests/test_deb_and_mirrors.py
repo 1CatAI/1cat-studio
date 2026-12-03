@@ -460,3 +460,79 @@ def test_dynamic_vram_estimator_across_gpu_topologies_and_params():
         gpu_memory_utilization=0.80,
     )
     assert est_122b_32g["status"] == "ok"
+
+    # 6. Inkling-2-Mini Loop architecture (18.8 GB NVFP4+MXFP8 + built-in DSpark7) fits 4x16GB
+    est_inkling = estimate_vram(
+        catalog_id="thinkingmachines/Inkling-2-Mini",
+        devices=gpus(4, 16384),
+        tensor_parallel_size=4,
+        max_model_len=32768,
+        max_num_seqs=4,
+        kv_cache_dtype="auto",
+        gpu_memory_utilization=0.80,
+    )
+    assert est_inkling["status"] == "ok"
+    assert 4.4 <= est_inkling["weights_per_gpu_gb"] <= 5.2
+    assert est_inkling["kv_pool_per_gpu_gb"] > 4.5
+
+
+def test_inkling2_mini_catalog_and_unified_runtime_ota_protocol():
+    from onecat import catalog, update_protocol as protocol
+
+    # Verify Inkling-2-Mini Loop model is in supported catalog with DSpark7 metadata
+    inkling = catalog.entry("thinkingmachines/Inkling-2-Mini")
+    assert inkling is not None
+    assert inkling["family"] == "Inkling-2"
+    assert inkling["architecture"] == "Inkling2LoopForConditionalGeneration"
+    assert "dspark" in inkling["accelerators"]
+    assert inkling["default_speculative_config"]["method"] == "dspark"
+    assert inkling["default_speculative_config"]["num_speculative_tokens"] == 7
+    support_ids = {row["id"] for row in catalog.directory()["support"]}
+    assert "thinkingmachines/Inkling-2-Mini" in support_ids
+
+    # Verify unified Studio + 1Cat-vLLM runtime OTA manifest verification
+    priv = Ed25519PrivateKey.generate()
+    pub_b64 = base64.b64encode(
+        priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    ).decode()
+    manifest = {
+        "format": protocol.FORMAT,
+        "package_format": "deb",
+        "channel": "stable",
+        "version": "0.6.0-abcdef1234",
+        "deb_version": "0.6.0+300.abcdef1234",
+        "display_name": "1Cat Studio 0.6.0",
+        "headline": "一体化系统 OTA + Loop 架构模型",
+        "source_commit": "a" * 40,
+        "sequence": 300,
+        "url": "http://45.192.107.73:8089/onecat/studio/onecat-studio_0.6.0.deb",
+        "mirrors": ["http://156.226.174.161:8089/onecat/studio/onecat-studio_0.6.0.deb"],
+        "sha256": "b" * 64,
+        "size": 310_000_000,
+        "unpacked_size": 860_000_000,
+        "target": "linux-x86_64",
+        "min_updater": 1,
+        "key_id": "test-key",
+        "release_date": "2026-12-03T16:00:00Z",
+        "notes": "Unified OTA test",
+        "runtime": {
+            "version": "1.5.5",
+            "name": "1Cat-vLLM 1.5.5",
+            "url": "http://45.192.107.73:8089/onecat/studio/runtime-1.5.5.tar.gz",
+            "mirrors": ["http://156.226.174.161:8089/onecat/studio/runtime-1.5.5.tar.gz"],
+            "sha256": "c" * 64,
+            "size": 900_000_000,
+            "notes": "支持 Inkling-2-Mini Loop 架构与 DSpark7 投机采样",
+        },
+    }
+    manifest["signature"] = base64.b64encode(priv.sign(protocol.canonical(manifest))).decode()
+    verified = protocol.verify(manifest, keys={"test-key": pub_b64})
+    assert verified["runtime"]["version"] == "1.5.5"
+    assert verified["runtime"]["sha256"] == "c" * 64
+
+    # Tampering runtime URL fails signature check
+    bad = json.loads(json.dumps(manifest))
+    bad["runtime"]["url"] = "http://evil.example/runtime.tar.gz"
+    with pytest.raises(ValueError, match="signature"):
+        protocol.verify(bad, keys={"test-key": pub_b64})
+

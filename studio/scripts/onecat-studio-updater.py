@@ -32,6 +32,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -346,6 +347,87 @@ def cmd_start(args: argparse.Namespace) -> int:
     return 0
 
 
+def stage_bundled_runtime(
+    manifest: dict,
+    state: Path,
+    op: str,
+    set_status,
+) -> dict | None:
+    """Optionally download, verify, and unpack a signed 1Cat-vLLM runtime alongside Studio OTA."""
+    rt = manifest.get("runtime")
+    if not isinstance(rt, dict) or not rt.get("url") or not rt.get("sha256"):
+        return None
+    rt_ver = re.sub(r"[^A-Za-z0-9._+-]+", "-", str(rt.get("version") or "latest")).strip("-") or "latest"
+    rt_root = state / "runtimes" / f"onecat-vllm-{rt_ver}"
+    if rt_root.is_dir() and any(rt_root.iterdir()):
+        return {"version": rt["version"], "path": str(rt_root), "skipped": True}
+
+    rt_archive = state / "updates" / f"onecat-runtime-{rt_ver}-{op[:8]}.tar.gz"
+    rt_manifest = {
+        "url": rt["url"],
+        "mirrors": rt.get("mirrors") or [],
+        "size": int(rt["size"]),
+        "sha256": rt["sha256"],
+    }
+
+    def on_rt_progress(done: int, total: int, bps: float, eta: int | None, source_host: str) -> None:
+        pct = round((done / total) * 100.0, 1) if total > 0 else 0.0
+        set_status(
+            "downloading_runtime",
+            ok=None,
+            detail=f"正在下载推理引擎 {rt.get('name') or rt_ver}",
+            downloaded_bytes=done,
+            total_bytes=total,
+            bytes_per_second=round(bps, 1),
+            eta_seconds=eta,
+            percent=pct,
+            source_host=source_host,
+        )
+
+    source_host = download_with_mirrors(rt_manifest, rt_archive, on_rt_progress)
+    set_status("verifying", ok=None, detail=f"正在校验推理引擎 {rt_ver}", source_host=source_host, percent=100.0)
+    if rt_archive.stat().st_size != int(rt["size"]) or sha256_file(rt_archive) != rt["sha256"]:
+        rt_archive.unlink(missing_ok=True)
+        raise ValueError("Bundled 1Cat-vLLM runtime checksum mismatch")
+
+    set_status("installing_runtime", ok=None, detail=f"正在部署推理引擎 {rt_ver}", source_host=source_host, percent=100.0)
+    staging = state / "runtimes" / f".staging-{rt_ver}-{op[:8]}"
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        with tarfile.open(rt_archive, mode="r:*") as tf:
+            for member in tf.getmembers():
+                dest = (staging / member.name).resolve()
+                if not dest.is_relative_to(staging.resolve()):
+                    raise ValueError("Unsafe path in bundled runtime archive")
+            tf.extractall(staging)
+        if rt_root.exists():
+            shutil.rmtree(rt_root, ignore_errors=True)
+        staging.rename(rt_root)
+        for root_dir, dirs, files_list in os.walk(rt_root):
+            _chown_service(Path(root_dir))
+            for fn in files_list:
+                _chown_service(Path(root_dir) / fn)
+        marker = state / "updates" / "pending-runtime.json"
+        atomic_json(
+            marker,
+            {
+                "name": rt.get("name") or f"1Cat-vLLM {rt_ver}",
+                "version": str(rt["version"]),
+                "path": str(rt_root),
+                "installed_at": time.time(),
+            },
+            mode=0o644,
+        )
+        _chown_service(marker)
+    finally:
+        rt_archive.unlink(missing_ok=True)
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+    return {"version": str(rt["version"]), "path": str(rt_root), "skipped": False}
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     state = Path(args.state).resolve()
     manifest_path = Path(args.manifest).resolve()
@@ -436,6 +518,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             if opt_backup.exists():
                 shutil.rmtree(opt_backup)
             subprocess.run(["cp", "-a", str(OPT_ROOT), str(opt_backup)], check=True, timeout=120)
+
+        # 3b. Unified runtime OTA (if signed manifest bundles a newer 1Cat-vLLM runtime)
+        rt_result = stage_bundled_runtime(manifest, state, op, set_status)
 
         # 4. Install .deb (postinst restarts onecat-studio.service while preserving vLLM PIDs)
         set_status("installing", ok=None, source_host=source_host, percent=100.0)

@@ -1,48 +1,113 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { Popover } from "radix-ui";
+import { motion } from "motion/react";
 import { useQuery, type DecodeAggregate } from "./api";
 import { format, useText } from "./common";
+import { SPRING, SpringNumber, useInterfaceMotion } from "./motion";
 
 export function DecodeStatus() {
   const t = useText();
+  const { enabled } = useInterfaceMotion();
   const { data: aggregate, error } = useQuery<DecodeAggregate>(
     "/api/requests/aggregate?window_s=2",
     1000,
   );
   const data = error ? undefined : aggregate;
   const label = t("实时聚合 Decode", "Live aggregate Decode");
+  const activeCount = data?.active_requests ?? 0;
+  const rate = data?.decode_tokens_s ?? null;
+  const live = activeCount > 0 && rate != null && rate > 0;
   const buckets = [
     ["pi", "PI"],
     ["codex", "Codex"],
     ["chat", t("聊天", "Chat")],
     ["api", "API"],
   ] as const;
+
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
-        <button type="button" className="oc-header-decode" aria-label={label}>
-          <span>Decode</span>
-          <span>{format(data?.decode_tokens_s, 1)} tok/s</span>
-        </button>
+        <motion.button
+          type="button"
+          layout="position"
+          transition={enabled ? SPRING.fluid : { duration: 0 }}
+          className="oc-header-decode oc-fluid-cloud"
+          data-live={live || undefined}
+          aria-label={label}
+        >
+          {live ? (
+            <span className="oc-fluid-wave" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+          ) : (
+            <span className="oc-fluid-idle-dot" aria-hidden="true" />
+          )}
+          <span className="oc-fluid-value">
+            {rate != null ? (
+              <SpringNumber
+                value={Number(rate.toFixed(1))}
+                format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                suffix=" tok/s"
+              />
+            ) : (
+              `${format(rate, 1)} tok/s`
+            )}
+          </span>
+          {activeCount > 0 && (
+            <span className="oc-fluid-badge">
+              {activeCount} {t("并发", "active")}
+            </span>
+          )}
+        </motion.button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content className="oc-decode-popover" side="bottom" align="end"
-          sideOffset={10} collisionPadding={12} aria-label={label}>
+        <Popover.Content
+          className="oc-decode-popover"
+          side="bottom"
+          align="end"
+          sideOffset={10}
+          collisionPadding={12}
+          aria-label={label}
+        >
           <strong>{label}</strong>
-          <p className="oc-muted">{t("最近 2 秒 · 所有请求合计", "Last 2 seconds · All requests combined")}</p>
+          <p className="oc-muted">
+            {t("最近 2 秒 · 所有请求合计", "Last 2 seconds · All requests combined")}
+          </p>
           <dl>
-            <div><dt>{t("总速率", "Total")}</dt><dd>{format(data?.decode_tokens_s, 1)} tok/s</dd></div>
-            {buckets.map(([key, name]) => <div key={key}>
-              <dt>{name}</dt><dd>{format(data?.buckets[key], 1)} tok/s</dd>
-            </div>)}
+            <div>
+              <dt>{t("总速率", "Total")}</dt>
+              <dd>
+                {rate != null ? (
+                  <SpringNumber
+                    value={Number(rate.toFixed(1))}
+                    format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                    suffix=" tok/s"
+                  />
+                ) : (
+                  "— tok/s"
+                )}
+              </dd>
+            </div>
+            {buckets.map(([key, name]) => (
+              <div key={key}>
+                <dt>{name}</dt>
+                <dd>{format(data?.buckets[key], 1)} tok/s</dd>
+              </div>
+            ))}
           </dl>
           <p className="oc-decode-requests">
-            {data?.active_requests ?? "—"} {t("运行", "running")} · {data?.waiting_requests ?? "—"} {t("排队", "queued")}
+            {data?.active_requests ?? "—"} {t("运行", "running")} ·{" "}
+            {data?.waiting_requests ?? "—"} {t("排队", "queued")}
           </p>
-          {(error || data?.decode_tokens_s == null) && <small className="oc-muted">
-            {error ? t("暂时无法获取实时数据", "Live data is temporarily unavailable")
-              : t("正在采集生成速率", "Measuring generation speed")}
-          </small>}
+          {(error || data?.decode_tokens_s == null) && (
+            <small className="oc-muted">
+              {error
+                ? t("暂时无法获取实时数据", "Live data is temporarily unavailable")
+                : t("正在采集生成速率", "Measuring generation speed")}
+            </small>
+          )}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

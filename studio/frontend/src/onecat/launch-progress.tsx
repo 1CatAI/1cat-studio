@@ -1,7 +1,6 @@
-import { Phase } from "./motion";
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { Link } from "@tanstack/react-router";
-import { LoaderCircle, Check, ChevronRight, Circle, CircleStop, Clock3, Layers3, Radio, RotateCcw, Square } from "lucide-react";
+import { LoaderCircle, Check, ChevronRight, CircleStop, Clock3, Layers3, Radio, RotateCcw, Square } from "lucide-react";
 import { Progress } from "@/onecat/ui";
 import { Action, ErrorNotice, useText, jobLabel } from "./common";
 import { mutation, useQuery, type Engine } from "./api";
@@ -118,13 +117,32 @@ export function LaunchProgress({ compact = false }: { compact?: boolean }) {
         </div>
       </div>
 
-      <div className="oc-launch-stages">
-        {phases.map(([id, zh, en], i) => (
-          <span key={id} className={i === current ? "active" : ""}>
-            <Phase phase={i < current ? "done" : i === current ? "active" : "next"} className="oc-stage-icon">{i < current ? <Check size={14} /> : <Circle size={12} />}</Phase>
-            {t(zh, en)}
-          </span>
-        ))}
+      <div className="oc-launch-rail">
+        <div className="oc-launch-rail-track" aria-hidden="true">
+          <div
+            className="oc-launch-rail-fill"
+            style={{
+              transform: `scaleX(${current <= 0 ? 0 : Math.min(1, current / (phases.length - 1))})`,
+            }}
+          />
+        </div>
+        {phases.map(([id, zh, en], i) => {
+          const done = i < current || e.state === "ready";
+          const active = i === current && e.state !== "ready";
+          return (
+            <div
+              key={id}
+              className="oc-launch-rail-node"
+              data-done={done || undefined}
+              data-active={active || undefined}
+            >
+              <span className="oc-launch-rail-dot">
+                {done ? <Check size={10} strokeWidth={3} /> : null}
+              </span>
+              <small>{t(zh, en)}</small>
+            </div>
+          );
+        })}
       </div>
       {e.state === "loading" &&
         (e.phase_progress ? (

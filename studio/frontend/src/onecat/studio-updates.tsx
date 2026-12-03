@@ -51,6 +51,15 @@ type Status = {
 type Release = {
   current: string;
   current_display?: string;
+  current_runtime?: { id?: string; name: string; version: string } | null;
+  runtime_update?: {
+    name: string;
+    version: string;
+    size?: number | null;
+    downloadable?: boolean;
+    needs_upgrade?: boolean;
+    notes?: string;
+  } | null;
   deployment: { mode: string; version?: string; sequence?: number };
   latest: string | null;
   latest_display?: string | null;
@@ -91,9 +100,11 @@ function formatEta(seconds?: number | null, zh = true): string {
 const STEP_INDEX: Record<string, number> = {
   queued: 0,
   downloading: 0,
+  downloading_runtime: 0,
   verifying: 1,
   preparing: 1,
   backing_up: 1,
+  installing_runtime: 2,
   installing: 2,
   restarting: 3,
   installed: 4,
@@ -264,12 +275,13 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
 
   const total = status?.total_bytes || release?.size || 0;
   const done = status?.downloaded_bytes || 0;
+  const downloadingPhase = stage === "downloading" || stage === "downloading_runtime";
   const pct =
-    stage === "downloading" && total > 0
+    downloadingPhase && total > 0
       ? Math.min(100, status?.percent ?? (done / total) * 100)
       : stage === "verifying" || stage === "backing_up"
         ? 100
-        : stage === "installing" || stage === "restarting" || stage === "installed"
+        : stage === "installing" || stage === "installing_runtime" || stage === "restarting" || stage === "installed"
           ? 100
           : 0;
 
@@ -279,11 +291,13 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
 
   const stageLabel: Record<string, string> = {
     queued: t("正在连接更新节点…", "Connecting to update mirror…"),
-    downloading: t("正在下载系统更新", "Downloading update"),
+    downloading: t("正在下载系统更新", "Downloading system update"),
+    downloading_runtime: t("正在下载 1Cat-vLLM 推理引擎", "Downloading 1Cat-vLLM runtime"),
     verifying: t("正在校验签名与完整性", "Verifying Ed25519 signature"),
     preparing: t("正在准备更新包", "Preparing release"),
     backing_up: t("正在创建安全快照", "Creating rollback snapshot"),
-    installing: t("正在无中断安装更新", "Installing update"),
+    installing_runtime: t("正在部署 1Cat-vLLM 推理引擎", "Deploying 1Cat-vLLM runtime"),
+    installing: t("正在无中断安装系统更新", "Installing system update"),
     restarting: t("正在平滑重启服务", "Restarting Studio"),
     rolling_back: t("校验未通过，正在自动回滚", "Rolling back safely"),
     installed: t("系统更新已完成", "Update complete"),
@@ -467,7 +481,8 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                 <div>
                   <h3>{t("已是最新版本", "Up to date")}</h3>
                   <p className="oc-ota-build-id">
-                    1Cat_Studio_{currentVersion}
+                    1Cat Studio {currentShort}
+                    {release?.current_runtime?.name ? ` · ${release.current_runtime.name}` : ""}
                     {release?.verified
                       ? ` · ${t("官方签名已校验", "Verified signature")}`
                       : ""}
@@ -512,7 +527,12 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                   </h3>
                   <p className="oc-ota-build-id">
                     v{currentShort} → v{latestShort}
-                    {release?.size ? ` · ${bytes(release.size)}` : ""}
+                    {release?.runtime_update?.name
+                      ? ` · ${t("含", "incl.")} ${release.runtime_update.name}`
+                      : ""}
+                    {release?.size
+                      ? ` · ${bytes(release.size + (release.runtime_update?.needs_upgrade && release.runtime_update.size ? release.runtime_update.size : 0))}`
+                      : ""}
                     {release?.source_host ? ` · ${release.source_host}` : ""}
                   </p>
                 </div>
@@ -595,7 +615,7 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                       : (stage && stageLabel[stage]) || t("正在更新", "Updating")}
                   </h3>
                   <p className="oc-ota-build-id">
-                    {stage === "downloading" && total > 0 ? (
+                    {downloadingPhase && total > 0 ? (
                       <>
                         {bytes(done)} / {bytes(total)}
                         {status?.bytes_per_second
@@ -614,7 +634,7 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                     )}
                   </p>
                 </div>
-                {stage === "downloading" && total > 0 ? (
+                {downloadingPhase && total > 0 ? (
                   <strong className="oc-ota-pct">
                     <SpringNumber
                       value={Number(pct.toFixed(1))}
@@ -629,12 +649,12 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
 
               <div
                 className="oc-ota-bar-track"
-                data-indeterminate={stage !== "downloading" || undefined}
+                data-indeterminate={!downloadingPhase || undefined}
               >
                 <motion.div
                   className="oc-ota-bar-fill"
                   animate={{
-                    width: stage === "downloading" ? `${Math.max(2, pct)}%` : "100%",
+                    width: downloadingPhase ? `${Math.max(2, pct)}%` : "100%",
                   }}
                   transition={enabled ? SPRING.gentle : { duration: 0 }}
                 />

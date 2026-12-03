@@ -624,3 +624,308 @@ textarea {
     scale: 1;
   }
 }
+
+/* ColorOS Fluid Cloud Live Decode Pill */
+.oc-fluid-cloud {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 540;
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--oc-shadow-control);
+  transition:
+    background-color 200ms var(--oc-motion-ease),
+    border-color 200ms var(--oc-motion-ease),
+    color 200ms var(--oc-motion-ease),
+    transform 220ms var(--oc-motion-spring);
+}
+.oc-fluid-cloud:hover {
+  color: var(--foreground);
+  border-color: color-mix(in srgb, var(--foreground) 18%, var(--border));
+}
+.oc-fluid-cloud:active {
+  transform: scale(0.96);
+}
+.oc-fluid-cloud[data-live] {
+  border-color: color-mix(in srgb, var(--oc-success) 38%, var(--border));
+  background: color-mix(in srgb, var(--oc-success) 10%, var(--card));
+  color: var(--foreground);
+}
+.oc-fluid-idle-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--muted-foreground) 55%, transparent);
+  flex-shrink: 0;
+}
+.oc-fluid-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 12px;
+}
+.oc-fluid-wave i {
+  display: block;
+  width: 2.5px;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--oc-success);
+  transform-origin: center;
+  will-change: transform;
+  animation: oc-fluid-bar 0.9s ease-in-out infinite alternate;
+}
+.oc-fluid-wave i:nth-child(2) { animation-delay: -0.3s; }
+.oc-fluid-wave i:nth-child(3) { animation-delay: -0.6s; }
+@keyframes oc-fluid-bar {
+  from { transform: scaleY(0.32); }
+  to { transform: scaleY(1); }
+}
+.oc-fluid-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--oc-success);
+  background: color-mix(in srgb, var(--oc-success) 15%, transparent);
+}
+
+/* Header Cmd+K Trigger & Spotlight Palette */
+.oc-cmdk-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 540;
+  cursor: pointer;
+  transition:
+    background-color 180ms var(--oc-motion-ease),
+    color 180ms var(--oc-motion-ease),
+    transform 220ms var(--oc-motion-spring);
+}
+.oc-cmdk-trigger:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.oc-cmdk-trigger:active {
+  transform: scale(0.95);
+}
+.oc-cmdk-trigger kbd {
+  font-family: inherit;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+.oc-cmdk-dialog {
+  position: fixed;
+  top: 18vh;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 95;
+  width: min(580px, calc(100vw - 28px));
+  border-radius: 22px;
+  border: 1px solid var(--oc-glass-border);
+  background: var(--card);
+  box-shadow: var(--oc-shadow-dialog), var(--oc-surface-specular);
+  overflow: hidden;
+  will-change: transform, opacity;
+  animation: oc-cmdk-in 240ms var(--oc-motion-spring) both;
+}
+@keyframes oc-cmdk-in {
+  from { opacity: 0; transform: translate(-50%, 10px) scale(0.97); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+.oc-cmdk-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+.oc-cmdk-input-row input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 15px;
+  line-height: 22px;
+}
+.oc-cmdk-input-row kbd {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--muted-foreground);
+}
+.oc-cmdk-list {
+  max-height: min(52vh, 410px);
+  overflow-y: auto;
+  padding: 8px;
+}
+.oc-cmdk-group {
+  padding: 10px 10px 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.oc-cmdk-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 11px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms var(--oc-motion-ease);
+}
+.oc-cmdk-item[data-active] {
+  background: var(--secondary);
+}
+.oc-cmdk-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.oc-cmdk-item[data-active] .oc-cmdk-icon {
+  background: color-mix(in srgb, var(--primary) 14%, var(--card));
+  color: var(--oc-accent-text);
+}
+.oc-cmdk-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.oc-cmdk-copy strong {
+  font-size: 13.5px;
+  font-weight: 560;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-cmdk-copy small {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-cmdk-enter {
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.oc-cmdk-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.oc-cmdk-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--muted);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.oc-cmdk-footer span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Connected Model Launch Stage Rail */
+.oc-launch-rail {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  margin: 16px 0 12px;
+}
+.oc-launch-rail-track {
+  position: absolute;
+  top: 8px;
+  left: 8.33%;
+  right: 8.33%;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--secondary);
+  overflow: hidden;
+}
+.oc-launch-rail-fill {
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: var(--primary);
+  will-change: transform;
+  transition: transform 340ms var(--oc-motion-ease);
+}
+.oc-launch-rail-node {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  color: var(--muted-foreground);
+}
+.oc-launch-rail-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  background: var(--card);
+  border: 2px solid var(--border);
+  color: var(--primary-foreground);
+  transition: background-color 220ms var(--oc-motion-ease), border-color 220ms var(--oc-motion-ease);
+}
+.oc-launch-rail-node[data-active] { color: var(--foreground); }
+.oc-launch-rail-node[data-active] .oc-launch-rail-dot {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 16%, transparent);
+}
+.oc-launch-rail-node[data-done] { color: var(--foreground); }
+.oc-launch-rail-node[data-done] .oc-launch-rail-dot {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+.oc-launch-rail-node small {
+  font-size: 11px;
+  font-weight: 520;
+  line-height: 1.25;
+}
+@media (max-width: 640px) {
+  .oc-cmdk-trigger { display: none; }
+  .oc-launch-rail { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 12px; }
+  .oc-launch-rail-track { display: none; }
+}

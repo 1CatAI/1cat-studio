@@ -54,8 +54,41 @@
 .perf-decode { margin-top: 17px; border-top: 1px solid #ffffff20; padding-top: 12px; display: grid; gap: 2px; }
 .perf-decode b { font-size: 15px; font-weight: 520; }
 .perf-plot { min-width: 0; }
-.perf-plot footer { font-size: 11px; color: #b7c8be; margin: 0 8px 0 34px; }
-.perf-plot footer i { display: inline-block; width: 14px; height: 2px; margin: 0 6px 3px 0; background: #b0f3c1; }
+.perf-plot footer { font-size: 11px; color: rgb(245 245 247 / 0.62); margin: 2px 8px 0 34px; }
+.perf-legend-items { display: inline-flex; align-items: center; gap: 14px; }
+.perf-plot footer i { display: inline-block; width: 12px; height: 2.5px; border-radius: 999px; margin: 0 6px 3px 0; background: #32d74b; }
+.perf-plot footer i.tps { background: #ff6b42; }
+.perf-signal-tools { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.perf-chart-seg {
+  background: rgb(255 255 255 / 0.06) !important;
+  border-color: rgb(255 255 255 / 0.09) !important;
+  padding: 2px !important;
+}
+.perf-chart-seg > button {
+  min-height: 26px !important;
+  padding: 3px 10px !important;
+  font-size: 11.5px !important;
+  color: rgb(245 245 247 / 0.65) !important;
+}
+.perf-chart-seg > button[aria-checked="true"] {
+  color: #ffffff !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.perf-chart-seg .oc-segment-highlight {
+  background: rgb(255 255 255 / 0.14) !important;
+  border-radius: 999px !important;
+}
+.perf-efficiency {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: rgb(245 245 247 / 0.65);
+}
+.perf-efficiency b {
+  color: #32d74b;
+  font-size: 12px;
+  font-weight: 600;
+}
 .perf-reset { font-size: 12px; color: #c4f7d5; text-decoration: underline; min-height: 27px; }
 .perf-rack { overflow: hidden; }
 .perf-rack header { padding: 18px 22px; }

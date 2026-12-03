@@ -667,7 +667,11 @@ def capabilities(path, runtime_id):
             model_type = json.loads(config_file.read_text()).get("model_type")
         except (OSError, ValueError, AttributeError):
             model_type = None
-        preferred = "float16" if model_type in {"qwen4_exp", "qwen4_exp_text"} else "int8_per_token_head"
+        preferred = (
+            "float16"
+            if model_type in {"qwen4_exp", "qwen4_exp_text", "inkling2", "inkling2_loop"}
+            else "int8_per_token_head"
+        )
     spec = family_mtp(runtime, path)
     if spec:
         options = sorted(set(details.get("mtp_token_options", [])) | {1, 2, 3, 4, spec["num_speculative_tokens"]})
@@ -745,6 +749,7 @@ def _model_capabilities(path, runtime_id, runtime):
             "max_images": item.get("max_images", 4),
             "accelerators": accelerators,
             "mtp_token_options": [1, 2, 3, 4] if "mtp" in accelerators else [],
+            "default_speculative_config": copy.deepcopy(item.get("default_speculative_config")),
             "draft_repo_id": item.get("draft_repo_id"),
             "recommended": recommendation(runtime)
             if item["id"] in MODEL_IDS
@@ -861,6 +866,8 @@ def _infer_local_tool_parser(folder: Path, runtime: dict) -> str | None:
         return "glm45"
     if "deepseek" in model_type or "deepseek" in archs:
         return "deepseek_v3"
+    if "inkling" in model_type or "inkling" in archs:
+        return "inkling"
     return None
 
 

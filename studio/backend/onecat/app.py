@@ -122,6 +122,7 @@ async def lifecycle_monitor():
     await asyncio.sleep(2)
     while updates.activating():
         await asyncio.sleep(2)
+    await asyncio.to_thread(runtimes.register_staged_ota_runtime)
     await asyncio.to_thread(runtimes.refresh_incomplete_metadata)
     from .catalog import backfill_default_profiles
 

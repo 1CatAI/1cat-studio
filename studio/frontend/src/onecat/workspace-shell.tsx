@@ -22,7 +22,9 @@ import {
   X,
   Menu,
   UserRound,
+  Search,
 } from "lucide-react";
+import { CommandPalette } from "./command-palette";
 import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
 import {
@@ -117,6 +119,7 @@ export function Shell() {
           : t("更早", "Earlier");
   const visibleHistory = history?.items.slice(0, historyCount) || [];
   const [importOpen, setImportOpen] = useState(false);
+  const [cmdkOpen, setCmdkOpen] = useState(false);
   const measured = devices?.gpus.filter((g) => g.power_w != null) || [];
   const power =
     devices?.available && !deviceError && measured.length
@@ -525,6 +528,16 @@ export function Shell() {
           )}
           <div className="oc-header-stats">
             {path === "/chat" && <div className="oc-chat-tools-target" ref={setChatToolsTarget} />}
+            <button
+              type="button"
+              className="oc-cmdk-trigger"
+              onClick={() => setCmdkOpen(true)}
+              aria-label={t("打开快捷命令面板", "Open command palette")}
+              title={t("快捷命令面板 (⌘K)", "Command palette (⌘K)")}
+            >
+              <Search size={13} aria-hidden="true" />
+              <kbd>⌘K</kbd>
+            </button>
             <span className="oc-header-engine-state">
               {(path === "/canvas" || path === "/creative")
                 ? t("整机 GPU", "All GPUs")
@@ -677,6 +690,7 @@ export function Shell() {
           />
         </Field>
       </Modal>
+      <CommandPalette open={cmdkOpen} onOpenChange={setCmdkOpen} />
     </div>
   );
 }

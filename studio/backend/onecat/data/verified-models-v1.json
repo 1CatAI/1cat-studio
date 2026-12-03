@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "audited_at": "2026-09-22",
+  "audited_at": "2026-12-03",
   "entries": [
     {
       "id": "QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4",
@@ -300,6 +300,151 @@
         "served_model_name": "qwen3.8-27b-dflash2",
         "tool_calling": true,
         "tool_parser": "qwen3_coder"
+      }
+    },
+    {
+      "id": "thinkingmachines/Inkling-2-Mini",
+      "repo_id": "thinkingmachines/Inkling-2-Mini",
+      "name": "Inkling-2-Mini · Loop · NVFP4",
+      "family": "Inkling-2",
+      "role": "target",
+      "revision": "master",
+      "files": [
+        {
+          "path": ".eval_results/Inkling-2-Mini.yaml",
+          "bytes": 2293,
+          "sha256": "3725c76123aff1cba937e799dfd974dcc0b5cf7c05770a9b7717f49cbbc0e2e7"
+        },
+        {
+          "path": ".gitattributes",
+          "bytes": 2075,
+          "sha256": "247a3cfc672484dd40bdf07af0f83ee7a4457e9a995dadb47eedc36c630103b6"
+        },
+        {
+          "path": "README.md",
+          "bytes": 55148,
+          "sha256": "275cf5967a1633d7dfd1d0891fb117999870ec6e7ac4e08cafbd65f022d7c610"
+        },
+        {
+          "path": "chat_template.jinja",
+          "bytes": 6868,
+          "sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc"
+        },
+        {
+          "path": "config.json",
+          "bytes": 2722,
+          "sha256": "a7a349601f0984c4abf999c480ef775d8567d21f5f84b4e8a3e035b44f288dc2"
+        },
+        {
+          "path": "configuration.json",
+          "bytes": 76,
+          "sha256": "7f5e4dab8f262b1731914cb110764c86dbfc0459a136de7cc3ae4ae375edc828"
+        },
+        {
+          "path": "generation_config.json",
+          "bytes": 98,
+          "sha256": "a08737c07a65a8fdf69f7cf086576210e5aad4b241437090b26d7b0c4f7905f7"
+        },
+        {
+          "path": "hf_quant_config.json",
+          "bytes": 67924,
+          "sha256": "7c656207d3ce37879c7be209a036b0dde43bf01f78159bff06880b868ed57143"
+        },
+        {
+          "path": "model-00001-of-00001.safetensors",
+          "bytes": 19526019168,
+          "sha256": "65e60f51aa1284d4fb022584908c315270334d991828bb774af60584523539d1"
+        },
+        {
+          "path": "model.safetensors.index.json",
+          "bytes": 109300,
+          "sha256": "c1631065b7b00787993522dddc66a68b3abee869192977fb3dcb796e63bc5838"
+        },
+        {
+          "path": "mtp.safetensors",
+          "bytes": 635801416,
+          "sha256": "7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2"
+        },
+        {
+          "path": "processor_config.json",
+          "bytes": 461,
+          "sha256": "d7350adce18c8be4b607f261c8f0f7eabbf720bb7aaf648a43d4f8372bbacc2d"
+        },
+        {
+          "path": "special_tokens_map.json",
+          "bytes": 529,
+          "sha256": "c16f44b3594563d82743ddb0417a2be1bfe3e2000dfad2da4b8f32554593e1a0"
+        },
+        {
+          "path": "tiktoken/tokenizer.model",
+          "bytes": 3386494,
+          "sha256": "f170372dd655728909228220d77cf6b8104a59f38a91262a7d2c4027906ec0d8"
+        },
+        {
+          "path": "tokenizer.json",
+          "bytes": 26178678,
+          "sha256": "7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "bytes": 13235,
+          "sha256": "bf09342d285139fd37ce10c70878af1d52cb390e9901e10248654293a80ee636"
+        }
+      ],
+      "architecture": "Inkling2LoopForConditionalGeneration",
+      "quantization": "NVFP4 / MXFP8",
+      "runtime_versions": [
+        "1.5.5",
+        "1.5.5b"
+      ],
+      "gpu": {
+        "compute_capability": [
+          7,
+          0
+        ],
+        "count": 4,
+        "memory_mib": 15360,
+        "tp": 4,
+        "pp": 1
+      },
+      "evidence": [
+        "https://github.com/1CatAI/1Cat-vLLM/pull/1616",
+        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5"
+      ],
+      "tool_parser": "inkling",
+      "vision": true,
+      "vision_reason": "支持图片与多模态理解 / Supports image and multimodal inputs",
+      "max_images": 4,
+      "accelerators": [
+        "dspark"
+      ],
+      "default_speculative_config": {
+        "method": "dspark",
+        "num_speculative_tokens": 7,
+        "draft_sample_method": "probabilistic"
+      },
+      "recommended": {
+        "dtype": "half",
+        "tensor_parallel_size": 4,
+        "kv_cache_dtype": "float16",
+        "attention_backend": null,
+        "max_model_len": 262144,
+        "max_num_batched_tokens": 2048,
+        "max_num_seqs": 8,
+        "gpu_memory_utilization": 0.85,
+        "extra_args": [
+          "--trust-remote-code",
+          "--reasoning-parser",
+          "inkling",
+          "--compilation-config",
+          "{\"mode\":0,\"cudagraph_mode\":\"FULL_DECODE_ONLY\",\"cudagraph_capture_sizes\":[1,2,4,8]}",
+          "--seed",
+          "0"
+        ],
+        "enable_prefix_caching": true,
+        "served_model_name": "inkling-2-mini",
+        "tool_calling": true,
+        "tool_parser": "inkling"
       }
     },
     {
@@ -5153,6 +5298,26 @@
         "DFlash2"
       ],
       "note": "Unsloth 混合 NVFP4 / FP8；配置 SHA256 与历史 TP4 验证记录一致；默认启动参数与 QUASAR QAT 版相同 / Unsloth mixed NVFP4 and FP8; config SHA256 matches the historical TP4 validation; launch defaults match QUASAR QAT."
+    },
+    {
+      "id": "thinkingmachines/Inkling-2-Mini",
+      "name": "Inkling-2-Mini · Loop · NVFP4",
+      "family": "Inkling-2",
+      "quantization": "NVFP4 / MXFP8",
+      "level": "validated",
+      "catalog_id": "thinkingmachines/Inkling-2-Mini",
+      "evidence": [
+        "https://github.com/1CatAI/1Cat-vLLM/pull/1616",
+        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5"
+      ],
+      "runtime": "1.5.5",
+      "hardware": "4 × V100 16/32 GB · TP4 / PP1",
+      "features": [
+        "Loop 循环架构 / Loop architecture",
+        "DSpark7",
+        "多模态 / Vision"
+      ],
+      "note": "1Cat-vLLM 1.5.5 新增 Loop 循环架构（26.4B 总参 / 3.4B 激活，内置 DSpark7 草稿权重，支持 256K 上下文与视觉多模态） / Loop architecture (26.4B total / 3.4B active) with built-in DSpark7 and vision."
     },
     {
       "id": "LibertAIDAI/GLM-5.3-Flash-NVFP4",

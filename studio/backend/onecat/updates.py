@@ -204,8 +204,34 @@ def busy_reason() -> str | None:
     return inspect(state_root())
 
 
+def _installed_runtime_summary() -> dict | None:
+    try:
+        from . import catalog, db
+
+        runtimes = [r for r in db.all_records("runtimes") if r.get("validated")]
+        if not runtimes:
+            return None
+        top = catalog.newest_first(runtimes)[0]
+        caps = top.get("capabilities") or {}
+        ver = (
+            (top.get("release") or {}).get("version")
+            or caps.get("distribution_version")
+            or caps.get("vllm_version")
+            or top.get("name")
+            or ""
+        )
+        return {
+            "id": top.get("id"),
+            "name": top.get("name") or f"1Cat-vLLM {ver}",
+            "version": str(ver),
+        }
+    except Exception:
+        return None
+
+
 def check(force: bool = False) -> dict:
     current = deployment()
+    current_runtime = _installed_runtime_summary()
     is_deb = current["mode"] == "deb"
     updater_ok = deb_updater_available(force=force) if is_deb else True
     supported = protocol.supported_host() and (updater_ok if is_deb else True)
@@ -218,6 +244,8 @@ def check(force: bool = False) -> dict:
     result = {
         "current": current["version"],
         "current_display": _short_version(current["version"]),
+        "current_runtime": current_runtime,
+        "runtime_update": None,
         "deployment": current,
         "latest": None,
         "latest_display": None,
@@ -246,14 +274,31 @@ def check(force: bool = False) -> dict:
         manifest = fetch(force)
         pkg_fmt = manifest.get("package_format", "tar.gz")
         compatible_pkg = (pkg_fmt == "deb") if is_deb else (pkg_fmt != "deb")
-        available = (
+        studio_available = (
             compatible_pkg
             and manifest["sequence"] > current["sequence"]
             and manifest["version"] != current["version"]
         )
+        runtime_meta = manifest.get("runtime") if isinstance(manifest.get("runtime"), dict) else None
+        runtime_update = None
+        if runtime_meta and runtime_meta.get("version"):
+            cur_rt_ver = (current_runtime or {}).get("version") or ""
+            target_rt_ver = str(runtime_meta["version"])
+            downloadable_rt = bool(runtime_meta.get("url") and runtime_meta.get("sha256"))
+            needs_rt_upgrade = downloadable_rt and (target_rt_ver not in cur_rt_ver)
+            runtime_update = {
+                "name": runtime_meta.get("name") or f"1Cat-vLLM {target_rt_ver}",
+                "version": target_rt_ver,
+                "size": runtime_meta.get("size"),
+                "downloadable": downloadable_rt,
+                "needs_upgrade": needs_rt_upgrade,
+                "notes": runtime_meta.get("notes") or "",
+            }
+        available = studio_available or bool(runtime_update and runtime_update["needs_upgrade"])
         result.update(
             latest=manifest["version"],
             latest_display=_short_version(manifest["version"]),
+            runtime_update=runtime_update,
             display_name=manifest.get("display_name") or f"1Cat Studio {_short_version(manifest['version'])}",
             headline=manifest.get("headline") or "",
             highlights=manifest.get("highlights") if isinstance(manifest.get("highlights"), list) else [],

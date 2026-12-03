@@ -15,6 +15,7 @@ from . import db, gpu
 _CATALOG_KV_SPECS: dict[str, tuple[int, int, int, int, float]] = {
     "QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4": (16, 48, 4, 256, 72.0),
     "unsloth/Qwen3.8-27B-NVFP4": (16, 48, 4, 256, 72.0),
+    "thinkingmachines/Inkling-2-Mini": (8, 0, 8, 128, 28.0),
     "Qwen/Qwen3.8-27B-FP8": (16, 48, 4, 256, 72.0),
     "QuantTrio/Qwen3.6-27B-AWQ": (16, 48, 4, 256, 72.0),
     "Qwen/Qwen3.6-27B-FP8": (16, 48, 4, 256, 72.0),
@@ -69,18 +70,27 @@ def _inspect_local_model_cached(path_str: str, dir_mtime_ns: int, cfg_mtime_ns: 
     head_dim = int(text.get("head_dim") or max(64, hidden_size // max(1, num_heads)))
 
     layer_types = text.get("layer_types")
-    if isinstance(layer_types, list) and layer_types:
+    archs = [str(a).lower() for a in (cfg.get("architectures") or [])]
+    if any("inkling2loop" in a for a in archs) or (model_type and "inkling" in model_type):
+        # Inkling-2-Mini Loop: 4 global layers with 2 inside the 3x loop core -> 8 effective global KV passes
+        # plus bounded 1024-window sliding layers & short conv state (~28 MB/seq).
+        full_attn = 8
+        linear = 0
+        mamba_bytes_total = int(28 * 1024 * 1024)
+    elif isinstance(layer_types, list) and layer_types:
         full_attn = sum(1 for lt in layer_types if lt == "full_attention")
         linear = len(layer_types) - full_attn
+        mamba_bytes_total = 0
     elif int(text.get("full_attention_interval") or 0) > 1:
         interval = int(text["full_attention_interval"])
         full_attn = max(1, num_layers // interval)
         linear = max(0, num_layers - full_attn)
+        mamba_bytes_total = 0
     else:
         full_attn = num_layers
         linear = 0
+        mamba_bytes_total = 0
 
-    mamba_bytes_total = 0
     if linear > 0:
         v_heads = int(text.get("linear_num_value_heads") or 32)
         k_dim = int(text.get("linear_key_head_dim") or 128)

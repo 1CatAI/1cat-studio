@@ -242,6 +242,13 @@ export function ProfileEditor({
   function chooseAcceleration(method: string) {
     setP((prev) => (prev.auto_profile ? { ...prev, auto_profile: false } : prev));
     if (method === "off") { setSpec(""); return; }
+    if (method === "dspark") {
+      const base = caps?.default_speculative_config?.method === "dspark"
+        ? caps.default_speculative_config
+        : { method: "dspark", num_speculative_tokens: 7, draft_sample_method: "probabilistic" };
+      setSpec(JSON.stringify(base, null, 2));
+      return;
+    }
     if (method === "dflash") {
       setDraftError("");
       setSpec(JSON.stringify({ method, kv_cache_dtype: "auto", draft_sample_method: "probabilistic",
@@ -490,6 +497,11 @@ export function ProfileEditor({
                 {offersEntMtp ? `MTP${!dynamic && specValue?.method === "mtp" ? specValue.num_speculative_tokens : 5} · ${t("固定", "Fixed")}` : "MTP"}
               </option>
               {(offersEntMtp || dynamic) && <option value="entmtp" disabled={!offersEntMtp}>EntMTP · {t("动态", "Adaptive")}</option>}
+              {(caps?.accelerators.includes("dspark") || specValue?.method === "dspark") && (
+                <option value="dspark" disabled={!caps?.accelerators.includes("dspark")}>
+                  DSpark7 · {t("内置草稿", "Built-in")}
+                </option>
+              )}
               <option
                 value="dflash"
                 disabled={!supportsDflash}

@@ -95,6 +95,7 @@ def publish_deb(
     notes: str = "",
     highlights: list[dict] | None = None,
     compatibility_note: str = "",
+    runtime: dict | None = None,
 ) -> dict:
     embedded, deb_version, unpacked_size = _read_deb_metadata(deb)
     version = str(embedded["version"])
@@ -127,6 +128,8 @@ def publish_deb(
         "release_date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "notes": notes,
     }
+    if runtime:
+        manifest["runtime"] = runtime
     key = serialization.load_pem_private_key(signing_key.read_bytes(), password=None)
     if not isinstance(key, Ed25519PrivateKey):
         raise ValueError("An Ed25519 private signing key is required")
@@ -175,11 +178,36 @@ def main() -> None:
     parser.add_argument("--notes", default="")
     parser.add_argument("--highlights-file", type=Path)
     parser.add_argument("--compatibility-note", default="")
+    parser.add_argument("--runtime-version", default="")
+    parser.add_argument("--runtime-name", default="")
+    parser.add_argument("--runtime-archive", type=Path)
+    parser.add_argument("--runtime-base-url", default="http://45.192.107.73:8089/onecat/runtime")
+    parser.add_argument("--runtime-mirror", action="append", default=[])
+    parser.add_argument("--runtime-notes", default="")
     args = parser.parse_args()
 
     highlights = []
     if args.highlights_file:
         highlights = json.loads(args.highlights_file.read_text(encoding="utf-8"))
+
+    runtime_payload = None
+    if args.runtime_version:
+        runtime_payload = {
+            "name": args.runtime_name or f"1Cat-vLLM {args.runtime_version}",
+            "version": args.runtime_version,
+            "notes": args.runtime_notes,
+        }
+        if args.runtime_archive:
+            rt_path = args.runtime_archive.resolve()
+            with rt_path.open("rb") as rt_stream:
+                rt_sha = hashlib.file_digest(rt_stream, "sha256").hexdigest()
+            runtime_payload.update(
+                package_format="runtime-tar.gz",
+                url=args.runtime_base_url.rstrip("/") + "/" + rt_path.name,
+                mirrors=[m.rstrip("/") + "/" + rt_path.name for m in args.runtime_mirror if m.strip()],
+                sha256=rt_sha,
+                size=rt_path.stat().st_size,
+            )
 
     result = publish_deb(
         args.deb.resolve(),
@@ -194,6 +222,7 @@ def main() -> None:
         notes=args.notes,
         highlights=highlights,
         compatibility_note=args.compatibility_note,
+        runtime=runtime_payload,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

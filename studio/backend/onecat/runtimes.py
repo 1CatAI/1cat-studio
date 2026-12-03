@@ -850,3 +850,62 @@ def export_runtime(job: Job):
             job.check_cancelled()
             archive.add(child, arcname=child.name, filter=portable)
     return {"download_path": str(target), "bytes": target.stat().st_size}
+
+
+def register_staged_ota_runtime() -> dict | None:
+    """Register a 1Cat-vLLM runtime staged by the unified Studio OTA updater.
+
+    Never interrupts an active vLLM process: it relocates and registers the new
+    runtime as the default for subsequent model launches, then clears the marker.
+    """
+    marker = state_root() / "updates" / "pending-runtime.json"
+    if not marker.is_file():
+        return None
+    try:
+        info = json.loads(marker.read_text(encoding="utf-8"))
+        folder = Path(info["install_directory"]).resolve()
+        if not folder.is_dir():
+            marker.unlink(missing_ok=True)
+            return None
+        manifest_path = folder / "onecat-runtime.json"
+        if manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if manifest.get("format") == "onecat-runtime-v1":
+                original = manifest.get("original_prefix") or ""
+                python_home = folder / manifest["python_home"]
+                if original and python_home.resolve().is_relative_to(folder):
+                    cfg = folder / "env" / "pyvenv.cfg"
+                    if cfg.is_file():
+                        cfg.write_text(cfg.read_text().replace(original, str(folder)))
+                    py_link = folder / "env" / "bin" / "python"
+                    if py_link.is_symlink():
+                        py_link.unlink()
+                    py_link.symlink_to(os.path.relpath(python_home / "bin" / "python3.12", py_link.parent))
+                    for script in (folder / "env" / "bin").iterdir():
+                        if script.is_file() and not script.is_symlink() and script.stat().st_size < 1024 * 1024:
+                            content = script.read_bytes()
+                            if content.startswith(b"#!"):
+                                script.write_bytes(content.replace(original.encode(), str(folder).encode()))
+        python = folder / "env" / "bin" / "python"
+        if not python.exists():
+            return None
+        version = str(info.get("version") or "").strip()
+        name = str(info.get("name") or (f"1Cat-vLLM {version}" if version else "1Cat-vLLM")).strip()
+        record = inspect_runtime(
+            {
+                "id": f"1cat-vllm-{version}" if version else db.uid(),
+                "name": name,
+                "python_path": str(python),
+                "environment": {},
+                "managed": True,
+                "install_directory": str(folder),
+            }
+        )
+        settings = db.settings()
+        settings["default_runtime_id"] = record["id"]
+        db.put("settings", "app", settings)
+        marker.unlink(missing_ok=True)
+        return record
+    except Exception:
+        return None
+

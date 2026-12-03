@@ -17,6 +17,7 @@ export function accelerationLabel(profile?: Pick<Profile, "speculative_config">)
   if (!config) return "";
   if (adaptiveMtp(config)) return `EntMTP · ${config.num_speculative_tokens}`;
   if (config.method === "mtp") return `MTP · ${config.num_speculative_tokens || 4}`;
+  if (config.method === "dspark") return `DSpark · ${config.num_speculative_tokens || 7}`;
   if (config.method === "dflash") return "DFlash2";
   return String(config.method || "");
 }
