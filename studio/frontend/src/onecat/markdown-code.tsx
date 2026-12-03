@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
-import { memo, useEffect, useMemo, useState, type ComponentProps, type CSSProperties } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import {
   CodeBlockContainer, CodeBlockCopyButton, CodeBlockDownloadButton, CodeBlockHeader,
   useIsCodeFenceIncomplete, type ExtraProps,
@@ -44,12 +44,43 @@ function SourceCode({ source, language, meta }: { source: string; language: stri
   const text = source.replace(/\n+$/, "");
   const rows = useMemo(() => text.split("\n"), [text]);
   const [colors, setColors] = useState<HighlightResult>();
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const latestRef = useRef<{ code: string; language: string }>({ code: text, language });
+  const pendingRef = useRef(false);
+
   useEffect(() => {
-    let current = true;
-    const deliver = (result: HighlightResult) => { if (current) setColors(result); };
-    const cached = codeHighlighter.highlight({ code: text, language: language as HighlightOptions["language"], themes: codeThemes }, deliver);
-    if (cached) deliver(cached);
-    return () => { current = false; };
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  useEffect(() => {
+    latestRef.current = { code: text, language };
+
+    function dispatch() {
+      if (!mountedRef.current || inFlightRef.current) {
+        pendingRef.current = true;
+        return;
+      }
+      pendingRef.current = false;
+      const req = latestRef.current;
+      inFlightRef.current = true;
+      const deliver = (result: HighlightResult) => {
+        inFlightRef.current = false;
+        if (!mountedRef.current) return;
+        // SourceLine safely applies prefix-matching tokens even while new characters stream in,
+        // preventing syntax highlighting from starving at high decode speeds (300+ tok/s).
+        setColors(result);
+        if (pendingRef.current) dispatch();
+      };
+      const cached = codeHighlighter.highlight(
+        { code: req.code, language: req.language as HighlightOptions["language"], themes: codeThemes },
+        deliver,
+      );
+      if (cached) deliver(cached);
+    }
+
+    dispatch();
   }, [text, language]);
   const numbered = !/\bnoLineNumbers\b/.test(meta);
   const start = Number(meta.match(/\bstartLine=(\d+)/)?.[1]);

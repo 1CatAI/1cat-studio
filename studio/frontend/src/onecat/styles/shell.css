@@ -70,7 +70,7 @@ textarea {
   padding: 8px;
   margin-top: 16px;
   border-radius: 32px;
-  background: var(--sidebar);
+  background: var(--oc-rail-bg, #141418);
   border: 1px solid rgb(255 255 255 / 0.08);
   box-shadow: var(--oc-shadow-float), inset 0 1px 0 rgb(255 255 255 / 0.08);
 }

@@ -255,7 +255,14 @@
 [data-streamdown="code-block-header"] { padding: 0; height: 32px; font-size: 11.25px; line-height: 15px; }
 [data-streamdown="code-block-body"] { padding: 0; border: 0; background: transparent; }
 [data-streamdown="code-block-body"] pre { background: transparent !important; }
-[data-streamdown="code-block"] { padding: 12px 16px; border-radius: 24px; gap: 4px; }
+[data-streamdown="code-block"] {
+  padding: 12px 16px;
+  border-radius: 20px;
+  gap: 4px;
+  background: var(--sidebar);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+}
 [data-streamdown="unordered-list"], [data-streamdown="ordered-list"] { padding-left: 20px; margin-block: 8px; list-style-position: outside; }
 .oc-kit-textarea { background: var(--background); }
 .dark .oc-kit-textarea { background: color-mix(in oklab, white 6%, transparent); border-color: transparent; }

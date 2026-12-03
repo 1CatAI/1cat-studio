@@ -31,8 +31,9 @@
   --chart-3: #d97706;
   --chart-4: #1f9d55;
   --chart-5: #7c3aed;
-  --sidebar: #141418;
-  --sidebar-foreground: #f5f5f7;
+  --oc-rail-bg: #141418;
+  --sidebar: #f2f2f6;
+  --sidebar-foreground: #1d1d22;
   --sidebar-primary: #ff5b2e;
   --sidebar-accent: #ff5b2e;
   --sidebar-accent-foreground: #ffffff;
@@ -90,6 +91,7 @@
   --chart-3: #ffd60a;
   --chart-4: #32d74b;
   --chart-5: #bf5af2;
+  --oc-rail-bg: #141418;
   --sidebar: #141418;
   --sidebar-foreground: #f5f5f7;
   --sidebar-primary: #ff6b42;
