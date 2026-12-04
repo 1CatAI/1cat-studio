@@ -161,6 +161,104 @@ def verify_snapshot(job: Job, folder: Path, manifest: list[dict]) -> None:
     report(len(manifest), None)
 
 
+DOWNLOAD_SAFETY_HEADROOM_BYTES = 4 * 1024**3
+DOWNLOAD_ABORT_FLOOR_BYTES = 1 * 1024**3
+
+
+def check_download_disk_space(model_root: Path, remaining_bytes: int) -> None:
+    """Require remaining_bytes + safety reserve so a download never drains the disk to 0 bytes."""
+    model_root.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(model_root).free
+    need = max(0, int(remaining_bytes)) + DOWNLOAD_SAFETY_HEADROOM_BYTES
+    if free < need:
+        free_gb = free / (1024**3)
+        need_gb = need / (1024**3)
+        reserve_gb = DOWNLOAD_SAFETY_HEADROOM_BYTES / (1024**3)
+        raise ValueError(
+            f"磁盘可用空间不足：当前仅剩 {free_gb:.1f} GB，下载该模型并保留 {reserve_gb:.0f} GB 系统安全余量至少需要 {need_gb:.1f} GB。"
+            "请先删除不需要的模型、清理磁盘，或在「设置 → 数据维护」更换更大容量的模型目录 / "
+            f"Insufficient disk space: {free_gb:.1f} GB free, need at least {need_gb:.1f} GB "
+            f"(including {reserve_gb:.0f} GB safety headroom)."
+        )
+
+
+def _incomplete_download_dirs(catalog_id: str) -> list[Path]:
+    """Return unmanaged/incomplete download folders inside model_directory for catalog_id."""
+    if not catalog_id or "/" not in catalog_id:
+        return []
+    try:
+        managed = Path(db.settings()["model_directory"]).expanduser().resolve()
+    except OSError:
+        return []
+    if not managed.is_dir():
+        return []
+    registered = set()
+    for rec in db.all_records("models"):
+        raw = rec.get("path")
+        if raw:
+            try:
+                registered.add(Path(raw).expanduser().resolve())
+            except OSError:
+                pass
+    prefix = catalog_id.replace("/", "--") + "--"
+    matches: list[Path] = []
+    for child in managed.iterdir():
+        if not child.is_dir() or not child.name.startswith(prefix):
+            continue
+        try:
+            resolved = child.resolve()
+        except OSError:
+            continue
+        if resolved == managed or not resolved.is_relative_to(managed):
+            continue
+        if resolved in registered:
+            continue
+        matches.append(resolved)
+    return sorted(matches)
+
+
+def _dir_size(folder: Path) -> int:
+    total = 0
+    for item in folder.rglob("*"):
+        if item.is_file() and not item.is_symlink():
+            try:
+                total += item.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def incomplete_download_bytes(catalog_id: str) -> int:
+    total = 0
+    for folder in _incomplete_download_dirs(catalog_id):
+        try:
+            total += _dir_size(folder)
+        except OSError:
+            pass
+    return total
+
+
+def remove_incomplete_download(catalog_id: str) -> dict:
+    for job in db.all_records("jobs"):
+        if (
+            job.get("kind") == "download_model"
+            and job.get("state") not in {"completed", "failed", "cancelled"}
+            and job.get("payload", {}).get("repo_id") == catalog_id
+        ):
+            raise ValueError(
+                "该模型正在下载中，请先取消下载后再清理残留文件 / "
+                "Cancel the active download before cleaning up partial files"
+            )
+    freed = 0
+    removed = 0
+    for folder in _incomplete_download_dirs(catalog_id):
+        if folder.exists():
+            freed += _dir_size(folder)
+            shutil.rmtree(folder)
+            removed += 1
+    return {"ok": True, "removed_dirs": removed, "freed_bytes": freed}
+
+
 def download(job: Job):
     repo_id = job.payload["repo_id"]
     revision = job.payload.get("revision") or "master"
@@ -191,8 +289,7 @@ def download(job: Job):
     folder = model_root / (repo_id.replace("/", "--") + "--" + identity[:12])
     expected = sum(f.size for f in files)
     present = retained_bytes(folder, manifest)
-    if shutil.disk_usage(model_root).free < max(0, expected - present):
-        raise ValueError("Not enough free disk space for this model")
+    check_download_disk_space(model_root, max(0, expected - present))
     job.update(
         "downloading",
         0,
@@ -212,6 +309,12 @@ def download(job: Job):
             with lock:
                 now = time.monotonic()
                 if now - latest[0] >= 0.5:
+                    if shutil.disk_usage(model_root).free < DOWNLOAD_ABORT_FLOOR_BYTES:
+                        raise ValueError(
+                            "磁盘剩余空间已低于 1 GB，已自动中止下载以保护系统和数据库。"
+                            "请点击「清理残留」或释放空间后重试 / "
+                            "Free disk space dropped below 1 GB; download aborted to protect the system and database."
+                        )
                     # The SDK replays existing offsets on resume and retries.
                     # Disk extents distinguish retained bytes from new transfer.
                     done = retained_bytes(folder, manifest)
@@ -339,7 +442,7 @@ def remove(id: str, remove_files: bool = False) -> dict:
                 "Imported model files are user-owned; only remove their library entry"
             )
         if record_path.exists():
-            freed_bytes = int(record.get("bytes") or 0) or directory_size(record_path)
+            freed_bytes = int(record.get("bytes") or 0) or _dir_size(record_path)
             shutil.rmtree(record_path)
             removed_files = True
 

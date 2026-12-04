@@ -253,6 +253,11 @@ def supported():
                 gpu_memory_utilization=float(rec.get("gpu_memory_utilization") or 0.80),
                 auto_profile=True,
             )
+        incomplete_bytes = 0
+        if checkpoint and not model and (not job or job.get("state") in {"completed", "failed", "cancelled"}):
+            from .models import incomplete_download_bytes
+
+            incomplete_bytes = incomplete_download_bytes(checkpoint["id"])
         result.append(
             {
                 **item,
@@ -263,6 +268,7 @@ def supported():
                 "reasons": reasons,
                 "recommendations": notes,
                 "bytes": weight_bytes,
+                "incomplete_bytes": incomplete_bytes,
                 "recommended": checkpoint.get("recommended", {}) if checkpoint else None,
                 "gpu": checkpoint["gpu"] if checkpoint else None,
                 "model_id": model["id"] if model else None,

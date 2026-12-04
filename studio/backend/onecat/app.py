@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import fcntl
 import json
 import logging
@@ -10,6 +11,7 @@ import os
 import platform
 import re
 import shutil
+import sqlite3
 import subprocess
 import tarfile
 import threading
@@ -276,6 +278,41 @@ def create_app() -> FastAPI:
     @app.exception_handler(ValueError)
     async def bad_value(request, error):
         return JSONResponse({"detail": str(error)}, status_code=400)
+
+    def _disk_full_response():
+        try:
+            free = shutil.disk_usage(state_root()).free
+        except OSError:
+            free = 0
+        free_mb = max(0, int(free // (1024 * 1024)))
+        return JSONResponse(
+            {
+                "detail": (
+                    f"系统磁盘空间已满（剩余 {free_mb} MB），Studio 数据库无法写入。"
+                    "请清理磁盘空间或删除未完成的模型文件后刷新页面 / "
+                    f"Disk is full ({free_mb} MB free); Studio database cannot write. "
+                    "Free disk space or remove incomplete model files, then refresh."
+                )
+            },
+            status_code=507,
+        )
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def sqlite_io_error(request, error):
+        msg = str(error).lower()
+        try:
+            low_disk = shutil.disk_usage(state_root()).free < 64 * 1024 * 1024
+        except OSError:
+            low_disk = False
+        if "full" in msg or ("disk i/o error" in msg and low_disk):
+            return _disk_full_response()
+        raise error
+
+    @app.exception_handler(OSError)
+    async def os_disk_full(request, error):
+        if getattr(error, "errno", None) == errno.ENOSPC:
+            return _disk_full_response()
+        raise error
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request, error):
@@ -640,6 +677,11 @@ def create_app() -> FastAPI:
         from .catalog import require_download
 
         item = require_download(repo, payload.get("revision"), payload.get("runtime_id"))
+        expected_bytes = sum(int(f.get("bytes") or 0) for f in item.get("files") or [])
+        if expected_bytes > 0:
+            already = models.incomplete_download_bytes(repo)
+            model_root = Path(db.settings()["model_directory"]).expanduser().resolve()
+            models.check_download_disk_space(model_root, max(0, expected_bytes - already))
         with _download_lock:
             # Runtime selection does not identify a weight download. Legacy jobs
             # may still carry runtime_id, so compare only checkpoint + revision.
@@ -664,6 +706,10 @@ def create_app() -> FastAPI:
         from .catalog import create_default_profile
 
         return create_default_profile(id)
+
+    @admin.delete("/models/incomplete")
+    def model_remove_incomplete(catalog_id: str):
+        return models.remove_incomplete_download(catalog_id)
 
     @admin.delete("/models/{id}")
     def model_remove(id: str, remove_files: bool = False):

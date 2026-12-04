@@ -27,6 +27,7 @@ type Support = {
   reasons: string[];
   recommendations: string[];
   bytes: number | null;
+  incomplete_bytes?: number;
   recommended: Partial<Profile> | null;
   gpu: { count: number; tp: number; pp: number } | null;
   model_id: string | null;
@@ -442,6 +443,28 @@ export function SupportedModels({
                     <Trash2 size={15} />
                     {t("删除", "Delete")}
                   </Button>
+                )}
+                {!item.model_id && !downloading && (item.incomplete_bytes ?? 0) > 0 && item.catalog_id && (
+                  <Action
+                    variant="ghost"
+                    run={() =>
+                      mutation(
+                        `/api/models/incomplete?catalog_id=${encodeURIComponent(item.catalog_id!)}`,
+                        undefined,
+                        "DELETE",
+                      )
+                    }
+                    success={t(
+                      `已清理未完成下载残留（释放约 ${bytes(item.incomplete_bytes!)}）`,
+                      `Cleaned up incomplete download (~${bytes(item.incomplete_bytes!)} freed)`,
+                    )}
+                  >
+                    <Trash2 size={15} />
+                    {t(
+                      `清理残留 (${bytes(item.incomplete_bytes!)})`,
+                      `Clean partial (${bytes(item.incomplete_bytes!)})`,
+                    )}
+                  </Action>
                 )}
                 {item.gpu?.pp === 1 && <Action variant="ghost" run={() => configure(item)}>
                   {t("编辑默认配置", "Edit default settings")}

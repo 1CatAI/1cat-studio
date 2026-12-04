@@ -920,6 +920,55 @@ def test_dynamic_port_fallback_and_runtime_state(tmp_path):
     assert not state_file.exists()
 
 
+def test_download_disk_headroom_and_incomplete_cleanup(state, tmp_path, monkeypatch):
+    import shutil
+    from collections import namedtuple
+    import pytest
+    from onecat import db, models
+
+    managed = tmp_path / "models"
+    managed.mkdir()
+    s = db.settings()
+    s["model_directory"] = str(managed)
+    db.put("settings", "main", s)
+
+    # Mock 10 GiB free: an 8 GiB remaining download fails because 8 + 4 GiB reserve = 12 GiB > 10 GiB
+    Usage = namedtuple("Usage", ["total", "used", "free"])
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: Usage(100 * 1024**3, 90 * 1024**3, 10 * 1024**3))
+    with pytest.raises(ValueError, match="磁盘可用空间不足"):
+        models.check_download_disk_space(managed, 8 * 1024**3)
+    # 5 GiB remaining + 4 GiB reserve = 9 GiB <= 10 GiB -> passes!
+    models.check_download_disk_space(managed, 5 * 1024**3)
+
+    # Partial incomplete download directory detection & cleanup
+    partial_dir = managed / "dealignai--Qwen3.8-Flash-Next-CYBERSECURITY-NVFP4--eee091070baa"
+    partial_dir.mkdir()
+    (partial_dir / "model.safetensors.incomplete").write_bytes(b"z" * 8192)
+    assert models.incomplete_download_bytes("dealignai/Qwen3.8-Flash-Next-CYBERSECURITY-NVFP4") == 8192
+
+    # Active download blocks cleanup
+    db.put(
+        "jobs",
+        "j-active",
+        {
+            "id": "j-active",
+            "kind": "download_model",
+            "state": "running",
+            "payload": {"repo_id": "dealignai/Qwen3.8-Flash-Next-CYBERSECURITY-NVFP4"},
+        },
+    )
+    with pytest.raises(ValueError, match="正在下载中"):
+        models.remove_incomplete_download("dealignai/Qwen3.8-Flash-Next-CYBERSECURITY-NVFP4")
+
+    # Failed download allows one-click cleanup
+    db.patch("jobs", "j-active", {"state": "failed"})
+    res = models.remove_incomplete_download("dealignai/Qwen3.8-Flash-Next-CYBERSECURITY-NVFP4")
+    assert res == {"ok": True, "removed_dirs": 1, "freed_bytes": 8192}
+    assert not partial_dir.exists()
+    assert models.incomplete_download_bytes("dealignai/Qwen3.8-Flash-Next-CYBERSECURITY-NVFP4") == 0
+
+
+
 
 
 
