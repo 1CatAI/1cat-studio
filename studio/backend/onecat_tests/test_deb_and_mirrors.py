@@ -694,3 +694,116 @@ def test_expanded_catalog_integrity_and_vram_estimation():
             assert est["status"] in {"ok", "tight", "overflow"}
 
 
+def test_flash_next_recommendations_exclude_ple_ngram_offload():
+    from onecat import catalog, vram
+
+    gpus4x32 = [
+        {"uuid": f"GPU-{i}", "index": i, "compute_capability": [7, 0], "memory_total_mib": 32768}
+        for i in range(4)
+    ]
+    for model_id in (
+        "RadixArk/Qwen3.8-Flash-Next-NVFP4",
+        "cyankiwi/Qwen3.8-Flash-Next-AWQ-INT4",
+        "ukisai/Swift-1.5-Qwen3.8-Flash-Next-W4A16-AWQ",
+        "dealignai/Qwen3.8-Flash-Next-CYBERSECURITY-NVFP4",
+    ):
+        item = catalog.entry(model_id)
+        assert item is not None
+        recs = catalog.recommendations(item, gpus4x32)
+        assert not any("超出本机总显存" in r for r in recs), f"{model_id} falsely warned: {recs}"
+        est = vram.estimate_vram(
+            catalog_id=model_id,
+            devices=gpus4x32,
+            tensor_parallel_size=4,
+            max_model_len=int((item.get("recommended") or {}).get("max_model_len") or 32768),
+            max_num_seqs=4,
+            kv_cache_dtype="float16",
+            gpu_memory_utilization=0.89,
+        )
+        assert est["status"] == "ok", f"{model_id} expected ok on 4x32G, got {est}"
+        assert est["offloaded_weights_gb"] >= 47.0
+
+
+def test_qwen4_thinking_support_and_raw_think_tokens(tmp_path):
+    from onecat.model_controls import needs_raw_think_tokens, thinking_kwargs, thinking_support
+
+    model_dir = tmp_path / "Qwen4-35B-A3B-NVFP4"
+    (model_dir / "tokenizer-compat").mkdir(parents=True)
+    (model_dir / "tokenizer-compat" / "chat_template.jinja").write_text(
+        "{%- set enable_thinking = enable_thinking | default(none) -%}\n"
+        "{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}\n"
+        "{%- set preserve_thinking = preserve_thinking | default(true) -%}\n",
+        encoding="utf-8",
+    )
+    (model_dir / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "added_tokens_decoder": {
+                    "248068": {"content": "<think>", "special": True},
+                    "248069": {"content": "</think>", "special": True},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    profile = {"model_path": str(model_dir)}
+    support = thinking_support(profile)
+    assert support["supported"] is True
+    assert support["efforts"] == ["low", "high", "xhigh"]
+    assert support["default_effort"] == "high"
+    assert support["preserve_thinking"] is True
+    assert needs_raw_think_tokens(profile) is True
+    assert thinking_kwargs(profile, False, "high") == {"enable_thinking": False}
+    assert thinking_kwargs(profile, True, "low") == {
+        "enable_thinking": True,
+        "preserve_thinking": False,
+        "reasoning_effort": "low",
+    }
+
+
+def test_build_deb_stages_hicolor_icons_and_appstream_metainfo(tmp_path):
+    import importlib.util
+
+    build_deb_path = (
+        Path(__file__).resolve().parents[2] / "scripts" / "build-deb.py"
+    )
+    spec = importlib.util.spec_from_file_location("build_deb_mod", build_deb_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    bundle = tmp_path / "bundle"
+    (bundle / "python" / "cpython-3.12" / "bin").mkdir(parents=True)
+    py_bin = bundle / "python" / "cpython-3.12" / "bin" / "python3.12"
+    py_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    py_bin.chmod(0o755)
+    (bundle / "env" / "bin").mkdir(parents=True)
+    (bundle / "manifest.json").write_text(
+        json.dumps(
+            {
+                "format": "onecat-studio-linux-v1",
+                "version": "0.7.2-deadbeef00",
+                "sequence": 1796390000,
+                "original_prefix": str(bundle),
+                "python_home": "python/cpython-3.12",
+            }
+        ),
+        encoding="utf-8",
+    )
+    pkg_root = tmp_path / "pkg"
+    mod.stage_deb_tree(bundle, pkg_root)
+
+    for sz in (48, 64, 128, 256, 512):
+        icon = pkg_root / f"usr/share/icons/hicolor/{sz}x{sz}/apps/onecat-studio.png"
+        assert icon.is_file() and icon.stat().st_size > 1000
+    assert (pkg_root / "usr/share/pixmaps/onecat-studio.png").is_file()
+    metainfo = pkg_root / "usr/share/metainfo/ai.1cat.studio.metainfo.xml"
+    assert metainfo.is_file()
+    xml = metainfo.read_text(encoding="utf-8")
+    assert "<name>1Cat Studio</name>" in xml
+    assert "<name>1CatAI</name>" in xml
+    assert "<icon type=\"stock\">onecat-studio</icon>" in xml
+    assert "<launchable type=\"desktop-id\">onecat-studio.desktop</launchable>" in xml
+
+
+

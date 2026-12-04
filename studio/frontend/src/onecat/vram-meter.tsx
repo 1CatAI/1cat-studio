@@ -14,6 +14,7 @@ export type VramEstimate = {
   budget_per_gpu_gb: number;
   weights_total_gb: number;
   weights_per_gpu_gb: number;
+  offloaded_weights_gb?: number;
   draft_total_gb: number;
   draft_per_gpu_gb: number;
   runtime_overhead_per_gpu_gb: number;
@@ -135,6 +136,14 @@ export function VramMeter({
           )}
           <i className="oc-vram-limit-mark" style={{ left: `${limitPct}%` }} />
         </div>
+        {(safeEst.offloaded_weights_gb ?? 0) >= 1 && (
+          <div className="oc-muted" style={{ fontSize: 11, marginTop: 4 }}>
+            {t(
+              `另 ${safeEst.offloaded_weights_gb!.toFixed(1)} GB N-gram 驻内存/磁盘，不占显存`,
+              `+${safeEst.offloaded_weights_gb!.toFixed(1)} GB N-gram in RAM/disk (not VRAM)`,
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -283,6 +292,12 @@ export function VramMeter({
             />
           </b>
         </span>
+        {(safeEst.offloaded_weights_gb ?? 0) >= 1 && (
+          <span>
+            {t("内存 N-gram", "RAM N-gram")}{" "}
+            <b>{safeEst.offloaded_weights_gb!.toFixed(1)}G</b>
+          </span>
+        )}
       </div>
 
       {safeEst.status !== "ok" && (

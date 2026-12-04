@@ -249,11 +249,12 @@ def attach_from_env() -> dict | None:
 
     runtime_id = "attached-vllm"
     attach_python = ""
+    attach_cmdline: list[str] = []
     if pid > 0:
         try:
-            cmdline = psutil.Process(pid).cmdline()
-            if cmdline:
-                attach_python = cmdline[0]
+            attach_cmdline = psutil.Process(pid).cmdline()
+            if attach_cmdline:
+                attach_python = attach_cmdline[0]
         except psutil.Error:
             pass
     db.put(
@@ -303,11 +304,18 @@ def attach_from_env() -> dict | None:
         "attention_backend": "FLASH_ATTN_V100",
         "enforce_eager": False,
         "enable_prefix_caching": bool(model_meta.get("enable_prefix_caching", True)),
-        "tool_calling": bool(model_meta.get("enable_auto_tool_choice", False)),
+        "tool_calling": bool(
+            model_meta.get("enable_auto_tool_choice", False)
+            or "--enable-auto-tool-choice" in attach_cmdline
+        ),
         "tool_parser": str(model_meta.get("tool_call_parser") or "qwen3_coder"),
         "speculative_config": spec_cfg,
         "auto_profile": True,
-        "extra_args": [],
+        "extra_args": (
+            ["--reasoning-parser", str(model_meta["reasoning_parser"])]
+            if model_meta.get("reasoning_parser")
+            else []
+        ),
     }
     db.put("profiles", profile_id, profile)
     active = {

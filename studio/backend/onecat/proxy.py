@@ -300,6 +300,11 @@ async def _forward(request: Request, endpoint: str, source: str):
             **(body.get("chat_template_kwargs") or {}),
             **thinking_kwargs(state["profile"], run.record.get("thinking"), run.record.get("thinking_effort")),
         }
+    from .model_controls import needs_raw_think_tokens
+
+    if needs_raw_think_tokens(state["profile"]):
+        body.setdefault("skip_special_tokens", False)
+        body.setdefault("spaces_between_special_tokens", False)
     stream = body.get("stream", False)
     requested_ids = body.get("return_token_ids", False)
     if stream:

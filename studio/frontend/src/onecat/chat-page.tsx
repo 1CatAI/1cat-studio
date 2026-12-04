@@ -236,7 +236,7 @@ export function ChatPage() {
   }, []);
   const resumeAtBottom = useCallback(() => {
     const node = view.current;
-    if (node && node.scrollHeight - node.scrollTop - node.clientHeight < 8) {
+    if (node && node.scrollHeight - node.scrollTop - node.clientHeight < 64) {
       follow.current = true;
       setShowBottom(false);
     }
@@ -324,7 +324,10 @@ export function ChatPage() {
       content = contentView.current;
     if (!viewport || !content) return;
     const followOutput = () => {
-      if (follow.current) viewport.scrollTop = viewport.scrollHeight;
+      if (follow.current) {
+        viewport.scrollTop = viewport.scrollHeight;
+        lastScrollTop.current = viewport.scrollTop;
+      }
     };
     // ResizeObserver sees the final Markdown/highlighter layout before paint.
     // Deferring the scroll to another frame exposes one frame of the growing box.
@@ -334,6 +337,24 @@ export function ChatPage() {
     followOutput();
     return () => observer.disconnect();
   }, []);
+  useEffect(() => {
+    if (!busy && !awaitingCommit) return;
+    let frame = 0;
+    const tick = () => {
+      const node = view.current;
+      if (
+        node &&
+        follow.current &&
+        node.scrollHeight - node.scrollTop - node.clientHeight > 1
+      ) {
+        node.scrollTop = node.scrollHeight;
+        lastScrollTop.current = node.scrollTop;
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [busy, awaitingCommit]);
   const [manageOpen, setManageOpen] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const messageActions = useRef({ messages, generate });
@@ -587,7 +608,7 @@ export function ChatPage() {
               lastScrollTop.current = node.scrollTop;
               if (
                 movingDown &&
-                node.scrollHeight - node.scrollTop - node.clientHeight < 8
+                node.scrollHeight - node.scrollTop - node.clientHeight < 64
               )
                 follow.current = true;
               setShowBottom(!follow.current);
@@ -659,10 +680,14 @@ export function ChatPage() {
                   onClick={() => {
                     follow.current = true;
                     setShowBottom(false);
-                    view.current?.scrollTo({
-                      top: view.current.scrollHeight,
-                      behavior: uiMotion ? "smooth" : "instant",
-                    });
+                    const node = view.current;
+                    if (node) {
+                      node.scrollTo({
+                        top: node.scrollHeight,
+                        behavior: !busy && uiMotion ? "smooth" : "instant",
+                      });
+                      lastScrollTop.current = node.scrollTop;
+                    }
                   }}
                 >
                   <ArrowDown />

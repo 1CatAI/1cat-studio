@@ -40,6 +40,13 @@ def _template_support(files: tuple) -> tuple[bool, tuple[str, ...], bool, str]:
                 values = ast.literal_eval(accepted[1])
                 if isinstance(values, (tuple, list)):
                     efforts = tuple(v for v in ("low", "medium", "high", "xhigh") if v in values)
+            # Support Python chat encoders such as Qwen4 (encoding_qwen4.py).
+            if not efforts:
+                py_efforts = re.search(r"\bSUPPORTED_REASONING_EFFORTS\s*=\s*(\([^)]*\))", text)
+                if py_efforts:
+                    values = ast.literal_eval(py_efforts[1])
+                    if isinstance(values, (tuple, list)):
+                        efforts = tuple(v for v in ("low", "medium", "high", "xhigh") if v in values)
             # Support templates that drive thinking via reasoning_effort / effort_map (e.g. Inkling-2-Mini Loop).
             if not efforts:
                 effort_map = re.search(r"\beffort_map\s*=\s*(\{[^}]*\})", text)
@@ -59,7 +66,12 @@ def thinking_support(profile: dict) -> dict:
     path = profile.get("model_path")
     files = []
     if path:
-        for name in ("chat_template.jinja", "tokenizer_config.json"):
+        for name in (
+            "chat_template.jinja",
+            "tokenizer-compat/chat_template.jinja",
+            "encoding_qwen4.py",
+            "tokenizer_config.json",
+        ):
             file = Path(path).expanduser() / name
             try:
                 stat = file.stat()
@@ -69,7 +81,7 @@ def thinking_support(profile: dict) -> dict:
     supported, efforts, preserve, mode = _template_support(tuple(files))
     default_effort = (
         "high"
-        if mode == "reasoning_effort" and "high" in efforts
+        if "high" in efforts and (mode == "reasoning_effort" or "medium" not in efforts)
         else "xhigh"
         if "xhigh" in efforts
         else (efforts[-1] if efforts else None)
@@ -84,6 +96,40 @@ def thinking_support(profile: dict) -> dict:
         if supported
         else "当前模型模板未声明思考开关 / This model template does not expose a thinking switch",
     }
+
+
+@lru_cache(maxsize=64)
+def _raw_think_tokens_for_file(filename: str, mtime_ns: int, size: int) -> bool:
+    try:
+        data = json.loads(Path(filename).read_text())
+    except (OSError, ValueError):
+        return False
+    decoder = data.get("added_tokens_decoder")
+    if not isinstance(decoder, dict):
+        return False
+    for meta in decoder.values():
+        if isinstance(meta, dict) and meta.get("content") == "</think>":
+            return bool(meta.get("special"))
+    return False
+
+
+def needs_raw_think_tokens(profile: dict) -> bool:
+    """True when </think> is marked special in tokenizer_config (e.g. Qwen4).
+
+    vLLM's default skip_special_tokens=True strips </think> before the
+    reasoning parser sees it, dropping tokens in the speculative chunk that
+    contains </think>. Passing skip_special_tokens=False and
+    spaces_between_special_tokens=False preserves exact reasoning/content split.
+    """
+    path = profile.get("model_path")
+    if not path:
+        return False
+    file = Path(path).expanduser() / "tokenizer_config.json"
+    try:
+        stat = file.stat()
+    except OSError:
+        return False
+    return _raw_think_tokens_for_file(str(file), stat.st_mtime_ns, stat.st_size)
 
 
 # Qwen3.x model cards: thinking and instruct modes have separate recommendations.

@@ -5045,6 +5045,7 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   will-change: transform, opacity;
 }
 .oc-route-stage:has(> .oc-chat),
+.oc-route-stage:has(> .oc-chat-workspace),
 .oc-route-stage:has(> .oc-agent-workspace),
 .oc-route-stage:has(> .oc-creative-page),
 .oc-route-stage:has(> .oc-canvas-page) {

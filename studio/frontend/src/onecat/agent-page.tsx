@@ -582,21 +582,30 @@ export function AgentPage() {
       return;
     }
     let frame = 0;
-    const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frame);
-      if (bottom.current) {
-        frame = requestAnimationFrame(() => {
-          if (bottom.current) element.scrollTop = element.scrollHeight;
-        });
+    const syncBottom = () => {
+      if (
+        bottom.current &&
+        element.scrollHeight - element.scrollTop - element.clientHeight > 1
+      ) {
+        element.scrollTop = element.scrollHeight;
       }
-    });
+    };
+    const observer = new ResizeObserver(syncBottom);
     observer.observe(element);
     if (element.firstElementChild) observer.observe(element.firstElementChild);
+    syncBottom();
+    const tick = () => {
+      syncBottom();
+      frame = requestAnimationFrame(tick);
+    };
+    if (running) {
+      frame = requestAnimationFrame(tick);
+    }
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [isActiveView, !!task]);
+  }, [isActiveView, !!task, running]);
 
   const selectedRuntime =
     agentEngine === "dsh"
@@ -1034,10 +1043,27 @@ export function AgentPage() {
             bottom.current = false;
             setFollowing(false);
           }}
+          onPointerDown={(e) => {
+            const el = e.currentTarget;
+            if (
+              e.target === el &&
+              e.clientX >=
+                el.getBoundingClientRect().left + el.clientLeft + el.clientWidth
+            ) {
+              bottom.current = false;
+              setFollowing(false);
+            }
+          }}
           onScroll={() => {
-            const el = scroll.current!;
-            bottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 70;
-            setFollowing(bottom.current);
+            const el = scroll.current;
+            if (
+              el &&
+              !bottom.current &&
+              el.scrollHeight - el.scrollTop - el.clientHeight < 70
+            ) {
+              bottom.current = true;
+              setFollowing(true);
+            }
           }}
         >
           <div className="oc-agent-content">
@@ -1231,7 +1257,7 @@ export function AgentPage() {
                   setFollowing(true);
                   scroll.current?.scrollTo({
                     top: scroll.current.scrollHeight,
-                    behavior: enabled ? "smooth" : "instant",
+                    behavior: !running && enabled ? "smooth" : "instant",
                   });
                 }}
               >

@@ -168,13 +168,47 @@ WantedBy=multi-user.target
 DESKTOP_ENTRY = """[Desktop Entry]
 Type=Application
 Name=1Cat Studio
+Name[zh_CN]=1Cat Studio
 GenericName=Local AI & 1Cat-vLLM Workbench
+GenericName[zh_CN]=本地大模型与 1Cat-vLLM 工作台
 Comment=Manage 1Cat-vLLM models, chat, Codex Agent, and GPU power controls
+Comment[zh_CN]=管理 1Cat-vLLM 本地模型、流式对话、Agent 与显卡功耗调优
 Exec=/usr/bin/onecat-studio open
 Icon=onecat-studio
 Terminal=false
 Categories=Development;Utility;Science;
+Keywords=AI;LLM;vLLM;1Cat;Chat;Agent;GPU;
 StartupNotify=false
+"""
+
+APPSTREAM_METAINFO_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>ai.1cat.studio</id>
+  <metadata_license>FSFAP</metadata_license>
+  <project_license>LicenseRef-proprietary=https://github.com/1CatAI/1cat-studio/blob/main/LICENSE</project_license>
+  <name>1Cat Studio</name>
+  <summary>Unified local AI &amp; 1Cat-vLLM workbench</summary>
+  <summary xml:lang="zh_CN">本地大模型与 1Cat-vLLM 一体化工作台</summary>
+  <developer id="ai.1cat">
+    <name>1CatAI</name>
+  </developer>
+  <description>
+    <p>Self-hosted AI workbench integrating 1Cat-vLLM zero-config model serving, streaming chat, interactive web preview, Agent workspace, creative canvas, and GPU power/telemetry controls with China domestic mirror acceleration.</p>
+    <p xml:lang="zh_CN">集成 1Cat-vLLM 零配置模型推理、高速流式对话、实时网页预览、Agent 工作区、创意画布与显卡功耗/性能监控的本地大模型工作台，默认支持国内高速镜像源。</p>
+  </description>
+  <launchable type="desktop-id">onecat-studio.desktop</launchable>
+  <icon type="stock">onecat-studio</icon>
+  <url type="homepage">https://1cat.ai</url>
+  <url type="vcs-browser">https://github.com/1CatAI/1cat-studio</url>
+  <categories>
+    <category>Development</category>
+    <category>Science</category>
+    <category>Utility</category>
+  </categories>
+  <releases>
+    <release version="{version}" date="{release_date}"/>
+  </releases>
+</component>
 """
 
 POSTINST_SCRIPT = """#!/usr/bin/env bash
@@ -237,7 +271,15 @@ SUDOERS_EOF
   fi
 fi
 
-# 4. Enable and start systemd service when systemd is active
+# 4. Refresh desktop & icon theme caches so Ubuntu App Center / Launcher shows the icon immediately
+if command -v gtk-update-icon-cache >/dev/null 2>&1 && [[ -d /usr/share/icons/hicolor ]]; then
+  gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1 && [[ -d /usr/share/applications ]]; then
+  update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
+fi
+
+# 5. Enable and start systemd service when systemd is active
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   systemctl daemon-reload || true
   systemctl enable onecat-studio.service || true
@@ -273,6 +315,12 @@ set -euo pipefail
 
 if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
   systemctl daemon-reload || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1 && [[ -d /usr/share/icons/hicolor ]]; then
+  gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1 && [[ -d /usr/share/applications ]]; then
+  update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
 fi
 
 if [[ "${1:-}" == "purge" ]]; then
@@ -454,17 +502,90 @@ def stage_deb_tree(bundle_dir: Path, pkg_root: Path, *, arch: str = "amd64") -> 
     desktop_path.write_text(DESKTOP_ENTRY)
     desktop_path.chmod(0o644)
 
-    icon_candidates = [
-        opt_dir / "studio" / "frontend" / "dist" / "onecat.jpg",
-        STUDIO / "frontend" / "public" / "onecat.jpg",
+    # Install FreeDesktop hicolor PNG icons (48..512) + /usr/share/pixmaps/onecat-studio.png
+    # Note: FreeDesktop / Ubuntu App Center ignore .jpg icons and require PNG or SVG.
+    icon_sizes = (48, 64, 128, 256, 512)
+    icon_dir_candidates = [
+        STUDIO / "packaging" / "icons",
+        opt_dir / "studio" / "packaging" / "icons",
     ]
-    for icon_src in icon_candidates:
-        if icon_src.is_file():
-            icon_dst = pkg_root / "usr" / "share" / "pixmaps" / "onecat-studio.jpg"
-            icon_dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(icon_src, icon_dst)
-            icon_dst.chmod(0o644)
+    installed_256 = False
+    for icon_dir in icon_dir_candidates:
+        if not icon_dir.is_dir():
+            continue
+        for sz in icon_sizes:
+            src_png = icon_dir / f"onecat-studio-{sz}.png"
+            if src_png.is_file():
+                dst = (
+                    pkg_root
+                    / "usr"
+                    / "share"
+                    / "icons"
+                    / "hicolor"
+                    / f"{sz}x{sz}"
+                    / "apps"
+                    / "onecat-studio.png"
+                )
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_png, dst)
+                dst.chmod(0o644)
+                if sz == 256:
+                    pixmap_dst = pkg_root / "usr" / "share" / "pixmaps" / "onecat-studio.png"
+                    pixmap_dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_png, pixmap_dst)
+                    pixmap_dst.chmod(0o644)
+                    installed_256 = True
+        if installed_256:
             break
+
+    if not installed_256:
+        # Fallback: convert onecat.jpg to PNG sizes via Pillow when building from a minimal bundle
+        icon_candidates = [
+            opt_dir / "studio" / "frontend" / "dist" / "onecat.jpg",
+            STUDIO / "frontend" / "public" / "onecat.jpg",
+        ]
+        for icon_src in icon_candidates:
+            if icon_src.is_file():
+                try:
+                    from PIL import Image
+
+                    with Image.open(icon_src) as raw_img:
+                        rgba = raw_img.convert("RGBA")
+                        for sz in icon_sizes:
+                            dst = (
+                                pkg_root
+                                / "usr"
+                                / "share"
+                                / "icons"
+                                / "hicolor"
+                                / f"{sz}x{sz}"
+                                / "apps"
+                                / "onecat-studio.png"
+                            )
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            rgba.resize((sz, sz), Image.Resampling.LANCZOS).save(dst, "PNG")
+                            dst.chmod(0o644)
+                            if sz == 256:
+                                pixmap_dst = (
+                                    pkg_root / "usr" / "share" / "pixmaps" / "onecat-studio.png"
+                                )
+                                pixmap_dst.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(dst, pixmap_dst)
+                                pixmap_dst.chmod(0o644)
+                except Exception:
+                    pass
+                break
+
+    # Install AppStream MetaInfo so Ubuntu App Center / GNOME Software shows
+    # the 1Cat Studio display name, 1CatAI publisher, license, and app icon.
+    metainfo_path = pkg_root / "usr" / "share" / "metainfo" / "ai.1cat.studio.metainfo.xml"
+    metainfo_path.parent.mkdir(parents=True, exist_ok=True)
+    release_date = time.strftime("%Y-%m-%d", time.gmtime())
+    clean_ver = str(manifest.get("version") or "0.7.1").split("-", 1)[0]
+    metainfo_path.write_text(
+        APPSTREAM_METAINFO_TEMPLATE.format(version=clean_ver, release_date=release_date)
+    )
+    metainfo_path.chmod(0o644)
 
     deb_version = sanitize_deb_version(str(manifest["version"]), manifest.get("sequence"))
     installed_kib = directory_size_kib(pkg_root)

@@ -108,13 +108,31 @@ def recommendations(item, devices=None):
     chosen = recommended_devices(devices, topology)
     notes = []
     weight_bytes = sum(f["bytes"] for f in item.get("files", []))
+    gpu_weight_bytes = weight_bytes
+    offload_bytes = 0
+    if weight_bytes:
+        from .vram import catalog_ple_offload_bytes
+
+        offload_bytes = catalog_ple_offload_bytes(item.get("id"), item.get("files"))
+        if offload_bytes > 0:
+            gpu_weight_bytes = max(0, weight_bytes - offload_bytes)
     total_vram_bytes = sum((d.get("memory_total_mib") or 0) * 1024 * 1024 for d in devices)
-    if weight_bytes and total_vram_bytes and weight_bytes > total_vram_bytes * 0.95:
-        w_gb = weight_bytes / (1024**3)
+    if gpu_weight_bytes and total_vram_bytes and gpu_weight_bytes > total_vram_bytes * 0.95:
+        w_gb = gpu_weight_bytes / (1024**3)
         v_gb = total_vram_bytes / (1024**3)
+        off_note_zh = (
+            f"（另 {offload_bytes / (1024**3):.1f} GB N-gram 常驻内存）"
+            if offload_bytes >= 1024**3
+            else ""
+        )
+        off_note_en = (
+            f" ({offload_bytes / (1024**3):.1f} GB N-gram stays in host RAM)"
+            if offload_bytes >= 1024**3
+            else ""
+        )
         notes.append(
-            f"模型权重约 {w_gb:.1f} GB，超出本机总显存 {v_gb:.0f} GB，无法直接加载 / "
-            f"Model weights (~{w_gb:.1f} GB) exceed total GPU VRAM ({v_gb:.0f} GB)"
+            f"模型显存权重约 {w_gb:.1f} GB{off_note_zh}，超出本机总显存 {v_gb:.0f} GB，无法直接加载 / "
+            f"GPU model weights (~{w_gb:.1f} GB){off_note_en} exceed total GPU VRAM ({v_gb:.0f} GB)"
         )
     if len(chosen) < topology["count"]:
         notes.append(
