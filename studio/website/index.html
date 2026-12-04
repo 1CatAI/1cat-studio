@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>1Cat Studio — 本地大模型、Agent 与视觉创作工作台</title>
+  <meta name="description" content="1Cat Studio 是面向个人开发者与自托管团队的 Linux GPU 本地 AI 工作台：一键部署 1Cat-vLLM、DeepSeek Harness 本地 Agent、沙箱代码预览、Z-Image / H3 创作画布与多卡 GPU 能效监控。" />
+  <link rel="icon" type="image/jpeg" href="/assets/onecat.jpg" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Sticky Glass Topbar -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#">
+        <span class="brand-mark"><img src="/assets/onecat.jpg" alt="1Cat Studio" /></span>
+        <span>1Cat Studio</span>
+        <span class="version-pill"><span class="version-dot"></span><span data-bind="version">v0.7.1</span></span>
+      </a>
+
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#preview">界面预览</a>
+        <a href="#features">核心能力</a>
+        <a href="#models">模型生态</a>
+        <a href="#download">安装部署</a>
+        <a href="#changelog">更新日志</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="btn btn-ghost btn-sm" href="https://github.com/1CatAI/1cat-studio" target="_blank" rel="noreferrer">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.16-.02-2.11-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.03 11.03 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.07.78 2.15 0 1.56-.01 2.81-.01 3.19 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+          GitHub
+        </a>
+        <a class="btn btn-primary btn-sm" href="#download">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          下载 .deb
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero Section -->
+    <section class="hero" id="preview">
+      <div class="container">
+        <div class="hero-eyebrow">
+          <strong>1Cat Studio <span data-bind="version">v0.7.1</span></strong>
+          <span>·</span>
+          <span>专为 Linux NVIDIA GPU 打造的自托管 AI 工作台</span>
+        </div>
+
+        <h1>把本地模型、<span class="accent-word">Agent</span> 与视觉创作，<br />放进同一个工作台。</h1>
+
+        <p class="hero-sub">
+          基于 <strong>1Cat-vLLM</strong> 与 <strong>DeepSeek Harness</strong>，在自己的 GPU 服务器上通过浏览器完成模型部署、推测解码加速、多项目本地 Agent、实时代码沙箱预览、节点式图像视频创作与多卡能效监测。
+        </p>
+
+        <div class="hero-cta-row">
+          <a class="btn btn-primary btn-lg" data-bind="deb-link" href="/releases/onecat-studio_0.7.1+1796314232.e42b2a20b2_amd64.deb" download>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            下载 Ubuntu .deb 安装包（<span data-bind="version">v0.7.1</span>）
+          </a>
+          <button class="btn btn-dark btn-lg" id="hero-copy-install" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            复制一键命令行安装
+          </button>
+          <a class="btn btn-ghost btn-lg" href="#download">查看安装与校验 ↓</a>
+        </div>
+
+        <div class="hero-meta">
+          <span>Ubuntu 22.04 / 24.04 x86_64</span>
+          <span class="sep">·</span>
+          <span>安装包大小 <strong data-bind="size">179.5 MB</strong></span>
+          <span class="sep">·</span>
+          <span>Ed25519 签名校验</span>
+          <span class="sep">·</span>
+          <span>深度支持 V100 / SM70 及现代 NVIDIA GPU</span>
+        </div>
+
+        <!-- Interactive Showcase Frame -->
+        <div class="showcase-wrap">
+          <div class="showcase-tabs" id="showcase-tabs" role="tablist" aria-label="界面功能预览"></div>
+
+          <div class="browser-frame" id="showcase-frame">
+            <div class="browser-chrome">
+              <div class="traffic-lights" aria-hidden="true"><i></i><i></i><i></i></div>
+              <div class="browser-url" id="showcase-url">1cat-studio.local:8888/agent</div>
+              <button class="theme-chip" id="showcase-theme-btn" type="button">☾ 切换深色界面</button>
+            </div>
+            <div class="stage-viewport">
+              <img id="showcase-img" src="/assets/agent-dsh.png" alt="1Cat Studio DeepSeek Harness Agent 界面预览" />
+            </div>
+            <div class="stage-caption-bar">
+              <div>
+                <div class="stage-caption-title" id="showcase-title">本地代码与文件任务 Agent</div>
+                <div class="stage-caption-desc" id="showcase-desc">原生集成 DeepSeek Harness，按项目工作区分组、多会话并行、实时首字延迟/吞吐/工具耗时 HUD 与文件差异审阅。</div>
+              </div>
+              <span class="stage-caption-badge" id="showcase-badge">DeepSeek Harness · 实时遥测</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Metrics -->
+    <section class="metrics-section">
+      <div class="container">
+        <div class="metrics-grid reveal">
+          <div class="metric-card">
+            <div class="metric-value">39<em>+</em></div>
+            <div class="metric-label">实测验证模型目录</div>
+            <div class="metric-note">覆盖 Qwen3.8、Gemma4、Inkling-2、GLM、DeepSeek 等 9 大系列</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value"><em>3</em> 引擎</div>
+            <div class="metric-label">推测解码自动匹配</div>
+            <div class="metric-note">按架构与真实权重自动解锁 DFlash2、MTP 与 DSpark 加速</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value"><em>0</em> 中断</div>
+            <div class="metric-label">管理端平滑在线更新</div>
+            <div class="metric-note">Studio 升级期间不重启已运行的 vLLM 推理服务与长会话</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value">100<em>%</em></div>
+            <div class="metric-label">本地数据与权重掌控</div>
+            <div class="metric-note">模型权重、代码项目、对话记录与 OpenAI API 均运行在自有机器</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6-Pillar Features -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="section-kicker">CAPABILITIES</span>
+          <h2>从模型部署到真实交付，全链路打通</h2>
+          <p>不是套壳聊天框，而是把推理引擎、本地 Agent、创作画布与 GPU 硬件控制统一在一套极速界面里。</p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="feature-card featured reveal">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            </div>
+            <h3>DeepSeek Harness 本地 Agent</h3>
+            <p>内置官方 DeepSeek Harness 运行时并自动接入当前本地模型。支持按项目工作区分组与多会话并行执行、实时显示首字延迟 / tok/s / 工具耗时遥测 HUD、思考强度滑块与文件修改差异审阅。</p>
+            <div class="feature-tags">
+              <span class="tag accent">多会话并行</span>
+              <span class="tag">思考强度调节</span>
+              <span class="tag">自动会话命名</span>
+            </div>
+          </article>
+
+          <article class="feature-card reveal">
+            <div class="feature-icon blue">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            </div>
+            <h3>1Cat-vLLM 引擎与推测解码</h3>
+            <p>围绕 NVIDIA GPU（含 Tesla V100 / SM70 多卡环境）深度打磨。按模型架构与实际权重张量自动识别 DFlash2、MTP 与 DSpark 加速，原生支持 NVFP4 / W4A16 / W8A16 量化与 256K 长上下文。</p>
+            <div class="feature-tags">
+              <span class="tag accent">DFlash2 / MTP / DSpark</span>
+              <span class="tag blue">NVFP4 &amp; W8A16</span>
+              <span class="tag">SM70 多卡 TP</span>
+            </div>
+          </article>
+
+          <article class="feature-card reveal">
+            <div class="feature-icon green">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+            </div>
+            <h3>AI 对话与沙箱代码预览</h3>
+            <p>丝滑流式渲染 Markdown、代码高亮、数学公式与多模态图片问答。对话中生成的 HTML、CSS、JavaScript、SVG 及单文件 React / Three.js 组件可在右侧隔离沙箱直接交互运行与全屏演示。</p>
+            <div class="feature-tags">
+              <span class="tag green">React / Three.js 沙箱</span>
+              <span class="tag">多模态识图</span>
+              <span class="tag">源码导出</span>
+            </div>
+          </article>
+
+          <article class="feature-card reveal">
+            <div class="feature-icon violet">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M8.5 7.5 11 15.5"/><path d="M15.5 7.5 13 15.5"/></svg>
+            </div>
+            <h3>原生创作工作台与节点画布</h3>
+            <p>集成原生 Z-Image 图像工作流与 MiniMax-H3 视频工作流。在自由节点画布中通过连线串联文本简报、风格参考图、首尾帧与生成节点，轻松沉淀可复用的视觉分镜流程。</p>
+            <div class="feature-tags">
+              <span class="tag violet">Z-Image 生图</span>
+              <span class="tag violet">MiniMax-H3 视频</span>
+              <span class="tag">连线节点画布</span>
+            </div>
+          </article>
+
+          <article class="feature-card reveal">
+            <div class="feature-icon amber">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+            </div>
+            <h3>多卡 GPU 监测与能效调优</h3>
+            <p>每 0.5 秒实时追踪单卡及整机显存、功率曲线与温度，支持省电 / 均衡 / 性能三档功耗策略，并透明区分 Prefill、Decode 与完整请求耗时及单次能耗估算。</p>
+            <div class="feature-tags">
+              <span class="tag">0.5s 实时曲线</span>
+              <span class="tag">三档功耗策略</span>
+              <span class="tag">能效校准</span>
+            </div>
+          </article>
+
+          <article class="feature-card reveal">
+            <div class="feature-icon dark">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="7" rx="2"/><rect x="2" y="13" width="20" height="7" rx="2"/><line x1="6" y1="7.5" x2="6.01" y2="7.5"/><line x1="6" y1="16.5" x2="6.01" y2="16.5"/></svg>
+            </div>
+            <h3>OpenAI 兼容 API 与安全 OTA</h3>
+            <p>提供标准 <code>/v1/models</code>、<code>/v1/chat/completions</code> 与 <code>/v1/completions</code> 接口、API Key 管理与日志 AI 诊断；安装包内置 Ed25519 签名校验与一键在线升级，兼顾稳定与省心。</p>
+            <div class="feature-tags">
+              <span class="tag">OpenAI /v1</span>
+              <span class="tag">API Key 管理</span>
+              <span class="tag">Ed25519 OTA</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Verified Model Ecosystem -->
+    <section class="section" id="models">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="section-kicker">VERIFIED CATALOG</span>
+          <h2>精选 39 款实测适配模型，开箱即用</h2>
+          <p>内置 ModelScope / Hugging Face 适配目录，覆盖社区热门后训练与多量化版本，也随时支持导入任意本地权重目录。</p>
+        </div>
+
+        <div class="models-panel reveal">
+          <div class="models-toolbar">
+            <div class="family-pills" id="family-pills"></div>
+            <div class="model-search">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input id="model-search-input" type="search" placeholder="搜索模型、量化或发布者..." aria-label="搜索已验证模型" />
+            </div>
+          </div>
+
+          <div class="models-grid" id="models-grid"></div>
+
+          <div class="models-footer">
+            <span id="models-count-label">正在加载已验证模型目录...</span>
+            <button class="btn btn-ghost btn-sm" id="models-expand-btn" type="button" hidden>展开全部模型</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download & Install Hub -->
+    <section class="section" id="download">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="section-kicker">GET STARTED</span>
+          <h2>一条命令或一个 .deb 包，三分钟上线</h2>
+          <p>单包内置前端、后端、DeepSeek Harness 运行时与 systemd 服务，不污染系统 Python 环境。</p>
+        </div>
+
+        <div class="download-grid reveal">
+          <!-- Left: Direct DEB Card -->
+          <div class="download-card">
+            <div class="pkg-head">
+              <div class="pkg-title">
+                <div class="pkg-icon">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+                </div>
+                <div>
+                  <h3>Ubuntu Linux (.deb)</h3>
+                  <p data-bind="filename">onecat-studio_0.7.1_amd64.deb</p>
+                </div>
+              </div>
+              <span class="tag green">Stable</span>
+            </div>
+
+            <div class="pkg-specs">
+              <div class="spec-box">
+                <span>最新版本</span>
+                <strong data-bind="version">v0.7.1</strong>
+              </div>
+              <div class="spec-box">
+                <span>安装包大小</span>
+                <strong data-bind="size">179.5 MB</strong>
+              </div>
+              <div class="spec-box">
+                <span>支持系统</span>
+                <strong>Ubuntu 22.04 / 24.04</strong>
+              </div>
+              <div class="spec-box">
+                <span>发布日期</span>
+                <strong data-bind="date">2026-12-03</strong>
+              </div>
+            </div>
+
+            <div class="pkg-actions">
+              <a class="btn btn-primary btn-lg" data-bind="deb-link" href="/releases/onecat-studio_0.7.1+1796314232.e42b2a20b2_amd64.deb" download>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                立即下载 .deb 安装包
+              </a>
+              <div class="mirror-row">
+                <span>香港主节点高速直连 · 支持断点续传</span>
+                <a id="mirror-download-link" href="#" target="_blank" rel="noreferrer" hidden>欧洲备用镜像 ↗</a>
+              </div>
+            </div>
+
+            <div class="checksum-box">
+              <div class="checksum-top">
+                <span>SHA-256 校验值（已含 Ed25519 发布签名）</span>
+                <button class="copy-mini" id="copy-sha-btn" type="button">复制</button>
+              </div>
+              <div class="checksum-val" data-bind="sha256">1d2faf307a39ac4aac679366a76be4351802143c396c252bd9f11a5ab119e5b2</div>
+            </div>
+          </div>
+
+          <!-- Right: Terminal Card -->
+          <div class="terminal-card">
+            <div class="terminal-top">
+              <div class="term-tabs" role="tablist">
+                <button class="term-tab active" data-term="script" type="button">一键脚本安装</button>
+                <button class="term-tab" data-term="deb" type="button">手动 DEB 安装</button>
+                <button class="term-tab" data-term="ops" type="button">服务管理</button>
+                <button class="term-tab" data-term="api" type="button">OpenAI API</button>
+              </div>
+              <button class="term-copy-btn" id="term-copy-btn" type="button">复制命令</button>
+            </div>
+
+            <div class="terminal-body">
+              <pre id="terminal-code"></pre>
+            </div>
+
+            <div class="terminal-reqs">
+              <div class="req-item">
+                <strong>操作系统与架构</strong>
+                Ubuntu 22.04 / 24.04 LTS · x86_64 (amd64)
+              </div>
+              <div class="req-item">
+                <strong>硬件要求</strong>
+                NVIDIA GPU + 官方驱动（重点优化 V100 / SM70 及以上）
+              </div>
+              <div class="req-item">
+                <strong>首次使用引导</strong>
+                安装后访问 <code>http://服务器IP:8888</code> 即可引导装环境与下模型
+              </div>
+              <div class="req-item">
+                <strong>数据目录隔离</strong>
+                运行数据与模型权重独立存储，重装或升级均不丢失配置
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Changelog -->
+    <section class="section" id="changelog">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="section-kicker">RELEASE NOTES</span>
+          <h2>最新正式版更新日志</h2>
+          <p>实时同步自官方 OTA 发布通道，安装后亦可在 Studio「设置 → 更新」中一键在线升级。</p>
+        </div>
+
+        <div class="changelog-card reveal">
+          <div class="changelog-head">
+            <div>
+              <h3 id="cl-title">1Cat Studio 0.7.1</h3>
+              <p id="cl-headline"></p>
+            </div>
+            <span class="changelog-date" id="cl-date">2026-12-03</span>
+          </div>
+
+          <div id="cl-body"></div>
+          <div class="changelog-runtime" id="cl-runtime"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section class="section" id="faq">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="section-kicker">FAQ</span>
+          <h2>常见问题</h2>
+        </div>
+
+        <div class="faq-grid reveal">
+          <div class="faq-item">
+            <h3>安装包里包含大模型权重吗？</h3>
+            <p>不包含。<code>.deb</code> 安装包仅约 180 MB，包含 Studio 管理端、Web 界面与 DeepSeek Harness 组件。启动后你可以在模型库按显卡显存一键下载适配模型，或直接导入机器上已有的本地模型目录。</p>
+          </div>
+          <div class="faq-item">
+            <h3>Tesla V100（16GB / 32GB）能顺畅运行吗？</h3>
+            <p>可以，V100 / SM70 正是 1Cat Studio 与 1Cat-vLLM 的核心优化目标之一。4×V100 16GB 即可流畅运行 Qwen3.8-27B NVFP4（含 DFlash2 / MTP 加速）及 Inkling-2-Mini NVFP4（含 DSpark 加速）。</p>
+          </div>
+          <div class="faq-item">
+            <h3>后续升级 Studio 会中断正在服务的模型吗？</h3>
+            <p>不会。Studio 管理进程与 vLLM 推理引擎完全解耦，通过 <code>.deb</code> 或界面内 OTA 升级时，已加载运行的模型服务与 OpenAI API 接口保持零中断。</p>
+          </div>
+          <div class="faq-item">
+            <h3>如何从外部客户端调用本地部署的模型？</h3>
+            <p>在 Studio「服务」页创建 API Key 后，直接将客户端 Base URL 指向 <code>http://你的服务器IP:8888/v1</code> 即可，完整兼容 OpenAI Chat Completions、流式输出与工具调用协议。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="brand">
+        <span class="brand-mark"><img src="/assets/onecat.jpg" alt="1Cat Studio" /></span>
+        <span>1Cat Studio</span>
+      </div>
+      <div class="footer-links">
+        <a href="#preview">界面预览</a>
+        <a href="#models">模型目录</a>
+        <a href="#download">下载安装包</a>
+        <a href="/install.sh" target="_blank" rel="noreferrer">install.sh</a>
+        <a href="/releases/latest.json" target="_blank" rel="noreferrer">latest.json</a>
+        <a href="https://github.com/1CatAI/1cat-studio" target="_blank" rel="noreferrer">GitHub</a>
+      </div>
+      <div>LicenseRef-1Cat-Community-1.0 · Built for local GPU workstations</div>
+    </div>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
