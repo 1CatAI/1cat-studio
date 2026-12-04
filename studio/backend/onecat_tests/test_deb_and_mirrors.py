@@ -487,6 +487,96 @@ def test_dynamic_vram_estimator_across_gpu_topologies_and_params():
     )
     assert est_inkling_256k["status"] == "overflow"
 
+    # 7. Qwen4-35B-A3B-NVFP4 offloads its ~19.1 GiB FP8 PLE N-gram table to host RAM / disk mmap,
+    #    so only ~6.37 GiB/GPU of weights stay in VRAM and 4x16GB V100 fits comfortably (~8.7G/16G).
+    est_qwen4_4x16 = estimate_vram(
+        catalog_id="RadixArk/Qwen4-35B-A3B-NVFP4",
+        devices=gpus(4, 16384),
+        tensor_parallel_size=4,
+        max_model_len=131072,
+        max_num_seqs=4,
+        kv_cache_dtype="float16",
+        gpu_memory_utilization=0.88,
+    )
+    assert est_qwen4_4x16["status"] == "ok"
+    assert 6.0 <= est_qwen4_4x16["weights_per_gpu_gb"] <= 6.7
+    assert est_qwen4_4x16["offloaded_weights_gb"] >= 18.5
+    assert est_qwen4_4x16["static_per_gpu_gb"] <= 9.5
+    assert est_qwen4_4x16["kv_pool_per_gpu_gb"] >= 4.5
+    assert "N-gram" in est_qwen4_4x16["advice_zh"]
+
+    # 8. Qwen3.8-Flash-Next-NVFP4 offloads its ~47.7 GiB PLE N-gram shards, fitting on 4x32GB V100.
+    est_flash_next_4x32 = estimate_vram(
+        catalog_id="RadixArk/Qwen3.8-Flash-Next-NVFP4",
+        devices=gpus(4, 32768),
+        tensor_parallel_size=4,
+        max_model_len=262144,
+        max_num_seqs=4,
+        kv_cache_dtype="float16",
+        gpu_memory_utilization=0.89,
+    )
+    assert est_flash_next_4x32["status"] == "ok"
+    assert est_flash_next_4x32["offloaded_weights_gb"] >= 47.0
+    assert 19.0 <= est_flash_next_4x32["weights_per_gpu_gb"] <= 20.5
+
+
+def test_local_ple_ngram_offload_vram_estimation(tmp_path):
+    from onecat.vram import estimate_vram
+
+    model_dir = tmp_path / "Qwen4-35B-A3B-NVFP4"
+    model_dir.mkdir()
+    # Simulate a local Qwen4 checkpoint config with FP8 PLE N-gram table
+    (model_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "architectures": ["Qwen4MoeForConditionalGeneration"],
+                "text_config": {
+                    "model_type": "qwen4_moe_text",
+                    "num_hidden_layers": 40,
+                    "num_attention_heads": 16,
+                    "num_key_value_heads": 2,
+                    "hidden_size": 2048,
+                    "head_dim": 256,
+                    "layer_types": (["linear_attention"] * 3 + ["full_attention"]) * 10,
+                    "linear_num_value_heads": 32,
+                    "linear_key_head_dim": 128,
+                    "linear_value_head_dim": 128,
+                    "ngram_vocab_size_base": 10_000_000,
+                    "ple_embed_dim": 2048,
+                    "ple_layer_ids": [2],
+                },
+                "quantization_config": {
+                    "config_groups": {
+                        "group_1": {
+                            "targets": ["model.language_model.layers.1.ple.ple_embedding.ngram_embedding"],
+                            "weights": {"num_bits": 8, "type": "float"},
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Create sparse 43.64 GiB safetensors file so st_size reflects real checkpoint bytes
+    sparse = model_dir / "model.safetensors"
+    with sparse.open("wb") as fh:
+        fh.truncate(int(43.64 * (1024**3)))
+
+    est = estimate_vram(
+        model_path=str(model_dir),
+        devices=[{"uuid": f"GPU-{i}", "memory_total_mib": 16384, "compute_capability": [7, 0]} for i in range(4)],
+        tensor_parallel_size=4,
+        max_model_len=131072,
+        max_num_seqs=4,
+        kv_cache_dtype="float16",
+        gpu_memory_utilization=0.88,
+    )
+    assert est["status"] == "ok"
+    assert est["spec_source"] == "config.json"
+    assert 18.8 <= est["offloaded_weights_gb"] <= 19.3
+    assert 6.0 <= est["weights_per_gpu_gb"] <= 6.7
+    assert est["static_per_gpu_gb"] <= 9.5
+
 
 def test_inkling2_mini_catalog_and_unified_runtime_ota_protocol():
     from onecat import catalog, update_protocol as protocol

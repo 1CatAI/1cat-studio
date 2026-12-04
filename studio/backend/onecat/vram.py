@@ -43,6 +43,8 @@ _CATALOG_KV_SPECS: dict[str, tuple[int, int, int, int, float]] = {
     "cyankiwi/Qwen3.6-27B-AWQ-BF16-INT8": (16, 48, 4, 256, 72.0),
     "tclf90/Qwen3.5-27B-Claude-4.6-Opus-Reasoning-Distilled-v2-AWQ": (16, 48, 4, 256, 72.0),
     "groxaxo/Qwen3.6-27B-OBLITERATED-GPTQ-Pro-selective-4bit-g128": (16, 48, 4, 256, 72.0),
+    # Qwen4-35B-A3B (10 full QSA + 30 GDN linear, 2 KV heads, head_dim 256, fp32 SSM ~120 MB/seq total)
+    "RadixArk/Qwen4-35B-A3B-NVFP4": (10, 30, 2, 256, 120.0),
     # Qwen3.8-Flash-Next
     "Qwen/Qwen3.8-Flash-Next-FP8": (12, 36, 2, 256, 0.0),
     "RadixArk/Qwen3.8-Flash-Next-NVFP4": (16, 0, 2, 256, 0.0),
@@ -59,7 +61,99 @@ _CATALOG_KV_SPECS: dict[str, tuple[int, int, int, int, float]] = {
     "okwinds/DeepSeek-R1-Distill-Qwen-14B-Int8-W8A16": (48, 0, 8, 128, 0.0),
 }
 
+# Host-resident / disk-mmap PLE N-gram embedding table bytes excluded from GPU VRAM.
+# 1Cat-vLLM keeps these lookup tables on host RAM or disk mmap instead of GPU HBM.
+_CATALOG_PLE_OFFLOAD_BYTES: dict[str, int] = {
+    # 10,000,000 * 2048 FP8 + scales (128 shards, measured 20.523 GB = 19.11 GiB)
+    "RadixArk/Qwen4-35B-A3B-NVFP4": 20_523_000_000,
+    # 12,500,000 * 4096 FP8 PLE N-gram table (~47.69 GiB)
+    "Qwen/Qwen3.8-Flash-Next-FP8": 51_201_395_000,
+    "RadixArk/Qwen3.8-Flash-Next-NVFP4": 51_201_395_000,
+    "dealignai/Qwen3.8-Flash-Next-CYBERSECURITY-NVFP4": 51_201_395_000,
+    # 12,500,000 * 4096 BF16 PLE N-gram table (~95.37 GiB)
+    "cyankiwi/Qwen3.8-Flash-Next-AWQ-INT4": 102_400_000_000,
+    "ukisai/Swift-1.5-Qwen3.8-Flash-Next-W4A16-AWQ": 102_400_000_000,
+}
+
 _GIB = 1024**3
+
+
+def _ple_elem_bytes_from_config(cfg: dict) -> float:
+    """Return bytes per element for PLE N-gram embedding weights based on quantization_config."""
+    qc = cfg.get("quantization_config")
+    if not isinstance(qc, dict):
+        return 2.0
+    groups = qc.get("config_groups")
+    if isinstance(groups, dict):
+        for group in groups.values():
+            if not isinstance(group, dict):
+                continue
+            targets = group.get("targets") or []
+            if any(
+                any(tok in str(t).lower() for tok in ("ngram", "ple_embedding", ".ple."))
+                for t in targets
+            ):
+                weights = group.get("weights") or {}
+                bits = int(weights.get("num_bits") or 16)
+                if bits <= 4:
+                    return 0.5625
+                if bits <= 8:
+                    return 1.0021
+                return 2.0
+    ignore = [str(x).lower() for x in (qc.get("ignore") or [])]
+    if any("ngram" in x or "ple" in x for x in ignore):
+        return 2.0
+    qmethod = str(qc.get("quant_method") or qc.get("quant_algo") or "").lower()
+    if "fp8" in qmethod:
+        return 1.0021
+    return 2.0
+
+
+def _estimate_local_ple_offload_bytes(folder: Path, cfg: dict, total_weight_bytes: int) -> int:
+    """Estimate bytes of host-RAM / disk-mmap PLE N-gram weights that do not occupy GPU VRAM."""
+    if total_weight_bytes <= 0:
+        return 0
+    # 1. Dedicated PLE/N-gram shard files (e.g. RadixArk Flash-Next NVFP4 split shards).
+    shard_bytes = 0
+    try:
+        for child in folder.iterdir():
+            if not child.is_file() or child.suffix not in {".safetensors", ".bin"}:
+                continue
+            lower = child.name.lower()
+            if "ngram" in lower or "ple_" in lower or "_ple" in lower:
+                shard_bytes += child.stat().st_size
+    except OSError:
+        shard_bytes = 0
+    if shard_bytes > 0:
+        return min(shard_bytes, max(0, total_weight_bytes - _GIB))
+
+    # 2. Inline PLE/N-gram tables described in config.json (e.g. Qwen4-35B-A3B, Qwen3.8-Flash-Next).
+    text = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
+    ngram_vocab = int(text.get("ngram_vocab_size_base") or text.get("ple_vocab_size") or 0)
+    ple_dim = int(text.get("ple_embed_dim") or 0)
+    if ngram_vocab <= 0 or ple_dim <= 0:
+        return 0
+    ple_layers = text.get("ple_layer_ids")
+    n_tables = len(ple_layers) if isinstance(ple_layers, list) and ple_layers else 1
+    elem_bytes = _ple_elem_bytes_from_config(cfg)
+    est = int(round(n_tables * ngram_vocab * ple_dim * elem_bytes))
+    return min(est, max(0, total_weight_bytes - _GIB))
+
+
+def catalog_ple_offload_bytes(catalog_id: str | None, files: list[dict] | None = None) -> int:
+    """Return offloaded PLE N-gram weight bytes for a catalog entry (0 if none)."""
+    if catalog_id and catalog_id in _CATALOG_PLE_OFFLOAD_BYTES:
+        return _CATALOG_PLE_OFFLOAD_BYTES[catalog_id]
+    if files:
+        shard_bytes = sum(
+            int(f.get("bytes", 0))
+            for f in files
+            if any(k in str(f.get("path", "")).lower() for k in ("ngram", "ple_", "_ple"))
+            and str(f.get("path", "")).lower().endswith((".safetensors", ".bin"))
+        )
+        if shard_bytes > 0:
+            return shard_bytes
+    return 0
 
 
 @lru_cache(maxsize=64)
@@ -76,6 +170,7 @@ def _inspect_local_model_cached(path_str: str, dir_mtime_ns: int, cfg_mtime_ns: 
 
     spec = {
         "weight_bytes": weight_bytes,
+        "offloaded_weight_bytes": 0,
         "full_attn_layers": 32,
         "linear_layers": 0,
         "num_kv_heads": 8,
@@ -128,10 +223,14 @@ def _inspect_local_model_cached(path_str: str, dir_mtime_ns: int, cfg_mtime_ns: 
         v_heads = int(text.get("linear_num_value_heads") or 32)
         k_dim = int(text.get("linear_key_head_dim") or 128)
         v_dim = int(text.get("linear_value_head_dim") or 128)
-        mamba_bytes_total = linear * v_heads * k_dim * v_dim * 2
+        ssm_elem = 4 if model_type in {"qwen4_moe", "qwen4_moe_text", "qwen4_exp", "qwen4_exp_text"} else 2
+        mamba_bytes_total = linear * v_heads * k_dim * v_dim * ssm_elem
+
+    offloaded_weight_bytes = _estimate_local_ple_offload_bytes(folder, cfg, weight_bytes)
 
     spec.update(
         {
+            "offloaded_weight_bytes": offloaded_weight_bytes,
             "full_attn_layers": max(1, full_attn),
             "linear_layers": max(0, linear),
             "num_kv_heads": max(1, num_kv_heads),
@@ -168,11 +267,14 @@ def _catalog_model_spec(catalog_id: str | None) -> dict | None:
     if not item:
         return None
     weight_bytes = sum(f.get("bytes", 0) for f in item.get("files", []))
+    raw_offload = catalog_ple_offload_bytes(catalog_id, item.get("files"))
+    offloaded_weight_bytes = min(raw_offload, max(0, weight_bytes - _GIB)) if raw_offload > 0 else 0
     full_attn, linear, kv_heads, head_dim, mamba_mb = _CATALOG_KV_SPECS.get(
         catalog_id, (32, 0, 8, 128, 0.0)
     )
     return {
         "weight_bytes": weight_bytes,
+        "offloaded_weight_bytes": offloaded_weight_bytes,
         "full_attn_layers": full_attn,
         "linear_layers": linear,
         "num_kv_heads": kv_heads,
@@ -299,7 +401,15 @@ def estimate_vram(
         if rec and rec.get("size_bytes"):
             spec = {**spec, "weight_bytes": int(rec["size_bytes"])}
 
-    weights_total_gb = float(spec.get("weight_bytes") or 0) / _GIB
+    raw_weight_bytes = int(spec.get("weight_bytes") or 0)
+    offloaded_weight_bytes = int(spec.get("offloaded_weight_bytes") or 0)
+    if offloaded_weight_bytes <= 0 and catalog_id:
+        raw_offload = catalog_ple_offload_bytes(catalog_id)
+        if raw_offload > 0 and raw_weight_bytes > _GIB:
+            offloaded_weight_bytes = min(raw_offload, raw_weight_bytes - _GIB)
+    gpu_weight_bytes = max(0, raw_weight_bytes - offloaded_weight_bytes)
+    weights_total_gb = float(gpu_weight_bytes) / _GIB
+    offloaded_weights_gb = float(offloaded_weight_bytes) / _GIB
     weights_per_gpu_gb = weights_total_gb / tp
     # Inkling-2-Mini Loop replicates vision encoder / non-TP buffers + built-in DSpark7 mtp.safetensors (~6.73 GiB/rank on TP4).
     is_inkling_loop = bool(
@@ -308,6 +418,9 @@ def estimate_vram(
     )
     if is_inkling_loop and tp >= 2:
         weights_per_gpu_gb += 2.00
+    # Qwen4 PLE/MoE replicates small non-TP buffers (vision encoder / norms / router, ~0.22 GiB/rank on TP4).
+    if offloaded_weight_bytes > 0 and tp >= 2:
+        weights_per_gpu_gb += 0.22
 
     spec_method = str((speculative_config or {}).get("method") or "").lower()
     if spec_method == "dflash":
@@ -436,6 +549,10 @@ def estimate_vram(
             f"~{full_context_slots:.1f}× full context)."
         )
 
+    if offloaded_weights_gb >= 1.0 and status != "unknown":
+        advice_zh += f"（另 {offloaded_weights_gb:.1f} GB N-gram 权重常驻内存或磁盘，不占用显存）"
+        advice_en += f" ({offloaded_weights_gb:.1f} GB N-gram table stays in host RAM/disk, not GPU VRAM.)"
+
     return {
         "status": status,
         "gpu_count": gpu_count,
@@ -446,6 +563,7 @@ def estimate_vram(
         "budget_per_gpu_gb": round(budget_per_gpu_gb, 2),
         "weights_total_gb": round(weights_total_gb, 2),
         "weights_per_gpu_gb": round(weights_per_gpu_gb, 2),
+        "offloaded_weights_gb": round(offloaded_weights_gb, 2),
         "draft_total_gb": round(draft_total_gb, 2),
         "draft_per_gpu_gb": round(draft_per_gpu_gb, 2),
         "runtime_overhead_per_gpu_gb": round(runtime_overhead_gb + mamba_per_gpu_gb, 2),

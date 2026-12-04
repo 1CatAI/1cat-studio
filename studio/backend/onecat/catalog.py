@@ -204,11 +204,18 @@ def supported():
                 "recommendations"
             ]
         weight_bytes = sum(f["bytes"] for f in checkpoint["files"]) if checkpoint else None
+        gpu_weight_bytes = weight_bytes
+        if checkpoint and weight_bytes:
+            from .vram import catalog_ple_offload_bytes
+
+            offload = catalog_ple_offload_bytes(checkpoint["id"], checkpoint.get("files"))
+            if offload > 0:
+                gpu_weight_bytes = max(0, weight_bytes - offload)
         total_vram_bytes = sum((d.get("memory_total_mib") or 0) * 1024 * 1024 for d in devices)
         fits_vram = (
             True
-            if not weight_bytes or not total_vram_bytes
-            else (weight_bytes * 1.05 <= total_vram_bytes)
+            if not gpu_weight_bytes or not total_vram_bytes
+            else (gpu_weight_bytes * 1.05 <= total_vram_bytes)
         )
         vram_estimate = None
         if checkpoint and devices:
