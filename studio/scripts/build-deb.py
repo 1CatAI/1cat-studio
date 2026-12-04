@@ -96,6 +96,20 @@ case "${1:-}" in
       exit 0
     fi
     ;;
+  authorize-gpu)
+    shift
+    if [[ "$(id -u)" -ne 0 ]]; then
+      exec sudo "$0" authorize-gpu "$@"
+    fi
+    MODE="auto"
+    if [[ "${1:-}" == "--mode" && -n "${2:-}" ]]; then
+      MODE="$2"
+      shift 2
+    fi
+    PYTHONDONTWRITEBYTECODE=1 "$OPT_ROOT/env/bin/python" "$OPT_ROOT/scripts/configure-gpu-helper.py" --user onecat --mode "$MODE" "$@"
+    echo "1Cat Studio GPU authorization updated (mode: ${MODE})."
+    exit 0
+    ;;
   serve)
     shift
     exec "$OPT_ROOT/run" "$@"

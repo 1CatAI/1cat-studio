@@ -85,7 +85,9 @@ def _unavailable_reason(smi, devices, drivers):
         return "access_denied"
     if smi.returncode == 9:
         return "driver_not_loaded"
-    if smi.returncode == 12 or "driver/library version mismatch" in error:
+    if "driver/library version mismatch" in error or "nvml/rm version mismatch" in error:
+        return "driver_version_mismatch"
+    if smi.returncode == 12:
         return "nvml_error"
     if smi.returncode == 15 or "fallen off the bus" in error:
         return "gpu_inaccessible"

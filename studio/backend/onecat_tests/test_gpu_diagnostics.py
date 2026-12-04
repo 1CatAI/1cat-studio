@@ -46,7 +46,7 @@ def test_smi_visible_skips_pci_and_reuses_probe(monkeypatch):
         (result(9), V100 + "\tKernel driver in use: nvidia\n", "driver_not_loaded", 1, ["nvidia"]),
         (result(12), V100 + "\tKernel driver in use: nvidia\n", "nvml_error", 1, ["nvidia"]),
         (result(255, stderr="Failed to initialize NVML: Driver/library version mismatch"),
-         V100 + "\tKernel driver in use: nvidia\n", "nvml_error", 1, ["nvidia"]),
+         V100 + "\tKernel driver in use: nvidia\n", "driver_version_mismatch", 1, ["nvidia"]),
         (result(4), V100 + "\tKernel driver in use: nvidia\n", "access_denied", 1, ["nvidia"]),
         (result(15), V100 + "\tKernel driver in use: nvidia\n", "gpu_inaccessible", 1, ["nvidia"]),
         (result(6), V100 + "\tKernel driver in use: nvidia\n", "driver_error", 1, ["nvidia"]),

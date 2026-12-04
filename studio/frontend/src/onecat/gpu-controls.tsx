@@ -44,6 +44,7 @@ type Control = {
   missing_gpu_count: number;
   hardware_changed: boolean;
   can_authorize: boolean;
+  cli_authorize_command?: string;
   desktop_authorization: boolean;
   stage: Stage;
   diagnostic?: {
@@ -54,6 +55,7 @@ type Control = {
       | "other_driver"
       | "access_denied"
       | "driver_not_loaded"
+      | "driver_version_mismatch"
       | "nvml_error"
       | "gpu_inaccessible"
       | "driver_error"
@@ -381,6 +383,10 @@ export function GPUControls({
         "nvidia-smi 报告 NVIDIA 驱动未加载。请检查驱动模块和初始化日志。",
         "nvidia-smi reports that the NVIDIA driver is not loaded. Check the driver module and its initialization logs.",
       ),
+      driver_version_mismatch: t(
+        "检测到系统更新了 NVIDIA 驱动，导致 NVML 库与运行中的内核模块版本不一致。无需重新绑定显卡，重启服务器（sudo reboot）即可恢复全部 GPU 与授权控制。",
+        "System NVIDIA driver packages were updated while an older kernel module is still loaded (NVML/RM version mismatch). No rebinding is needed — reboot the server (sudo reboot) to restore all GPUs.",
+      ),
       nvml_error: t(
         "nvidia-smi 无法使用 NVML。请核对 Studio 服务加载的 NVML 库与 NVIDIA 内核驱动版本。",
         "nvidia-smi cannot use NVML. Check that the service's NVML library matches the NVIDIA kernel driver.",
@@ -416,15 +422,33 @@ export function GPUControls({
   }
 
   function authorizationHint() {
-    return data?.desktop_authorization
-      ? t(
-          "请在服务器桌面的系统授权窗口输入密码。",
-          "Enter your password in the system authorization dialog on the server desktop.",
-        )
-      : t(
-          "在当前用户的终端用免密 sudo 授权。",
-          "Authorize from the current user's terminal with passwordless sudo.",
-        );
+    if (data?.desktop_authorization) {
+      return t(
+        "请在服务器桌面的系统授权窗口输入密码。",
+        "Enter your password in the system authorization dialog on the server desktop.",
+      );
+    }
+    const cmd = data?.cli_authorize_command || "sudo onecat-studio authorize-gpu";
+    return (
+      <span>
+        {t(
+          "无桌面服务器请在终端执行一次性授权命令：",
+          "On a headless server, run this one-time command in SSH:",
+        )}{" "}
+        <code
+          style={{
+            userSelect: "all",
+            padding: "2px 6px",
+            borderRadius: 6,
+            background: "var(--muted)",
+            color: "var(--foreground)",
+            fontSize: "0.9em",
+          }}
+        >
+          {cmd}
+        </code>
+      </span>
+    );
   }
 }
 

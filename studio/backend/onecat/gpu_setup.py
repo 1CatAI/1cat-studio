@@ -98,6 +98,12 @@ def status():
     upgrade_required = bool(helper.get("available")) and helper.get("protocol", 0) < HELPER_PROTOCOL
     bundled = installer().is_file()
     can_authorize = bool(shutil.which("sudo") or shutil.which("pkexec"))
+    diag = diagnose() if not available else None
+    cli_command = (
+        "sudo onecat-studio authorize-gpu"
+        if Path("/usr/bin/onecat-studio").is_file()
+        else f"sudo {sys.executable} {installer()} --user {getpass.getuser()} --mode auto"
+    )
     value = {
         "bundled": bundled,
         "installed": gpu.helper_path().is_file(),
@@ -113,6 +119,7 @@ def status():
         "missing_gpu_count": len(absent),
         "hardware_changed": bool(absent),
         "can_authorize": can_authorize,
+        "cli_authorize_command": cli_command,
         "desktop_authorization": bool(
             shutil.which("pkexec")
             and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
@@ -134,9 +141,13 @@ def status():
         if latest and latest["state"] == "failed" and not available
         else None,
     }
+    if diag and diag.get("reason") == "driver_version_mismatch":
+        value["stage"] = "no_gpus"
+        value["diagnostic"] = diag
+        return value
     value["stage"] = setup_stage(value, helper)
     if value["stage"] in {"no_gpus", "unbound", "changed", "manual"}:
-        value["diagnostic"] = diagnose()
+        value["diagnostic"] = diag if diag is not None else diagnose()
     return value
 
 

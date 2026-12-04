@@ -159,8 +159,8 @@
     }
     if (tab === "ops") {
       return {
-        raw: `sudo systemctl status onecat-studio\njournalctl -u onecat-studio -f`,
-        html: `<span class="comment"># 查看 1Cat Studio 服务状态（默认监听 :8888）</span>\n<span class="prompt">$ </span>sudo systemctl status onecat-studio\n\n<span class="comment"># 实时查看服务日志</span>\n<span class="prompt">$ </span>journalctl -u onecat-studio -f\n\n<span class="comment"># 远程服务器本地安全访问（SSH 端口转发）</span>\n<span class="prompt">$ </span>ssh -L 8888:127.0.0.1:8888 user@your-gpu-server`
+        raw: `sudo systemctl status onecat-studio\nsudo onecat-studio authorize-gpu\njournalctl -u onecat-studio -f`,
+        html: `<span class="comment"># 查看 1Cat Studio 服务状态（默认监听 :8888）</span>\n<span class="prompt">$ </span>sudo systemctl status onecat-studio\n\n<span class="comment"># 后装驱动或换卡后，在无桌面服务器一键绑定并授权 GPU 控制</span>\n<span class="prompt">$ </span>sudo onecat-studio authorize-gpu\n\n<span class="comment"># 实时查看服务日志 / 远程 SSH 端口转发</span>\n<span class="prompt">$ </span>journalctl -u onecat-studio -f\n<span class="prompt">$ </span>ssh -L 8888:127.0.0.1:8888 user@your-gpu-server`
       };
     }
     return {

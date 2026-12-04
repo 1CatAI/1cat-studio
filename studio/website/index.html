@@ -386,6 +386,10 @@
 
         <div class="faq-grid reveal">
           <div class="faq-item">
+            <h3>安装后需要手动授权显卡控制吗？</h3>
+            <p>通常不需要。安装 <code>.deb</code> 时会自动检测并授权本机 NVIDIA GPU。如果您是先装 Studio 后装驱动，或在无桌面服务器更换了显卡，在 SSH 终端执行一次 <code>sudo onecat-studio authorize-gpu</code> 即可完成绑定。若系统自动更新驱动后提示 NVML 版本不匹配，重启服务器即可恢复。</p>
+          </div>
+          <div class="faq-item">
             <h3>安装包里包含大模型权重吗？</h3>
             <p>不包含。<code>.deb</code> 安装包仅约 180 MB，包含 Studio 管理端、Web 界面与 DeepSeek Harness 组件。启动后你可以在模型库按显卡显存一键下载适配模型，或直接导入机器上已有的本地模型目录。</p>
           </div>
@@ -400,6 +404,10 @@
           <div class="faq-item">
             <h3>如何从外部客户端调用本地部署的模型？</h3>
             <p>在 Studio「服务」页创建 API Key 后，直接将客户端 Base URL 指向 <code>http://你的服务器IP:8888/v1</code> 即可，完整兼容 OpenAI Chat Completions、流式输出与工具调用协议。</p>
+          </div>
+          <div class="faq-item">
+            <h3>支持导入社区后训练模型与多卡并行吗？</h3>
+            <p>支持。你可以从内置目录一键下载，或直接导入本机任意 Safetensors 模型目录。Studio 会按模型架构与实际权重自动识别 DFlash2 / MTP / DSpark 加速，并按勾选的显卡自动配置张量并行（TP）。</p>
           </div>
         </div>
       </div>
