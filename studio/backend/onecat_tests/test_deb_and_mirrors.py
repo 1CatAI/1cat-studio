@@ -884,5 +884,42 @@ def test_model_remove_deletes_managed_files_cleans_profiles_and_protects_imports
     assert db.get("models", "m-local") is None
 
 
+def test_dynamic_port_fallback_and_runtime_state(tmp_path):
+    import socket
+    import pytest
+    from onecat.__main__ import (
+        _remove_runtime_state,
+        _write_runtime_state,
+        bind_available_socket,
+    )
+
+    # Occupy an ephemeral port on 127.0.0.1 and verify bind_available_socket falls back cleanly.
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    busy_port = blocker.getsockname()[1]
+    try:
+        with pytest.raises(OSError):
+            bind_available_socket("127.0.0.1", busy_port, allow_fallback=False)
+
+        sock, chosen_port = bind_available_socket("127.0.0.1", busy_port, allow_fallback=True)
+        try:
+            assert chosen_port != busy_port
+            assert chosen_port > 0
+        finally:
+            sock.close()
+    finally:
+        blocker.close()
+
+    state_file = tmp_path / "server.json"
+    _write_runtime_state([state_file], {"pid": 12345, "port": chosen_port})
+    assert json.loads(state_file.read_text(encoding="utf-8"))["port"] == chosen_port
+    _remove_runtime_state([state_file], expected_pid=99999)
+    assert state_file.exists()
+    _remove_runtime_state([state_file], expected_pid=12345)
+    assert not state_file.exists()
+
+
+
 
 

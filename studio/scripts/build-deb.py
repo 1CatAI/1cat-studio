@@ -62,6 +62,74 @@ set -euo pipefail
 
 OPT_ROOT="/opt/onecat-studio"
 DEFAULT_ENV="/etc/default/onecat-studio"
+RUNTIME_STATE="/run/onecat-studio/server.json"
+
+detect_studio_port() {
+  "$OPT_ROOT/env/bin/python" - <<'PY'
+import json, os, urllib.request
+from pathlib import Path
+
+def is_studio(port: int) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=0.6) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            return data.get("product") == "1Cat Studio"
+    except Exception:
+        return False
+
+candidates = [
+    Path("/run/onecat-studio/server.json"),
+    Path(os.environ.get("ONECAT_STUDIO_HOME", "")).expanduser() / "server.json"
+    if os.environ.get("ONECAT_STUDIO_HOME")
+    else Path.home() / ".local/share/onecat-studio/server.json",
+]
+for path in candidates:
+    try:
+        if path.is_file():
+            port = int(json.loads(path.read_text(encoding="utf-8")).get("port") or 0)
+            if port > 0 and is_studio(port):
+                print(port)
+                raise SystemExit(0)
+    except Exception:
+        pass
+
+env_port = 0
+env_file = Path("/etc/default/onecat-studio")
+if env_file.is_file():
+    for line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if line.startswith("ONECAT_STUDIO_PORT="):
+            try:
+                env_port = int(line.split("=", 1)[1].strip().strip('"').strip("'"))
+            except ValueError:
+                pass
+
+probe_ports = ([env_port] if env_port > 0 else []) + list(range(8888, 8905))
+seen = set()
+for port in probe_ports:
+    if port in seen or port <= 0:
+        continue
+    seen.add(port)
+    if is_studio(port):
+        print(port)
+        raise SystemExit(0)
+
+print(env_port or 8888)
+PY
+}
+
+open_studio_url() {
+  local PORT
+  PORT="$(detect_studio_port)"
+  local URL="http://127.0.0.1:${PORT}"
+  if command -v xdg-open >/dev/null 2>&1; then
+    exec xdg-open "$URL"
+  elif command -v sensible-browser >/dev/null 2>&1; then
+    exec sensible-browser "$URL"
+  else
+    echo "Open in browser: $URL"
+    exit 0
+  fi
+}
 
 case "${1:-}" in
   version|--version|-V)
@@ -72,29 +140,12 @@ case "${1:-}" in
     if command -v systemctl >/dev/null 2>&1; then
       systemctl status onecat-studio.service --no-pager || true
     fi
-    PORT="8888"
-    if [[ -f "$DEFAULT_ENV" ]]; then
-      PORT=$(awk -F= '/^ONECAT_STUDIO_PORT=/{print $2}' "$DEFAULT_ENV" | tail -n1)
-      PORT="${PORT:-8888}"
-    fi
+    PORT="$(detect_studio_port)"
     echo "1Cat Studio URL: http://127.0.0.1:${PORT}"
     exit 0
     ;;
   open)
-    PORT="8888"
-    if [[ -f "$DEFAULT_ENV" ]]; then
-      PORT=$(awk -F= '/^ONECAT_STUDIO_PORT=/{print $2}' "$DEFAULT_ENV" | tail -n1)
-      PORT="${PORT:-8888}"
-    fi
-    URL="http://127.0.0.1:${PORT}"
-    if command -v xdg-open >/dev/null 2>&1; then
-      exec xdg-open "$URL"
-    elif command -v sensible-browser >/dev/null 2>&1; then
-      exec sensible-browser "$URL"
-    else
-      echo "Open in browser: $URL"
-      exit 0
-    fi
+    open_studio_url
     ;;
   authorize-gpu)
     shift
@@ -113,6 +164,17 @@ case "${1:-}" in
   serve)
     shift
     exec "$OPT_ROOT/run" "$@"
+    ;;
+  "")
+    if [[ -f "$RUNTIME_STATE" ]] || (command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet onecat-studio.service 2>/dev/null); then
+      PORT="$(detect_studio_port)"
+      echo "1Cat Studio is already running at http://127.0.0.1:${PORT}"
+      if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+        open_studio_url
+      fi
+      exit 0
+    fi
+    exec "$OPT_ROOT/run"
     ;;
   *)
     exec "$OPT_ROOT/run" "$@"
@@ -144,6 +206,8 @@ Wants=network-online.target
 Type=simple
 User=onecat
 Group=onecat
+RuntimeDirectory=onecat-studio
+RuntimeDirectoryMode=0755
 WorkingDirectory=/var/lib/onecat-studio-data
 Environment=HOME=/var/lib/onecat-studio-data
 Environment=ONECAT_STUDIO_HOME=/var/lib/onecat-studio-data
@@ -237,6 +301,18 @@ for grp in video render; do
   fi
 done
 install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_USER" "$STATE_DIR"
+# Ensure core SQLite databases & lock/runtime files stay owned by the service user
+# across upgrades (fast non-recursive fix that avoids walking large model directories).
+for db_item in "$STATE_DIR"/onecat.db* "$STATE_DIR"/chat.db* "$STATE_DIR"/manager.lock "$STATE_DIR"/server.json; do
+  if [[ -e "$db_item" ]]; then
+    chown "$SERVICE_USER:$SERVICE_USER" "$db_item" || true
+  fi
+done
+for sub_dir in logs jobs updates backups uploads; do
+  if [[ -d "$STATE_DIR/$sub_dir" ]]; then
+    chown -R "$SERVICE_USER:$SERVICE_USER" "$STATE_DIR/$sub_dir" || true
+  fi
+done
 
 # 2. Install Agent bubblewrap sandbox & AppArmor profile (best-effort)
 if [[ -f "$OPT_ROOT/scripts/install-agent-sandbox.sh" ]]; then
@@ -291,6 +367,16 @@ if [[ -f /etc/default/onecat-studio ]]; then
   PORT=$(awk -F= '/^ONECAT_STUDIO_PORT=/{print $2}' /etc/default/onecat-studio | tail -n1)
   PORT="${PORT:-8888}"
 fi
+for _ in 1 2 3 4 5; do
+  if [[ -f /run/onecat-studio/server.json ]]; then
+    DETECTED=$("$OPT_ROOT/env/bin/python" -c "import json; print(json.load(open('/run/onecat-studio/server.json')).get('port',''))" 2>/dev/null || true)
+    if [[ -n "$DETECTED" ]]; then
+      PORT="$DETECTED"
+      break
+    fi
+  fi
+  sleep 0.5
+done
 echo ""
 echo "1Cat Studio installed successfully!"
 echo "  Web UI:  http://127.0.0.1:${PORT}"
