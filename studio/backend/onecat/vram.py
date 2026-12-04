@@ -208,7 +208,14 @@ def _effective_kv_dtype(
     if (
         auto_profile
         and is_sm70
-        and model_type not in {"qwen4_exp", "qwen4_exp_text", "qwen4expforconditionalgeneration"}
+        and model_type not in {
+            "qwen4_exp",
+            "qwen4_exp_text",
+            "qwen4expforconditionalgeneration",
+            "qwen4_moe",
+            "qwen4_moe_text",
+            "qwen4moeforconditionalgeneration",
+        }
         and not (model_type and "inkling" in model_type)
     ):
         return "int8_per_token_head"

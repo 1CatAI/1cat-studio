@@ -46,7 +46,7 @@ def family_mtp(runtime, path, repo=None):
         mtp_layers = text.get("mtp_num_hidden_layers") or text.get("num_nextn_predict_layers") or 0
         if not mtp_layers:
             return None
-        flash = model_type in {"qwen4_exp", "qwen4_exp_text"}
+        flash = model_type in {"qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"}
         supported_arch = flash or model_type in {
             "qwen3_5",
             "qwen3_5_text",

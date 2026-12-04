@@ -675,7 +675,7 @@ def capabilities(path, runtime_id):
             model_type = None
         preferred = (
             "float16"
-            if model_type in {"qwen4_exp", "qwen4_exp_text", "inkling2", "inkling2_loop"}
+            if model_type in {"qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text", "inkling2", "inkling2_loop"}
             else "int8_per_token_head"
         )
     spec = family_mtp(runtime, path)
@@ -872,8 +872,8 @@ def _infer_local_tool_parser(folder: Path, runtime: dict) -> str | None:
     text_type = str((cfg.get("text_config") or {}).get("model_type") or "").lower()
     archs = " ".join(str(a).lower() for a in (cfg.get("architectures") or []))
     if (
-        model_type in {"qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3", "qwen3_moe", "qwen3_next", "qwen4_exp", "qwen4_exp_text"}
-        or text_type in {"qwen3_5_text", "qwen3_5_moe_text", "qwen3", "qwen4_exp_text"}
+        model_type in {"qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3", "qwen3_moe", "qwen3_next", "qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"}
+        or text_type in {"qwen3_5_text", "qwen3_5_moe_text", "qwen3", "qwen4_exp_text", "qwen4_moe_text"}
         or "qwen3" in archs
         or "qwen4" in archs
     ):

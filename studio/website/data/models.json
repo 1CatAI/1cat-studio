@@ -1,18 +1,34 @@
 {
-  "total_verified": 39,
-  "runnable_count": 38,
+  "total_verified": 40,
+  "runnable_count": 39,
   "families": [
+    "Qwen4",
     "Qwen3.8",
     "Qwen3.6",
     "Gemma4",
     "Qwen3.5",
     "Qwen3",
-    "GLM",
-    "DeepSeek",
     "Qwen3-Coder",
+    "DeepSeek",
+    "GLM",
     "Inkling-2"
   ],
   "items": [
+    {
+      "name": "Qwen4-35B-A3B · NVFP4",
+      "family": "Qwen4",
+      "publisher": "RadixArk",
+      "repo_id": "RadixArk/Qwen4-35B-A3B-NVFP4",
+      "quant": "NVFP4 / FP8",
+      "accelerators": [
+        "mtp"
+      ],
+      "vision": true,
+      "tools": true,
+      "recommended": true,
+      "min_gpus": 4,
+      "vram_gb": 15
+    },
     {
       "name": "Qwen3.8-27B · NVFP4",
       "family": "Qwen3.8",
@@ -26,7 +42,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 31
     },
     {
       "name": "Inkling-2-Mini · Loop · NVFP4",
@@ -41,7 +57,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Qwen3.8-27B · NVFP4",
@@ -56,7 +72,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 31
     },
     {
       "name": "Qwen3.8-27B · FP8",
@@ -71,7 +87,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 31
     },
     {
       "name": "Qwen3.8-27B · AWQ",
@@ -86,7 +102,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Qwen3.8-27B · NVFP4 QAD",
@@ -101,7 +117,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Qwen3.8-27B · W8A16",
@@ -116,7 +132,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "DaisyRose-27B · NVFP4",
@@ -132,7 +148,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Grug-v1.1 Qwen3.8-27B · 破限 · AWQ",
@@ -147,7 +163,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Gemma-4-26B-A4B · AWQ",
@@ -160,7 +176,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Gemma-4-31B · QAT W4A16",
@@ -173,7 +189,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Gemma-4-31B · AWQ",
@@ -186,7 +202,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Gemma-4-31B · W8A16",
@@ -199,7 +215,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Gemma-4-31B · NVFP4",
@@ -212,7 +228,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Qwen3.6-35B-A3B · FP8",
@@ -227,7 +243,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 31
     },
     {
       "name": "Qwen3.5-35B-A3B · W8A16",
@@ -242,7 +258,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Qwen3.6-35B-A3B · AWQ",
@@ -257,7 +273,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 31
     },
     {
       "name": "Qwen3.6-35B-A3B · NVFP4",
@@ -272,7 +288,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Qwen3.5-35B-A3B · GPTQ-Int4",
@@ -287,7 +303,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "PRISM Qwen3.6-35B-A3B · 破限 · NVFP4",
@@ -302,7 +318,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Qwen3.6-27B · FP8",
@@ -317,7 +333,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 31
     },
     {
       "name": "Qwen3.6-27B · AWQ",
@@ -332,7 +348,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 31
     },
     {
       "name": "Qwen3.6-27B · NVFP4",
@@ -345,7 +361,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Qwen3.6-27B · W8A16",
@@ -360,7 +376,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Opus-4.6-Distill-v2 Qwen3.5-27B · AWQ",
@@ -373,7 +389,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "OBLITERATED Qwen3.6-27B · 破限 · GPTQ",
@@ -386,7 +402,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Qwen3.8-Flash-Next · FP8",
@@ -401,7 +417,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 8,
-      "vram_gb": null
+      "vram_gb": 31
     },
     {
       "name": "Qwen3.8-Flash-Next · NVFP4",
@@ -416,7 +432,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 31
     },
     {
       "name": "Qwen3.8-Flash-Next · AWQ",
@@ -431,7 +447,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 8,
-      "vram_gb": null
+      "vram_gb": 31
     },
     {
       "name": "Swift-1.5 Qwen3.8-Flash-Next · AWQ",
@@ -446,7 +462,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 8,
-      "vram_gb": null
+      "vram_gb": 31
     },
     {
       "name": "CyberSec Qwen3.8-Flash-Next · 破限 · NVFP4",
@@ -461,7 +477,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 31
     },
     {
       "name": "GLM-5.3-Flash · NVFP4",
@@ -474,7 +490,7 @@
       "tools": false,
       "recommended": true,
       "min_gpus": 8,
-      "vram_gb": null
+      "vram_gb": 31
     },
     {
       "name": "Qwen3.5-122B-A10B · AWQ",
@@ -487,7 +503,7 @@
       "tools": false,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 31
     },
     {
       "name": "Qwen3-30B-A3B-2507 · W8A16",
@@ -500,7 +516,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Qwen3-Coder-30B-A3B · W8A16",
@@ -513,7 +529,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Qwen3-32B · W8A16",
@@ -526,7 +542,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 4,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "Qwen3-14B · W8A16",
@@ -539,7 +555,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 2,
-      "vram_gb": null
+      "vram_gb": 15
     },
     {
       "name": "DeepSeek-R1-Distill-14B · W8A16",
@@ -552,7 +568,7 @@
       "tools": true,
       "recommended": true,
       "min_gpus": 2,
-      "vram_gb": null
+      "vram_gb": 15
     }
   ]
 }
