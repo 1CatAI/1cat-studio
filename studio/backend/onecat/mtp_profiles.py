@@ -35,28 +35,50 @@ def family_mtp(runtime, path, repo=None):
         return None
     if not runtime.get("validated") or _runtime_version(runtime) < Version("1.5.4"):
         return None
-    folder = Path(path)
+    folder = Path(path).expanduser()
     try:
         config = json.loads((folder / "config.json").read_bytes())
         text = config.get("text_config", config)
-        if not text.get("mtp_num_hidden_layers", 0):
+        model_type = str(text.get("model_type") or config.get("model_type") or "").lower()
+        # Inkling-2 Loop uses DSpark speculative decoding rather than MTP.
+        if model_type in {"inkling2", "inkling2_loop", "inkling2_loop_text"}:
             return None
-        if not repo and text.get("model_type") in {"qwen3_5", "qwen3_5_text"}:
-            repo = next((m.get("repo_id") or m.get("catalog_id") for m in db.all_records("models")
-                         if m.get("path") == str(folder.resolve())), None)
-        identity = " ".join(str(v) for v in (repo, folder.name, config.get("_name_or_path")))
-        flash = text.get("model_type") in {"qwen4_exp", "qwen4_exp_text"}
-        dense = (text.get("model_type") in {"qwen3_5", "qwen3_5_text"}
-                 and text.get("hidden_size") == 5120 and text.get("num_hidden_layers") == 64
-                 and re.search(r"qwen3[.]8[-_]27b\b", identity.replace("_", "-"), re.I))
-        if not (flash or dense):
+        mtp_layers = text.get("mtp_num_hidden_layers") or text.get("num_nextn_predict_layers") or 0
+        if not mtp_layers:
+            return None
+        flash = model_type in {"qwen4_exp", "qwen4_exp_text"}
+        supported_arch = flash or model_type in {
+            "qwen3_5",
+            "qwen3_5_text",
+            "qwen3_5_moe",
+            "qwen3_5_moe_text",
+            "qwen3_next",
+            "qwen3_next_text",
+            "deepseek_v3",
+            "glm4_moe",
+        }
+        if not supported_arch:
             return None
         index = folder / "model.safetensors.index.json"
         if not index.is_file():
             index = folder / "model.safetensors"
+        if not index.is_file():
+            return None
         stat = index.stat()
         shards, body = _weight_layout(index, stat.st_size, stat.st_mtime_ns)
-        if not body or not shards or not all(Path(name).name == name and (folder / name).is_file() for name in shards):
+        if not body:
+            return None
+        has_mtp_files = bool(shards) and all(
+            Path(name).name == name and (folder / name).is_file() for name in shards
+        )
+        if not has_mtp_files:
+            # Also check standalone mtp.safetensors if split out of the main index
+            standalone = folder / "mtp.safetensors"
+            if standalone.is_file():
+                s_stat = standalone.stat()
+                s_heads, _ = _weight_layout(standalone, s_stat.st_size, s_stat.st_mtime_ns)
+                has_mtp_files = bool(s_heads)
+        if not has_mtp_files:
             return None
     except (OSError, KeyError, TypeError, ValueError, AttributeError):
         return None

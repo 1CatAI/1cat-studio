@@ -376,4 +376,68 @@ def test_dsh_proxy_live_streaming_reconciles_without_duplicates(tmp_path, monkey
     assert reasonings[0]["duration_ms"] is not None
 
 
+def test_arch_based_dflash2_and_weight_based_mtp_detection(tmp_path):
+    from onecat.catalog import _is_qwen38_27b_dflash_eligible
+    from onecat.mtp_profiles import family_mtp
+
+    runtime = {
+        "validated": True,
+        "capabilities": {
+            "distributions": {"1cat-vllm": "1.5.5+cu128"},
+            "distribution_version": "1.5.5+cu128",
+        },
+    }
+
+    # Case 1: Community 27B fine-tune (DaisyRose-27B) with Qwen3.5 27B geometry AND MTP weights
+    daisy = tmp_path / "DaisyRose-27B-NVFP4"
+    daisy.mkdir()
+    (daisy / "config.json").write_text(
+        json.dumps(
+            {
+                "architectures": ["Qwen3_5ForConditionalGeneration"],
+                "model_type": "qwen3_5",
+                "text_config": {
+                    "model_type": "qwen3_5_text",
+                    "hidden_size": 5120,
+                    "num_hidden_layers": 64,
+                    "vocab_size": 248320,
+                    "mtp_num_hidden_layers": 1,
+                },
+            }
+        )
+    )
+    (daisy / "model-00001-of-00001.safetensors").write_bytes(b"stub")
+    (daisy / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": {
+                    "model.language_model.layers.0.self_attn.q_proj.weight": "model-00001-of-00001.safetensors",
+                    "mtp.layers.0.self_attn.q_proj.weight": "model-00001-of-00001.safetensors",
+                }
+            }
+        )
+    )
+    assert _is_qwen38_27b_dflash_eligible(daisy, runtime) is True
+    mtp_spec = family_mtp(runtime, daisy)
+    assert mtp_spec == {"method": "mtp", "num_speculative_tokens": 4}
+
+    # Case 2: Same 27B architecture WITHOUT MTP head weights in safetensors index -> DFlash2 OK, MTP disabled
+    stripped = tmp_path / "Stripped-27B"
+    stripped.mkdir()
+    (stripped / "config.json").write_text((daisy / "config.json").read_text())
+    (stripped / "model-00001-of-00001.safetensors").write_bytes(b"stub")
+    (stripped / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": {
+                    "model.language_model.layers.0.self_attn.q_proj.weight": "model-00001-of-00001.safetensors",
+                }
+            }
+        )
+    )
+    assert _is_qwen38_27b_dflash_eligible(stripped, runtime) is True
+    assert family_mtp(runtime, stripped) is None
+
+
+
 

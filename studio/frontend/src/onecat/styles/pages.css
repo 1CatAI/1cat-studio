@@ -5039,13 +5039,22 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   background: var(--secondary);
 }
 .oc-route-stage {
+  display: block;
+  width: 100%;
+  min-height: 100%;
+  will-change: transform, opacity;
+}
+.oc-route-stage:has(> .oc-chat),
+.oc-route-stage:has(> .oc-agent-workspace),
+.oc-route-stage:has(> .oc-creative-page),
+.oc-route-stage:has(> .oc-canvas-page) {
   display: flex;
   flex-direction: column;
-  flex: 1;
-  min-height: 0;
   height: 100%;
+  min-height: 0;
+}
+.oc-page {
   width: 100%;
-  will-change: transform, opacity;
 }
 .oc-agent-card-chevron {
   color: var(--muted-foreground);

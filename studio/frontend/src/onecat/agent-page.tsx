@@ -154,6 +154,15 @@ function useAgentTask(id?: string) {
     const events = new EventSource(`/api/agent/tasks/${id}/events`);
     const controller = new AbortController();
     let generation = 0;
+    let frame = 0;
+    let queuedUpdates: Parameters<typeof reduceAgent>[1][] = [];
+    const flushUpdates = () => {
+      frame = 0;
+      if (!queuedUpdates.length) return;
+      const batch = queuedUpdates;
+      queuedUpdates = [];
+      setTask((current) => batch.reduce<AgentTask | undefined>(reduceAgent, current));
+    };
     events.onopen = () => {
       generation++;
       setConnected(true);
@@ -162,8 +171,17 @@ function useAgentTask(id?: string) {
     events.onmessage = (event) => {
       generation++;
       const update = JSON.parse(event.data);
-      setTask((current) => reduceAgent(current, update));
-      if (update.type === "snapshot" && !activeAgent(update.task?.state) && update.task?.settled !== false) events.close();
+      queuedUpdates.push(update);
+      if (!frame) {
+        frame = requestAnimationFrame(flushUpdates);
+      }
+      if (update.type === "snapshot" && !activeAgent(update.task?.state) && update.task?.settled !== false) {
+        if (frame) {
+          cancelAnimationFrame(frame);
+          flushUpdates();
+        }
+        events.close();
+      }
       refreshDataForFinish(update);
     };
     events.onerror = () => {
@@ -186,6 +204,8 @@ function useAgentTask(id?: string) {
         });
     };
     return () => {
+      if (frame) cancelAnimationFrame(frame);
+      queuedUpdates = [];
       controller.abort();
       events.close();
     };
@@ -238,54 +258,57 @@ function livePhaseText(
   task: AgentTask | undefined,
   optimistic: boolean,
   t: (zh: string, en: string) => string,
-) {
-  if (optimistic && !task) return t("正在启动 DeepSeek Harness…", "Starting DeepSeek Harness…");
+): string {
+  if (optimistic && !task) return t("正在准备会话…", "Preparing session…");
   if (!task) return "";
-  if (task.state === "starting") return t("正在连接当前模型并初始化会话…", "Connecting to model and initializing session…");
-
-  const live = task.live_metrics;
-  const speedSuffix =
-    live?.decode_tokens_s != null && live.decode_tokens_s > 0
-      ? ` · ${live.decode_tokens_s.toFixed(1)} tok/s`
-      : "";
+  if (task.state === "starting") return t("正在连接模型…", "Connecting to model…");
 
   const activeTool = [...task.items].reverse().find((it) => it.type === "commandExecution" && !it.finished);
   if (activeTool) {
     const meta = classifyTool(activeTool.tool_name, activeTool.command);
     const cmdPreview = (activeTool.command || "").trim();
-    const shortCmd = cmdPreview.length > 48 ? cmdPreview.slice(0, 48) + "…" : cmdPreview;
+    const shortCmd = cmdPreview.length > 52 ? cmdPreview.slice(0, 52) + "…" : cmdPreview;
     return shortCmd ? `${t(meta.activeZh, meta.activeEn)}：${shortCmd}` : `${t(meta.activeZh, meta.activeEn)}…`;
   }
 
-  if (task.live_phase?.kind === "tool_prep") {
-    const meta = classifyTool(task.live_phase.tool);
-    return `${t(`准备${meta.zh}`, `Preparing ${meta.en}`)}${speedSuffix}`;
-  }
-  if (task.live_phase?.kind === "thinking") {
-    return `${t("正在实时思考", "Thinking live")}${speedSuffix}`;
+  const last = task.items.at(-1);
+  // When reasoning or answer text is already actively updating on screen, avoid showing a redundant pill banner.
+  if (last && !last.finished && (last.type === "reasoning" || last.type === "agentMessage")) {
+    return "";
   }
   if (task.live_phase?.kind === "answering") {
-    return `${t("正在流式输出回复", "Streaming reply")}${speedSuffix}`;
+    return "";
   }
-
-  const last = task.items.at(-1);
+  if (task.live_phase?.kind === "tool_prep") {
+    const meta = classifyTool(task.live_phase.tool);
+    return t(`准备${meta.zh}…`, `Preparing ${meta.en}…`);
+  }
+  if (task.live_phase?.kind === "thinking") {
+    return t("思考中…", "Thinking…");
+  }
   if (!last || last.type === "userMessage" || last.type === "commandMessage") {
-    return t("等待模型首字响应…", "Waiting for first token…");
-  }
-  if (last.type === "reasoning" && !last.finished) {
-    return `${t("正在实时思考", "Thinking live")}${speedSuffix}`;
-  }
-  if (last.type === "agentMessage" && !last.finished) {
-    return `${t("正在流式输出回复", "Streaming reply")}${speedSuffix}`;
-  }
-  if (live) {
-    return `${t("模型正在推理生成", "Model generating")}${speedSuffix}`;
+    return t("等待模型响应…", "Waiting for response…");
   }
   if (last.type === "commandExecution" && last.finished) {
-    return t("工具已返回结果，等待模型继续响应…", "Tool finished, waiting for model response…");
+    return t("正在处理工具结果…", "Processing tool output…");
   }
-  return t("等待模型响应…", "Waiting for model response…");
+  return t("思考中…", "Thinking…");
 }
+
+const LiveElapsed = memo(function LiveElapsed({
+  active,
+  startedAt,
+  durationMs,
+}: {
+  active: boolean;
+  startedAt?: number | null;
+  durationMs?: number | null;
+}) {
+  const live = useLiveClock(active && durationMs == null, startedAt);
+  const sec = durationMs != null ? durationMs / 1000 : live;
+  if (sec == null) return null;
+  return <span className="oc-agent-card-time">{formatDuration(sec)}</span>;
+});
 
 function useLiveClock(active: boolean, startedAtSec?: number | null) {
   const [nowSec, setNowSec] = useState(() => Date.now() / 1000);
@@ -864,8 +887,8 @@ export function AgentPage() {
   }
 
   const previewable = /\.(html?|svg|jsx|tsx|js|css)$/i.test(filePath);
-  const showLiveBanner = running || Boolean(optimistic);
   const phaseText = livePhaseText(task, Boolean(optimistic), t);
+  const showLiveBanner = (running || Boolean(optimistic)) && Boolean(phaseText);
 
   return (
     <div className="oc-agent-workspace">
@@ -1767,14 +1790,20 @@ const Activity = memo(function Activity({
   const t = useText();
   const { enabled } = useInterfaceMotion();
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const liveElapsed = useLiveClock(running, item.started_at);
+  const textRef = useRef(item.text || "");
+  textRef.current = item.text || "";
+  const handlePreview = useCallback(
+    (index: number) => {
+      const candidate = previewArtifact(artifacts(textRef.current), index);
+      if (candidate) onPreview(candidate, item.id);
+    },
+    [item.id, onPreview],
+  );
 
-  // Auto-open streaming reasoning so users immediately see live thoughts; auto-collapse once finished unless user pinned it.
+  // Default collapsed for both reasoning and tool cards to avoid layout jump/jitter while streaming.
   const isReasoning = item.type === "reasoning";
   const isTool = item.type === "commandExecution" || item.type === "fileChange";
-  const isOpen = userOpen !== null ? userOpen : isReasoning ? running : false;
-  const durationSec =
-    item.duration_ms != null ? item.duration_ms / 1000 : liveElapsed;
+  const isOpen = userOpen ?? false;
 
   if (item.type === "commandMessage") {
     return (
@@ -1796,27 +1825,17 @@ const Activity = memo(function Activity({
   }
   if (item.type === "exitedReviewMode") {
     return (
-      <motion.div
-        className="oc-agent-answer"
-        initial={enabled ? { opacity: 0, y: 8 } : false}
-        animate={{ opacity: 1, y: 0 }}
-        transition={enabled ? SPRING.fluid : { duration: 0 }}
-      >
+      <div className="oc-agent-answer">
         <Markdown text={item.review || t("审查完成", "Review completed")} streaming={false} />
-      </motion.div>
+      </div>
     );
   }
   if (item.type === "plan") {
     return (
-      <motion.div
-        className="oc-agent-answer"
-        initial={enabled ? { opacity: 0, y: 8 } : false}
-        animate={{ opacity: 1, y: 0 }}
-        transition={enabled ? SPRING.fluid : { duration: 0 }}
-      >
+      <div className="oc-agent-answer">
         <strong>{t("建议计划", "Proposed plan")}</strong>
         <Markdown text={item.text || ""} streaming={running} />
-      </motion.div>
+      </div>
     );
   }
   if (item.type === "userMessage") {
@@ -1833,34 +1852,18 @@ const Activity = memo(function Activity({
   }
   if (item.type === "agentMessage") {
     return (
-      <motion.div
-        className="oc-agent-answer"
-        initial={enabled ? { opacity: 0, y: 6 } : false}
-        animate={{ opacity: 1, y: 0 }}
-        transition={enabled ? SPRING.fluid : { duration: 0 }}
-      >
-        <Markdown
-          text={item.text || ""}
-          streaming={running}
-          onPreview={(index) => {
-            const candidate = previewArtifact(artifacts(item.text || ""), index);
-            if (candidate) onPreview(candidate, item.id);
-          }}
-        />
+      <div className="oc-agent-answer">
+        <Markdown text={item.text || ""} streaming={running} onPreview={handlePreview} />
         {!running && item.text && <CopyButton value={item.text} />}
-      </motion.div>
+      </div>
     );
   }
   if (isReasoning) {
     const rawThought = item.text || item.summary?.join("\n") || "";
     const snippet = rawThought.replace(/\s+/g, " ").trim();
+    const displaySnippet = snippet.length > 160 ? "…" + snippet.slice(-140) : snippet;
     return (
-      <motion.div
-        className={"oc-agent-card oc-agent-card-reasoning" + (running ? " is-live" : "") + (isOpen ? " is-open" : "")}
-        initial={enabled ? { opacity: 0, y: 6 } : false}
-        animate={{ opacity: 1, y: 0 }}
-        transition={enabled ? SPRING.fluid : { duration: 0 }}
-      >
+      <div className={"oc-agent-card oc-agent-card-reasoning" + (running ? " is-live" : "") + (isOpen ? " is-open" : "")}>
         <button
           type="button"
           className="oc-agent-card-head"
@@ -1871,10 +1874,10 @@ const Activity = memo(function Activity({
             {running ? <LoaderCircle size={13} className="animate-spin" /> : <Sparkles size={13} />}
           </span>
           <span className="oc-agent-card-title">
-            <strong>{running ? t("正在思考", "Thinking") : t("思考过程", "Thought process")}</strong>
-            {!isOpen && snippet && <em className="oc-agent-card-snippet">{snippet}</em>}
+            <strong>{running ? t("思考中", "Thinking") : t("思考过程", "Thought process")}</strong>
+            {!isOpen && displaySnippet && <em className="oc-agent-card-snippet">{displaySnippet}</em>}
           </span>
-          {durationSec != null && <span className="oc-agent-card-time">{formatDuration(durationSec)}</span>}
+          <LiveElapsed active={running} startedAt={item.started_at} durationMs={item.duration_ms} />
           <ChevronDown size={14} className="oc-agent-card-chevron" />
         </button>
         <AnimatePresence initial={false}>
@@ -1892,7 +1895,7 @@ const Activity = memo(function Activity({
             </motion.div>
           )}
         </AnimatePresence>
-      </motion.div>
+      </div>
     );
   }
   if (isTool) {
@@ -1907,16 +1910,13 @@ const Activity = memo(function Activity({
       item.changes?.map((change) => `${change.path}\n${change.diff || ""}`).join("\n") ||
       "";
     return (
-      <motion.div
+      <div
         className={
           "oc-agent-card oc-agent-card-tool" +
           (running ? " is-live" : "") +
           (failed ? " is-failed" : "") +
           (isOpen ? " is-open" : "")
         }
-        initial={enabled ? { opacity: 0, y: 6 } : false}
-        animate={{ opacity: 1, y: 0 }}
-        transition={enabled ? SPRING.fluid : { duration: 0 }}
       >
         <button
           type="button"
@@ -1931,7 +1931,7 @@ const Activity = memo(function Activity({
             <span className="oc-agent-tool-kind">{t(toolMeta.zh, toolMeta.en)}</span>
             <code className="oc-agent-tool-cmd">{item.type === "commandExecution" ? item.command : t("文件变更", "File edits")}</code>
           </span>
-          {durationSec != null && <span className="oc-agent-card-time">{formatDuration(durationSec)}</span>}
+          <LiveElapsed active={running} startedAt={item.started_at} durationMs={item.duration_ms} />
           <span className="oc-agent-card-state">
             {failed ? (
               <span className="oc-agent-card-err">{t(`退出 ${item.exitCode ?? 1}`, `Exit ${item.exitCode ?? 1}`)}</span>
@@ -1960,7 +1960,7 @@ const Activity = memo(function Activity({
             </motion.div>
           )}
         </AnimatePresence>
-      </motion.div>
+      </div>
     );
   }
   return null;

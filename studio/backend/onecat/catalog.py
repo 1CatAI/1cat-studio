@@ -627,7 +627,7 @@ def model_entry(path):
 
 
 def _is_qwen38_27b_dflash_eligible(path, runtime) -> bool:
-    """True when a local Qwen3.8-27B dense checkpoint can pair with the release DFlash2 draft."""
+    """True when a local dense 27B Qwen3.5/3.8 checkpoint matches the DFlash2 draft architecture."""
     if not runtime or not runtime.get("validated"):
         return False
     distributions = (runtime.get("capabilities") or {}).get("distributions") or {}
@@ -647,20 +647,13 @@ def _is_qwen38_27b_dflash_eligible(path, runtime) -> bool:
         text = config.get("text_config", config)
         if text.get("model_type") not in {"qwen3_5", "qwen3_5_text"}:
             return False
-        if text.get("hidden_size") != 5120 or text.get("num_hidden_layers") != 64:
+        if text.get("num_experts"):
             return False
-        repo = next(
-            (
-                m.get("repo_id") or m.get("catalog_id")
-                for m in db.all_records("models")
-                if m.get("path") == str(folder.resolve())
-            ),
-            None,
+        return (
+            text.get("hidden_size") == 5120
+            and text.get("num_hidden_layers") == 64
+            and text.get("vocab_size") in (None, 248320)
         )
-        identity = " ".join(
-            str(v) for v in (repo, folder.name, config.get("_name_or_path")) if v
-        )
-        return bool(re.search(r"qwen3[.]8[-_]27b\b", identity.replace("_", "-"), re.I))
     except (OSError, ValueError, TypeError, AttributeError):
         return False
 
@@ -690,6 +683,18 @@ def capabilities(path, runtime_id):
         options = sorted(set(details.get("mtp_token_options", [])) | {1, 2, 3, 4, spec["num_speculative_tokens"]})
         details = {**details, "default_speculative_config": spec, "mtp_token_options": options,
                    "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "mtp"]))}
+    elif Path(path).expanduser().is_dir() and "mtp" in details.get("accelerators", []):
+        # Checkpoint exists on disk without valid MTP head weights: do not advertise broken MTP.
+        remaining = [a for a in details.get("accelerators", []) if a != "mtp"]
+        default_spec = details.get("default_speculative_config")
+        if isinstance(default_spec, dict) and default_spec.get("method") == "mtp":
+            default_spec = None
+        details = {
+            **details,
+            "accelerators": remaining,
+            "mtp_token_options": [],
+            "default_speculative_config": default_spec,
+        }
     qwen38_27b_dflash = _is_qwen38_27b_dflash_eligible(path, runtime)
     if qwen38_27b_dflash and "dflash" not in details.get("accelerators", []):
         details = {
