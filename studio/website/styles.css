@@ -74,13 +74,14 @@ html {
   color: var(--fg);
   font-family: var(--font-sans);
   line-height: 1.6;
+  overflow-x: clip;
 }
 
 body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  overflow-x: hidden;
+  overflow-x: clip;
   transition: background-color 360ms var(--ease), color 360ms var(--ease);
 }
 
@@ -421,15 +422,15 @@ html[data-theme="light"] .btn-glass:hover {
 
 .hero-stagger {
   opacity: 0;
-  transform: translateY(20px);
-  animation: heroRise 760ms var(--ease) forwards;
+  transform: translateY(16px);
+  animation: heroRise 540ms var(--ease) forwards;
 }
 
-.hero-stagger.d1 { animation-delay: 60ms; }
-.hero-stagger.d2 { animation-delay: 140ms; }
-.hero-stagger.d3 { animation-delay: 220ms; }
-.hero-stagger.d4 { animation-delay: 300ms; }
-.hero-stagger.d5 { animation-delay: 380ms; }
+.hero-stagger.d1 { animation-delay: 0ms; }
+.hero-stagger.d2 { animation-delay: 60ms; }
+.hero-stagger.d3 { animation-delay: 110ms; }
+.hero-stagger.d4 { animation-delay: 160ms; }
+.hero-stagger.d5 { animation-delay: 210ms; }
 
 @keyframes heroRise {
   to { opacity: 1; transform: translateY(0); }
@@ -758,7 +759,7 @@ html[data-theme="light"] .btn-glass:hover {
 .section { padding: 84px 0; }
 
 .section-header {
-  max-width: 720px;
+  max-width: 840px;
   margin: 0 auto 48px;
   text-align: center;
 }
@@ -903,26 +904,28 @@ html[data-theme="light"] .engine-pill { background: rgba(17, 17, 22, 0.04); }
 
 .speed-stat strong {
   font-family: var(--font-mono);
-  font-size: 19px;
+  font-size: 17.5px;
   font-weight: 800;
   color: #ffffff;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .speed-stat strong.hot { color: #ff7a52; }
 .speed-stat strong.ok { color: #4ade80; }
 
 .token-stream-box {
-  min-height: 132px;
+  min-height: 142px;
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.025);
   border: 1px solid rgba(255, 255, 255, 0.06);
   padding: 14px 15px;
   font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1.75;
+  font-size: 12.5px;
+  line-height: 1.72;
   color: #e4e4ee;
   position: relative;
+  white-space: pre-wrap;
 }
 
 .tok-chip {
@@ -1172,6 +1175,15 @@ html[data-theme="light"] .engine-pill { background: rgba(17, 17, 22, 0.04); }
   font-size: 14.5px;
   color: var(--fg-secondary);
   line-height: 1.65;
+}
+
+.bento-card code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  background: rgba(255, 91, 46, 0.12);
+  color: var(--accent-text);
+  padding: 1px 6px;
+  border-radius: 5px;
 }
 
 /* Micro animated graphic inside Bento cards */
