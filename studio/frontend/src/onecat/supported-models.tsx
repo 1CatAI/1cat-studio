@@ -1,14 +1,14 @@
 import { Segments } from "./motion";
 import { Phase } from "./motion";
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Activity, CircleCheck, CloudDownload, Download, HardDriveDownload, LoaderCircle, ScanLine, Play, Search } from "lucide-react";
-import { Input } from "@/onecat/ui";
+import { Activity, CircleCheck, CloudDownload, Download, HardDriveDownload, LoaderCircle, ScanLine, Play, Search, Trash2 } from "lucide-react";
+import { Checkbox, Input } from "@/onecat/ui";
 import { Button } from "@/onecat/ui";
 import { useBrowserState } from "./browser-state";
 import { useQuery, mutation, api, type Profile, type Job, type Engine, type Model } from "./api";
-import { Action, Empty, ErrorNotice, bytes, useText } from "./common";
+import { Action, Empty, ErrorNotice, Modal, bytes, useText } from "./common";
 import { DownloadProgressBar } from "./download-progress";
 import { ModelCard, ModelIdentity } from "./model-card";
 import { VramMeter, type VramEstimate } from "./vram-meter";
@@ -66,6 +66,147 @@ export async function modelDefaults(catalogId: string, modelId?: string) {
   );
 }
 
+export type DeleteModelTarget = {
+  id: string;
+  name: string;
+  path?: string;
+  bytes?: number | null;
+  canDeleteFiles: boolean;
+};
+
+export function DeleteModelModal({
+  target,
+  onClose,
+}: {
+  target: DeleteModelTarget | null;
+  onClose: () => void;
+}) {
+  const t = useText();
+  const [removeFiles, setRemoveFiles] = useState(true);
+
+  useEffect(() => {
+    if (target) setRemoveFiles(target.canDeleteFiles);
+  }, [target?.id, target?.canDeleteFiles]);
+
+  const willDeleteDisk = Boolean(target?.canDeleteFiles && removeFiles);
+
+  return (
+    <Modal
+      open={!!target}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title={t("删除模型", "Delete model")}
+      description={
+        target
+          ? t(
+              `确认删除「${target.name}」？`,
+              `Delete "${target.name}"?`,
+            )
+          : undefined
+      }
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            {t("取消", "Cancel")}
+          </Button>
+          {target && (
+            <Action
+              variant="destructive"
+              run={async () => {
+                await mutation(
+                  `/api/models/${target.id}?remove_files=${willDeleteDisk ? "true" : "false"}`,
+                  undefined,
+                  "DELETE",
+                );
+                onClose();
+              }}
+              success={
+                willDeleteDisk
+                  ? target.bytes
+                    ? t(
+                        `已删除模型并释放约 ${bytes(target.bytes)} 磁盘空间`,
+                        `Deleted model and freed ~${bytes(target.bytes)} of disk space`,
+                      )
+                    : t(
+                        "已删除模型及磁盘权重文件",
+                        "Deleted model and its disk weights",
+                      )
+                  : t(
+                      "已从模型库移除条目",
+                      "Removed model from the library",
+                    )
+              }
+            >
+              <Trash2 size={15} />
+              {willDeleteDisk
+                ? t("删除模型与权重", "Delete model & files")
+                : t("仅移除条目", "Remove entry only")}
+            </Action>
+          )}
+        </>
+      }
+    >
+      {target && (
+        <div style={{ display: "grid", gap: 12 }}>
+          {target.path && (
+            <p className="oc-muted oc-path" style={{ margin: 0 }}>
+              {target.path}
+            </p>
+          )}
+          {target.canDeleteFiles ? (
+            <>
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  cursor: "pointer",
+                  fontSize: 13,
+                }}
+              >
+                <Checkbox
+                  checked={removeFiles}
+                  onCheckedChange={(v) => setRemoveFiles(v === true)}
+                />
+                <span>
+                  {target.bytes
+                    ? t(
+                        `同时删除磁盘上的模型权重文件（释放约 ${bytes(target.bytes)}）`,
+                        `Also delete weight files on disk (frees ~${bytes(target.bytes)})`,
+                      )
+                    : t(
+                        "同时删除磁盘上的模型权重文件",
+                        "Also delete weight files on disk",
+                      )}
+                </span>
+              </label>
+              <p className="oc-muted" style={{ margin: 0, fontSize: 12 }}>
+                {willDeleteDisk
+                  ? t(
+                      "权重文件删除后无法恢复，后续如需再次使用可随时重新下载。关联的默认启动预设也会一并清理。",
+                      "Deleted weight files cannot be recovered; you can re-download the model anytime. Orphaned launch profiles will also be cleaned up.",
+                    )
+                  : t(
+                      "仅从模型库列表移除记录，磁盘上的模型目录会保留，后续可通过「导入本地模型」重新添加。",
+                      "Only removes the library record. Files on disk remain intact and can be imported again later.",
+                    )}
+              </p>
+            </>
+          ) : (
+            <p className="oc-muted" style={{ margin: 0, fontSize: 13 }}>
+              {t(
+                "此模型为本地手动导入目录，仅从模型库移除条目与关联预设，不会删除您磁盘上的原始权重文件。",
+                "This model was imported from a local directory. Only its library entry and orphaned profiles will be removed; your files on disk will not be deleted.",
+              )}
+            </p>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 export function SupportedModels({
   onConfigure,
   downloadedOnly = false,
@@ -93,6 +234,7 @@ export function SupportedModels({
   const [scope, setScope] = useBrowserState("onecat:models-scope", "machine");
   const [publisher, setPublisher] = useBrowserState("onecat:models-publisher:" + downloadedOnly, "");
   const [selected, setSelected] = useState<Support | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteModelTarget | null>(null);
   const detailTrigger = useRef<HTMLElement | null>(null);
   function openDetails(item: Support, button: HTMLButtonElement) {
     detailTrigger.current = button;
@@ -211,6 +353,7 @@ export function SupportedModels({
           const verifying = downloading && job?.stage === "checking_model";
           const isActive = !!engine?.profile && (engine.profile.catalog_id === item.catalog_id ||
             models?.items.some(model => model.id === item.model_id && model.path === engine.profile?.model_path));
+          const localModel = item.model_id ? models?.items.find((m) => m.id === item.model_id) : undefined;
           const ready = isActive && engine?.state === "ready";
           const starting = isActive && ["loading", "unavailable"].includes(engine?.state || "");
           const needsRuntime = item.reasons.length > 0 && item.reasons.every(reason => reason.startsWith("需要运行环境 / Requires runtime:"));
@@ -271,6 +414,35 @@ export function SupportedModels({
                     ? bytes(item.bytes)
                     : t("按专用配方部署", "Requires a dedicated recipe")}
                 </span>
+                {item.model_id && (
+                  <Button
+                    variant="ghost"
+                    disabled={ready || starting || !!engine?.maintenance}
+                    title={
+                      ready || starting
+                        ? t(
+                            "请先停止运行中的模型后再删除",
+                            "Stop the running model before deleting",
+                          )
+                        : t(
+                            "删除模型并释放磁盘空间",
+                            "Delete model and free disk space",
+                          )
+                    }
+                    onClick={() =>
+                      setDeleteTarget({
+                        id: item.model_id!,
+                        name: item.name,
+                        path: localModel?.path,
+                        bytes: localModel?.bytes ?? item.bytes,
+                        canDeleteFiles: Boolean(localModel?.can_delete_files),
+                      })
+                    }
+                  >
+                    <Trash2 size={15} />
+                    {t("删除", "Delete")}
+                  </Button>
+                )}
                 {item.gpu?.pp === 1 && <Action variant="ghost" run={() => configure(item)}>
                   {t("编辑默认配置", "Edit default settings")}
                 </Action>}
@@ -325,6 +497,7 @@ export function SupportedModels({
         </div>
       )}
       {selected?.catalog_id && <ModelCard key={selected.catalog_id} repo={selected.catalog_id} name={selected.name} quantization={selected.quantization} size={selected.bytes} returnFocusRef={detailTrigger} onClose={() => setSelected(null)} />}
+      <DeleteModelModal target={deleteTarget} onClose={() => setDeleteTarget(null)} />
     </section>
   );
 }

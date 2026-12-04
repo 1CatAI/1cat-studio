@@ -1,7 +1,7 @@
 import { Segments, useInterfaceMotion } from "./motion";
 import { useBrowserState } from "./browser-state";
 import { modelLabel, accelerationLabel, adaptiveMtp } from "./model-label";
-import { SupportedModels, modelDefaults } from "./supported-models";
+import { SupportedModels, DeleteModelModal, modelDefaults, type DeleteModelTarget } from "./supported-models";
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Popover } from "radix-ui";
@@ -804,7 +804,8 @@ export function ModelsPage() {
   const [importOpen, setImportOpen] = useState(false),
     [path, setPath] = useState(""),
     [editor, setEditor] = useState<Profile | null>(null),
-    [command, setCommand] = useState("");
+    [command, setCommand] = useState(""),
+    [deleteTarget, setDeleteTarget] = useState<DeleteModelTarget | null>(null);
   const [tab, setTab] = useBrowserState("onecat:models-tab", "supported");
   return (
     <Page
@@ -922,20 +923,37 @@ export function ModelsPage() {
                       <Settings2 />
                       {t("自定义预设", "Custom profile")}
                     </Action>
-                    <Action
+                    <Button
                       variant="ghost"
                       disabled={isRunning || isStarting}
-                      run={() =>
-                        mutation("/api/models/" + m.id, undefined, "DELETE")
+                      title={
+                        isRunning || isStarting
+                          ? t(
+                              "请先停止运行中的模型后再删除",
+                              "Stop the running model before deleting",
+                            )
+                          : m.can_delete_files
+                            ? t(
+                                "删除模型并释放磁盘空间",
+                                "Delete model and free disk space",
+                              )
+                            : t("从模型库移除条目", "Remove entry from library")
                       }
-                      success={t(
-                        "已从模型库移除，可重新导入本地文件",
-                        "Removed from the library. You can import the local files again.",
-                      )}
+                      onClick={() =>
+                        setDeleteTarget({
+                          id: m.id,
+                          name: modelLabel(m.name),
+                          path: m.path,
+                          bytes: m.bytes,
+                          canDeleteFiles: Boolean(m.can_delete_files),
+                        })
+                      }
                     >
                       <Trash2 />
-                      {t("移除条目", "Remove entry")}
-                    </Action>
+                      {m.can_delete_files
+                        ? t("删除模型", "Delete")
+                        : t("移除条目", "Remove entry")}
+                    </Button>
                   </div>
                 </article>
                 );
@@ -1167,6 +1185,13 @@ export function ModelsPage() {
           {t("复制", "Copy")}
         </Button>
       </Modal>
+      <DeleteModelModal
+        target={deleteTarget}
+        onClose={() => {
+          setDeleteTarget(null);
+          refreshData();
+        }}
+      />
     </Page>
   );
 }

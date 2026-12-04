@@ -290,26 +290,86 @@ def download(job: Job):
     return result
 
 
-def remove(id: str, remove_files: bool = False):
+_MANAGED_DOWNLOAD_SOURCES = {"modelscope", "huggingface", "download"}
+
+
+def can_delete_files(record: dict) -> bool:
+    """True when the model folder was downloaded by Studio inside model_directory."""
+    if not record or record.get("source") not in _MANAGED_DOWNLOAD_SOURCES:
+        return False
+    raw_path = record.get("path")
+    if not raw_path:
+        return False
+    try:
+        folder = Path(raw_path).expanduser().resolve()
+        managed = Path(db.settings()["model_directory"]).expanduser().resolve()
+    except OSError:
+        return False
+    return folder != managed and folder.is_relative_to(managed)
+
+
+def remove(id: str, remove_files: bool = False) -> dict:
     record = db.get("models", id)
     if not record:
-        raise ValueError("Model not found")
+        raise ValueError("模型不存在 / Model not found")
     from .engine import private_state
 
+    try:
+        record_path = Path(record["path"]).expanduser().resolve()
+    except OSError:
+        record_path = Path(record["path"])
+
     current = private_state()
-    if (
-        current.get("state") != "stopped"
-        and current.get("profile", {}).get("model_path") == record["path"]
-    ):
-        raise ValueError("Stop this model before removing it")
+    active_raw = (current.get("profile") or {}).get("model_path")
+    active_matches = False
+    if active_raw:
+        try:
+            active_matches = Path(active_raw).expanduser().resolve() == record_path
+        except OSError:
+            active_matches = active_raw == record["path"]
+    if current.get("state") not in {None, "stopped"} and active_matches:
+        raise ValueError("请先停止正在运行的模型后再删除 / Stop this model before removing it")
+
+    freed_bytes = 0
+    removed_files = False
     if remove_files:
-        folder = Path(record["path"]).resolve()
-        managed = Path(db.settings()["model_directory"]).expanduser().resolve()
-        if (
-            record["source"] != "modelscope"
-            or folder == managed
-            or not folder.is_relative_to(managed)
-        ):
-            raise ValueError("Imported model files are user-owned; only remove their library entry")
-        shutil.rmtree(folder)
+        if not can_delete_files(record):
+            raise ValueError(
+                "本地手动导入的模型文件归您所有，仅支持移除模型库条目 / "
+                "Imported model files are user-owned; only remove their library entry"
+            )
+        if record_path.exists():
+            freed_bytes = int(record.get("bytes") or 0) or directory_size(record_path)
+            shutil.rmtree(record_path)
+            removed_files = True
+
     db.delete("models", id)
+
+    # Clean up orphaned launch profiles referencing this deleted model path
+    # when no other model record points to the same directory.
+    still_referenced = False
+    for other in db.all_records("models"):
+        try:
+            if Path(other["path"]).expanduser().resolve() == record_path:
+                still_referenced = True
+                break
+        except OSError:
+            if other.get("path") == record["path"]:
+                still_referenced = True
+                break
+    if not still_referenced:
+        active_profile_id = current.get("profile_id")
+        for profile in db.all_records("profiles"):
+            if profile.get("id") == active_profile_id:
+                continue
+            p_raw = profile.get("model_path")
+            if not p_raw:
+                continue
+            try:
+                p_matches = Path(p_raw).expanduser().resolve() == record_path
+            except OSError:
+                p_matches = p_raw == record["path"]
+            if p_matches:
+                db.delete("profiles", profile["id"])
+
+    return {"ok": True, "removed_files": removed_files, "freed_bytes": freed_bytes}

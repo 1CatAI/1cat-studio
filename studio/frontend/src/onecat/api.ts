@@ -267,6 +267,7 @@ export type Model = {
   role?: "target" | "draft";
   catalog_id?: string;
   model_type?: string;
+  can_delete_files?: boolean;
 };
 export type Hardware = {
   power_limit_w?: number | null;

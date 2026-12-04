@@ -806,4 +806,83 @@ def test_build_deb_stages_hicolor_icons_and_appstream_metainfo(tmp_path):
     assert "<launchable type=\"desktop-id\">onecat-studio.desktop</launchable>" in xml
 
 
+def test_model_remove_deletes_managed_files_cleans_profiles_and_protects_imports(state, tmp_path):
+    import pytest
+    from onecat import db, models
+
+    managed_root = tmp_path / "managed-models"
+    managed_model = managed_root / "Qwen4-35B-A3B-NVFP4"
+    managed_model.mkdir(parents=True)
+    (managed_model / "weights.bin").write_bytes(b"x" * 4096)
+
+    external_model = tmp_path / "user-owned-model"
+    external_model.mkdir(parents=True)
+    (external_model / "weights.bin").write_bytes(b"y" * 2048)
+
+    s = db.settings()
+    s["model_directory"] = str(managed_root)
+    db.put("settings", "main", s)
+
+    db.put(
+        "models",
+        "m-managed",
+        {
+            "id": "m-managed",
+            "name": "Qwen4-35B-A3B-NVFP4",
+            "path": str(managed_model),
+            "source": "modelscope",
+            "bytes": 4096,
+            "quantization": "nvfp4",
+        },
+    )
+    db.put(
+        "profiles",
+        "p-managed",
+        {
+            "id": "p-managed",
+            "name": "Qwen4 Default",
+            "model_path": str(managed_model),
+        },
+    )
+    db.put(
+        "models",
+        "m-local",
+        {
+            "id": "m-local",
+            "name": "Local Model",
+            "path": str(external_model),
+            "source": "local",
+            "bytes": 2048,
+            "quantization": "fp16",
+        },
+    )
+
+    assert models.can_delete_files(db.get("models", "m-managed")) is True
+    assert models.can_delete_files(db.get("models", "m-local")) is False
+
+    # Running model cannot be deleted
+    db.put("engine", "active", {"state": "ready", "profile": {"model_path": str(managed_model)}})
+    with pytest.raises(ValueError, match="Stop this model"):
+        models.remove("m-managed", remove_files=True)
+
+    # Once stopped, deleting with remove_files=True removes files and orphaned profile
+    db.put("engine", "active", {"state": "stopped"})
+    res = models.remove("m-managed", remove_files=True)
+    assert res["ok"] is True
+    assert res["removed_files"] is True
+    assert res["freed_bytes"] == 4096
+    assert not managed_model.exists()
+    assert db.get("models", "m-managed") is None
+    assert db.get("profiles", "p-managed") is None
+
+    # External user-owned model refuses remove_files=True, allows entry removal
+    with pytest.raises(ValueError, match="user-owned"):
+        models.remove("m-local", remove_files=True)
+    res_local = models.remove("m-local", remove_files=False)
+    assert res_local["removed_files"] is False
+    assert external_model.exists()
+    assert db.get("models", "m-local") is None
+
+
+
 

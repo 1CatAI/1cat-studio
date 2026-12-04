@@ -598,6 +598,7 @@ def create_app() -> FastAPI:
             item["local_verified"] = not item.get("catalog_id") and any(
                 capabilities(item["path"], r["id"]).get("verified") for r in installed
             )
+            item["can_delete_files"] = models.can_delete_files(item)
         return {"items": items}
 
     @admin.get("/models/supported")
@@ -666,8 +667,7 @@ def create_app() -> FastAPI:
 
     @admin.delete("/models/{id}")
     def model_remove(id: str, remove_files: bool = False):
-        models.remove(id, remove_files)
-        return {"ok": True}
+        return models.remove(id, remove_files)
 
     @admin.put("/models/{id}/default-profile")
     def set_model_default_profile(id: str, payload: dict):
