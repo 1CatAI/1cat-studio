@@ -346,11 +346,22 @@ function MorphingVisualTheater({
   const spring = enabled ? MORPH_SPRING : { duration: 0 };
 
   const gpuDisplay = useMemo<ProbeGpu[]>(() => {
-    if (gpus.length) return gpus.slice(0, 4);
-    return [
-      { index: 0, name: "GPU 0", memory_total_mib: 32768 },
-      { index: 1, name: "GPU 1", memory_total_mib: 32768 },
-    ];
+    if (!gpus.length) {
+      return [
+        { index: 0, name: "GPU 0", memory_total_mib: 32768 },
+        { index: 1, name: "GPU 1", memory_total_mib: 32768 },
+      ];
+    }
+    const maxVram = Math.max(...gpus.map((g) => g.memory_total_mib || 0));
+    const computeGpus =
+      maxVram >= 8192
+        ? gpus.filter((g) => (g.memory_total_mib || 0) >= 8192)
+        : gpus;
+    const prioritized = computeGpus.length ? computeGpus : gpus;
+    return [...prioritized]
+      .sort((a, b) => (b.memory_total_mib || 0) - (a.memory_total_mib || 0) || a.index - b.index)
+      .slice(0, 4)
+      .sort((a, b) => a.index - b.index);
   }, [gpus]);
 
   const modelCards = useMemo<ProbeModel[]>(() => {
@@ -855,10 +866,64 @@ export function OnboardingExperience({
 
   const isDark = resolveIsDark(theme);
   const gpus = probe?.gpu.gpus || [];
-  const totalVramGb = useMemo(
-    () => Math.round(gpus.reduce((sum, g) => sum + (g.memory_total_mib || 0), 0) / 1024),
-    [gpus],
-  );
+  const gpuSummary = useMemo(() => {
+    if (!gpus.length) {
+      return {
+        headline: "",
+        computeVramGb: 0,
+        auxiliaryNoteZh: "",
+        auxiliaryNoteEn: "",
+      };
+    }
+    const map = new Map<
+      string,
+      { name: string; count: number; maxVramMib: number; totalVramMib: number }
+    >();
+    for (const g of gpus) {
+      const name = (g.name || "GPU").trim();
+      const vram = g.memory_total_mib || 0;
+      const existing = map.get(name);
+      if (existing) {
+        existing.count += 1;
+        existing.maxVramMib = Math.max(existing.maxVramMib, vram);
+        existing.totalVramMib += vram;
+      } else {
+        map.set(name, { name, count: 1, maxVramMib: vram, totalVramMib: vram });
+      }
+    }
+    const groups = [...map.values()].sort(
+      (a, b) =>
+        b.totalVramMib - a.totalVramMib ||
+        b.maxVramMib - a.maxVramMib ||
+        b.count - a.count,
+    );
+    const hasComputeGroup = groups.some((g) => g.maxVramMib >= 8192);
+    const computeGroups = hasComputeGroup
+      ? groups.filter((g) => g.maxVramMib >= 8192)
+      : groups;
+    const auxGroups = hasComputeGroup
+      ? groups.filter((g) => g.maxVramMib < 8192)
+      : [];
+    const formatGroup = (g: { name: string; count: number }) =>
+      g.count > 1 ? `${g.count}× ${g.name}` : g.name;
+    const headline = computeGroups.map(formatGroup).join(" + ");
+    const computeVramGb = Math.round(
+      computeGroups.reduce((sum, g) => sum + g.totalVramMib, 0) / 1024,
+    );
+    const auxLabel = auxGroups
+      .map((g) => {
+        const gb = Math.round(g.maxVramMib / 1024);
+        return `${formatGroup(g)}${gb > 0 ? ` (${gb}G)` : ""}`;
+      })
+      .join(" + ");
+    return {
+      headline,
+      computeVramGb,
+      auxiliaryNoteZh: auxLabel ? `另含 ${auxLabel}` : "",
+      auxiliaryNoteEn: auxLabel ? `+ ${auxLabel}` : "",
+    };
+  }, [gpus]);
+  const totalVramGb = gpuSummary.computeVramGb;
 
   const go = useCallback(
     (next: number) => {
@@ -1179,14 +1244,15 @@ export function OnboardingExperience({
                 transition={{ duration: 0.32, ease: TEXT_EASE }}
               >
                 <h2>
-                  {gpus.length
-                    ? `${gpus.length}× ${gpus[0].name}`
-                    : t("本机硬件已就绪", "Hardware Detected")}
+                  {gpuSummary.headline || t("本机硬件已就绪", "Hardware Detected")}
                 </h2>
                 <p className="oc-ob-lead">
                   {totalVramGb > 0 ? (
                     <>
                       <SpringNumber value={totalVramGb} /> GB {t("显存", "VRAM")}
+                      {gpuSummary.auxiliaryNoteZh
+                        ? ` · ${t(gpuSummary.auxiliaryNoteZh, gpuSummary.auxiliaryNoteEn)}`
+                        : ""}
                       {probe?.gpu.driver ? ` · NVIDIA ${probe.gpu.driver}` : ""}
                       {probe ? ` · ${t("可用空间", "Free")} ${bytes(probe.disk_free_bytes)}` : ""}
                     </>

@@ -485,7 +485,7 @@ export function SupportedModels({
                       : null
                     : <Action
                       disabled={
-                        downloading || !!engine?.maintenance
+                        downloading || (!!item.model_id && !!engine?.maintenance)
                       }
                       run={async () => {
                         if (!item.model_id)
