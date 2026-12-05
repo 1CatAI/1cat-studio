@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
+"""Tests for venv libcudart.so compat symlink, fatal startup fast-fail, and process-group reaping."""
+
+from __future__ import annotations
+
+import os
+import signal
+from pathlib import Path
+
+from onecat import db, engine, runtime_environment
+
+
+def test_runtime_environment_exposes_libcudart_compat_symlink(tmp_path, monkeypatch):
+    monkeypatch.setenv("ONECAT_STUDIO_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/custom/lib")
+
+    venv = tmp_path / "rt" / "env"
+    py = venv / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text("#!/bin/sh\n")
+    cuda_lib = venv / "lib" / "python3.12" / "site-packages" / "nvidia" / "cuda_runtime" / "lib"
+    cuda_lib.mkdir(parents=True)
+    cudart12 = cuda_lib / "libcudart.so.12"
+    cudart12.write_bytes(b"fake-elf")
+
+    env = runtime_environment.runtime_environment({"python_path": str(py), "environment": {}})
+    ld_paths = env["LD_LIBRARY_PATH"].split(":")
+    assert "/custom/lib" in ld_paths
+    assert str(cuda_lib) in ld_paths
+    compat_dir = Path(ld_paths[0])
+    compat_link = compat_dir / "libcudart.so"
+    assert compat_link.is_symlink()
+    assert compat_link.resolve() == cudart12.resolve()
+
+
+def test_fatal_startup_marker_detection():
+    assert engine.has_fatal_startup_error(
+        "RuntimeError: Engine core initialization failed. See root cause above."
+    )
+    assert engine.has_fatal_startup_error(
+        "Exception: WorkerProc initialization failed due to an exception in a background process."
+    )
+    assert engine.has_fatal_startup_error("torch.OutOfMemoryError: CUDA out of memory.")
+    assert engine.has_fatal_startup_error("OSError: [Errno 98] Address already in use")
+    assert not engine.has_fatal_startup_error(
+        "(Worker_TP0 pid=1) INFO [default_loader.py:628] Loading weights took 57.40 seconds"
+    )
+
+
+def test_stop_reaps_orphaned_process_group_even_after_main_exits(tmp_path, monkeypatch):
+    monkeypatch.setenv("ONECAT_STUDIO_HOME", str(tmp_path / "state"))
+    db.put(
+        "engine",
+        "active",
+        {
+            "state": "loading",
+            "phase": "loading_weights",
+            "pid": 42424,
+            "process_created": 12345.0,
+            "supervisor": "process_group",
+            "profile_id": "p1",
+            "profile": {"id": "p1"},
+        },
+    )
+    # Main APIServer PID is already dead, but orphaned PleOffloadWorker remains in PGID 42424.
+    monkeypatch.setattr(engine, "same_process", lambda pid, created: False)
+    signals_sent: list[tuple[int, int]] = []
+    alive_checks = {"n": 0}
+
+    def fake_killpg(pgid: int, sig: int):
+        signals_sent.append((pgid, sig))
+        if sig == 0:
+            alive_checks["n"] += 1
+            if alive_checks["n"] >= 3:
+                raise ProcessLookupError()
+
+    monkeypatch.setattr(os, "killpg", fake_killpg)
+
+    class DummyJob:
+        def update(self, *args, **kwargs):
+            pass
+
+    engine.stop(DummyJob(), force=True)
+    assert (42424, 0) in signals_sent
+    assert (42424, signal.SIGTERM) in signals_sent
+    assert db.get("engine", "active")["state"] == "stopped"

@@ -80,6 +80,23 @@ def redact_log(text: str, *secret_values: str | None) -> str:
     )
 
 
+_FATAL_STARTUP_MARKERS = re.compile(
+    r"RuntimeError:\s*Engine core initialization failed"
+    r"|EngineCore failed to start"
+    r"|WorkerProc initialization failed"
+    r"|WorkerProc failed to start"
+    r"|Failed core proc\(s\)"
+    r"|CUDA out of memory"
+    r"|torch\.OutOfMemoryError"
+    r"|Address already in use",
+    re.IGNORECASE,
+)
+
+
+def has_fatal_startup_error(text: str) -> bool:
+    return bool(_FATAL_STARTUP_MARKERS.search(text or ""))
+
+
 def engine_failure_message(path: Path, api_key: str | None = None) -> str:
     """Keep the causal exception instead of only the final vLLM wrapper."""
     text = redact_log(read_log_tail(path, 4 * 1024 * 1024), api_key)
@@ -736,18 +753,41 @@ def stop(job: Job, force: bool = False):
             and not same_process(data.get("pid"), data.get("process_created"))
         ):
             raise RuntimeError(stopped.stderr.decode(errors="replace"))
-    elif same_process(data.get("pid"), data.get("process_created")):
-        job.update("stopping", ignore_cancel=True)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(data["pid"], signal.SIGINT)
-        deadline = time.monotonic() + 90
-        while same_process(data.get("pid"), data.get("process_created")):
-            # Once teardown begins it must complete even when the UI cancels.
-            if time.monotonic() > deadline:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(data["pid"], signal.SIGKILL)
-                break
-            time.sleep(0.3)
+    elif data.get("pid") and not data.get("systemd_unit"):
+        pgid = int(data["pid"])
+        main_alive = same_process(pgid, data.get("process_created"))
+        if main_alive:
+            job.update("stopping", ignore_cancel=True)
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pgid, signal.SIGINT)
+            deadline = time.monotonic() + (15 if force else 90)
+            while same_process(pgid, data.get("process_created")):
+                # Once teardown begins it must complete even when the UI cancels.
+                if time.monotonic() > deadline:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(pgid, signal.SIGKILL)
+                    break
+                time.sleep(0.3)
+        # Reap any orphaned child workers (e.g. PleOffloadWorker / resource_tracker)
+        # still alive in the launched session's process group after APIServer exits.
+        if data.get("supervisor") == "process_group" or main_alive:
+            try:
+                os.killpg(pgid, 0)
+            except (ProcessLookupError, PermissionError):
+                pass
+            else:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(pgid, signal.SIGTERM)
+                reap_deadline = time.monotonic() + 5
+                while time.monotonic() < reap_deadline:
+                    try:
+                        os.killpg(pgid, 0)
+                    except (ProcessLookupError, PermissionError):
+                        break
+                    time.sleep(0.25)
+                else:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(pgid, signal.SIGKILL)
     db.put(
         "engine",
         "active",
@@ -932,13 +972,42 @@ def start(job: Job, profile_id: str):
         }
         db.put("engine", "active", data)
         deadline = time.monotonic() + 1800
+        fatal_seen_at: float | None = None
+        last_log_size = -1
+        last_log_growth_at = time.monotonic()
         with httpx.Client(timeout=2, trust_env=False) as client:
             while time.monotonic() < deadline:
                 job.check_cancelled()
                 if not same_process(data["pid"], data["process_created"]):
                     raise RuntimeError(engine_failure_message(logfile, key))
-                tail = read_log_tail(logfile)
+                try:
+                    cur_size = logfile.stat().st_size
+                except OSError:
+                    cur_size = last_log_size
+                if cur_size != last_log_size:
+                    last_log_size = cur_size
+                    last_log_growth_at = time.monotonic()
+                tail = read_log_tail(logfile, 65536)
+                if has_fatal_startup_error(tail):
+                    if fatal_seen_at is None:
+                        fatal_seen_at = time.monotonic()
+                    elif time.monotonic() - fatal_seen_at >= 6:
+                        raise RuntimeError(engine_failure_message(logfile, key))
+                stalled_seconds = time.monotonic() - last_log_growth_at
+                if stalled_seconds >= 600:
+                    raise RuntimeError(
+                        "引擎启动超过 10 分钟无任何日志进展，疑似卡死已自动中止 / "
+                        "Engine startup stalled with no log output for 10 minutes.\n"
+                        + engine_failure_message(logfile, key)
+                    )
                 current_progress = private_state()
+                progress = log_progress(tail, current_progress)
+                if stalled_seconds >= 300:
+                    mins = int(stalled_seconds // 60)
+                    progress["detail"] = (
+                        f"已连续 {mins} 分钟无新启动日志，可能已卡住（可查看完整日志或取消重试） / "
+                        f"No new startup logs for {mins} min — startup may be stalled"
+                    )
                 progress = log_progress(tail, current_progress)
                 if any(current_progress.get(k) != v for k, v in progress.items()):
                     patch_instance(data, {**progress, "progress_updated_at": time.time()})
