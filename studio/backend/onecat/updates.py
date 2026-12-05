@@ -39,7 +39,7 @@ def _short_version(raw: str | None) -> str:
 
 def _host_label(url: str) -> str:
     host = urlsplit(url).hostname or url
-    if host == "45.192.107.73":
+    if host in {"45.192.107.73", "studio.1catai.com"}:
         return "香港主节点"
     if host == "156.226.174.161":
         return "德国备节点"
@@ -229,9 +229,64 @@ def _installed_runtime_summary() -> dict | None:
         return None
 
 
+def _norm_rt_version(raw: str | None) -> str:
+    text = str(raw or "").strip().lstrip("vV")
+    return text.split("+", 1)[0].strip()
+
+
+def _is_newer_runtime(target: str, current: str | None) -> bool:
+    t_norm = _norm_rt_version(target)
+    c_norm = _norm_rt_version(current)
+    if not t_norm:
+        return False
+    if not c_norm:
+        return True
+    if t_norm == c_norm:
+        return False
+    try:
+        from packaging.version import Version
+
+        return Version(t_norm) > Version(c_norm)
+    except Exception:
+        return t_norm != c_norm
+
+
+def _active_engine_runtime_mismatch(current_runtime: dict | None) -> dict | None:
+    if not current_runtime:
+        return None
+    try:
+        active = db.get("engine", "active", {}) or {}
+        if active.get("state") not in {"running", "starting"} and not active.get("pid"):
+            return None
+        profile = active.get("profile") or {}
+        active_rt_id = profile.get("runtime_id")
+        if not active_rt_id or active_rt_id == current_runtime.get("id"):
+            return None
+        active_rt = db.get("runtimes", active_rt_id, {}) or {}
+        caps = active_rt.get("capabilities") or {}
+        running_ver = str(
+            (active_rt.get("release") or {}).get("version")
+            or caps.get("distribution_version")
+            or caps.get("vllm_version")
+            or ""
+        )
+        if _is_newer_runtime(current_runtime["version"], running_ver):
+            return {
+                "running_runtime_id": active_rt_id,
+                "running_version": _norm_rt_version(running_ver) or running_ver,
+                "ready_runtime_id": current_runtime.get("id"),
+                "ready_version": _norm_rt_version(current_runtime["version"]),
+                "ready_name": current_runtime.get("name") or f"1Cat-vLLM {current_runtime['version']}",
+            }
+    except Exception:
+        return None
+    return None
+
+
 def check(force: bool = False) -> dict:
     current = deployment()
     current_runtime = _installed_runtime_summary()
+    runtime_restart_pending = _active_engine_runtime_mismatch(current_runtime)
     is_deb = current["mode"] == "deb"
     updater_ok = deb_updater_available(force=force) if is_deb else True
     supported = protocol.supported_host() and (updater_ok if is_deb else True)
@@ -246,6 +301,7 @@ def check(force: bool = False) -> dict:
         "current_display": _short_version(current["version"]),
         "current_runtime": current_runtime,
         "runtime_update": None,
+        "runtime_restart_pending": runtime_restart_pending,
         "deployment": current,
         "latest": None,
         "latest_display": None,
@@ -285,16 +341,20 @@ def check(force: bool = False) -> dict:
             cur_rt_ver = (current_runtime or {}).get("version") or ""
             target_rt_ver = str(runtime_meta["version"])
             downloadable_rt = bool(runtime_meta.get("url") and runtime_meta.get("sha256"))
-            needs_rt_upgrade = downloadable_rt and (target_rt_ver not in cur_rt_ver)
+            needs_rt_upgrade = downloadable_rt and _is_newer_runtime(target_rt_ver, cur_rt_ver)
+            comp_bytes = sum(int(c.get("size") or 0) for c in (runtime_meta.get("companion_assets") or []))
+            rt_total_size = (int(runtime_meta["size"]) + comp_bytes) if runtime_meta.get("size") else None
             runtime_update = {
                 "name": runtime_meta.get("name") or f"1Cat-vLLM {target_rt_ver}",
                 "version": target_rt_ver,
-                "size": runtime_meta.get("size"),
+                "current_version": _norm_rt_version(cur_rt_ver) or None,
+                "package_format": runtime_meta.get("package_format") or "runtime-tar.gz",
+                "size": rt_total_size,
                 "downloadable": downloadable_rt,
                 "needs_upgrade": needs_rt_upgrade,
                 "notes": runtime_meta.get("notes") or "",
             }
-        available = studio_available or bool(runtime_update and runtime_update["needs_upgrade"])
+        available = studio_available
         result.update(
             latest=manifest["version"],
             latest_display=_short_version(manifest["version"]),

@@ -56,7 +56,7 @@ def test_signature_and_required_fields(signed):
         {"size": 0},
         {"sequence": True},
         {"source_commit": "abc"},
-        {"min_updater": 2},
+        {"min_updater": protocol.UPDATER_VERSION + 1},
         {"version": "../../bad"},
         {"target": "macos"},
         {"url": "http://user:secret@host/file"},

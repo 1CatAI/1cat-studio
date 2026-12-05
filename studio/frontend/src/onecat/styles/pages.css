@@ -3640,6 +3640,25 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   color: var(--oc-accent-text);
   background: color-mix(in srgb, var(--primary) 12%, transparent);
 }
+.oc-ota-runtime-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 13px;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--primary) 18%, var(--border));
+  background: color-mix(in srgb, var(--primary) 6%, var(--secondary));
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--foreground);
+}
+.oc-ota-runtime-pill svg {
+  flex-shrink: 0;
+  color: var(--oc-accent-text);
+}
+.oc-ota-runtime-pill strong {
+  font-weight: 600;
+}
 
 /* Calm inline changelog preview inside available state */
 .oc-ota-brief-notes {

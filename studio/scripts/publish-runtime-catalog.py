@@ -26,6 +26,7 @@ def build_entry(
     version: str,
     wheel_path: Path,
     mirror_base_url: str,
+    mirror_fallback_urls: list[str] | None = None,
     cuda: str = "12.8",
     torch_version: str = "2.10.0",
     prerelease: bool = False,
@@ -41,7 +42,22 @@ def build_entry(
     clean_version = version.removeprefix("v")
     official_url = f"https://github.com/1CatAI/1Cat-vLLM/releases/download/{tag}/{name}"
     mirror_url = mirror_base_url.rstrip("/") + "/" + name
+    extra_mirrors = [
+        base.rstrip("/") + "/" + name
+        for base in (mirror_fallback_urls or [])
+        if base.strip() and base.rstrip("/") + "/" + name != mirror_url
+    ]
     identity = hashlib.sha256(f"{name}:{sha}".encode()).hexdigest()[:12]
+    asset_entry = {
+        **info,
+        "name": name,
+        "url": official_url,
+        "mirror_url": mirror_url,
+        "sha256": sha,
+        "bytes": size,
+    }
+    if extra_mirrors:
+        asset_entry["mirror_urls"] = extra_mirrors
     return {
         "id": f"mirror-{clean_version}-{identity}",
         "version": clean_version,
@@ -56,16 +72,7 @@ def build_entry(
         "cuda": cuda,
         "torch": torch_version,
         "compute_capabilities": [[7, 0]],
-        "assets": [
-            {
-                **info,
-                "name": name,
-                "url": official_url,
-                "mirror_url": mirror_url,
-                "sha256": sha,
-                "bytes": size,
-            }
-        ],
+        "assets": [asset_entry],
         "url": official_url,
         "sha256": sha,
         "bytes": size,
@@ -93,7 +100,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Publish signed domestic 1Cat-vLLM runtime index.json")
     parser.add_argument("--version", required=True, help="Release version, e.g. 1.5.5")
     parser.add_argument("--wheel", type=Path, required=True, help="Local path to 1cat_vllm wheel")
-    parser.add_argument("--mirror-base-url", required=True, help="Domestic mirror URL prefix for wheels")
+    parser.add_argument("--mirror-base-url", required=True, help="Primary domestic mirror URL prefix for wheels")
+    parser.add_argument(
+        "--mirror-fallback-url",
+        action="append",
+        default=[],
+        help="Optional fallback mirror URL prefix for wheels (repeatable)",
+    )
     parser.add_argument("--cuda", default="12.8")
     parser.add_argument("--torch", default="2.10.0")
     parser.add_argument("--prerelease", action="store_true")
@@ -107,6 +120,7 @@ def main() -> None:
         version=args.version,
         wheel_path=args.wheel.expanduser().resolve(),
         mirror_base_url=args.mirror_base_url,
+        mirror_fallback_urls=args.mirror_fallback_url,
         cuda=args.cuda,
         torch_version=args.torch,
         prerelease=args.prerelease,

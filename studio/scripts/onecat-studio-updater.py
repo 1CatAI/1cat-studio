@@ -35,12 +35,13 @@ import sys
 import tarfile
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 OPT_ROOT = Path("/opt/onecat-studio")
 KEYS_CANDIDATES = (
     Path("/etc/onecat-studio/update-keys.json"),
@@ -69,7 +70,7 @@ def _chown_service(path: Path) -> None:
         pass
 
 
-def atomic_json(path: Path, value: dict, *, owner_service: bool = False) -> None:
+def atomic_json(path: Path, value: dict, *, owner_service: bool = False, mode: int = 0o644) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
     try:
@@ -78,7 +79,7 @@ def atomic_json(path: Path, value: dict, *, owner_service: bool = False) -> None
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.chmod(tmp_name, 0o644)
+        os.chmod(tmp_name, mode)
         if owner_service:
             _chown_service(Path(tmp_name))
         os.replace(tmp_name, path)
@@ -150,7 +151,7 @@ def sha256_file(path: Path) -> str:
 
 def _host_label(url: str) -> str:
     host = urlsplit(url).hostname or url
-    if host == "45.192.107.73":
+    if host in {"45.192.107.73", "studio.1catai.com"}:
         return "香港主节点"
     if host == "156.226.174.161":
         return "德国备节点"
@@ -347,21 +348,582 @@ def cmd_start(args: argparse.Namespace) -> int:
     return 0
 
 
-def stage_bundled_runtime(
-    manifest: dict,
+def _norm_version(raw: str | None) -> str:
+    text = str(raw or "").strip().lstrip("vV")
+    return text.split("+", 1)[0].strip()
+
+
+def _version_key(raw: str | None) -> tuple[int, ...]:
+    nums = [int(part) for part in re.findall(r"\d+", _norm_version(raw))]
+    return tuple(nums) if nums else (0,)
+
+
+def _chown_tree(root: Path) -> None:
+    ids = _service_uid_gid()
+    if not ids or os.geteuid() != 0:
+        return
+    uid, gid = ids
+    for cur_dir, dirs, files_list in os.walk(root):
+        try:
+            os.lchown(cur_dir, uid, gid)
+        except OSError:
+            pass
+        for name in dirs + files_list:
+            try:
+                os.lchown(os.path.join(cur_dir, name), uid, gid)
+            except OSError:
+                pass
+
+
+def _query_installed_runtimes(state: Path) -> list[dict]:
+    db_path = state / "onecat.db"
+    if not db_path.is_file():
+        return []
+    try:
+        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5) as conn:
+            rows = conn.execute("SELECT data FROM records WHERE bucket='runtimes'").fetchall()
+        items = []
+        for (raw,) in rows:
+            rec = json.loads(raw)
+            py = Path(str(rec.get("python_path") or ""))
+            if rec.get("validated") and py.is_file():
+                items.append(rec)
+        return items
+    except Exception:
+        return []
+
+
+def _runtime_record_version(rec: dict) -> str:
+    caps = rec.get("capabilities") or {}
+    return str(
+        (rec.get("release") or {}).get("version")
+        or caps.get("distribution_version")
+        or caps.get("vllm_version")
+        or ""
+    )
+
+
+def _find_matching_installed_runtime(state: Path, target_version: str) -> dict | None:
+    target_norm = _norm_version(target_version)
+    if not target_norm:
+        return None
+    for rec in _query_installed_runtimes(state):
+        if _norm_version(_runtime_record_version(rec)) == target_norm:
+            return rec
+    return None
+
+
+def _find_cloneable_runtime(
+    state: Path,
+    *,
+    python_mm: str,
+    cuda: str,
+    torch_ver: str,
+) -> dict | None:
+    runtimes_dir = (state / "runtimes").resolve()
+    candidates: list[tuple[tuple[int, ...], dict]] = []
+    for rec in _query_installed_runtimes(state):
+        install_dir = Path(str(rec.get("install_directory") or "")).resolve() if rec.get("install_directory") else None
+        if not install_dir or not install_dir.is_dir():
+            continue
+        if not install_dir.is_relative_to(runtimes_dir):
+            continue
+        if not (install_dir / "env" / "pyvenv.cfg").is_file() or not (install_dir / "python").is_dir():
+            continue
+        caps = rec.get("capabilities") or {}
+        py_ver = str(caps.get("python_version") or "")
+        cuda_ver = str(caps.get("cuda_version") or "")
+        inst_torch = str(caps.get("torch_version") or "")
+        if python_mm and not py_ver.startswith(python_mm + "."):
+            continue
+        if cuda and cuda_ver and cuda_ver != cuda:
+            continue
+        if torch_ver and inst_torch and _norm_version(inst_torch) != _norm_version(torch_ver):
+            continue
+        candidates.append((_version_key(_runtime_record_version(rec)), rec))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def _relocate_venv(folder: Path, old_prefix: str, new_prefix: str) -> None:
+    cfg = folder / "env" / "pyvenv.cfg"
+    if cfg.is_file() and old_prefix:
+        cfg.write_text(cfg.read_text(encoding="utf-8", errors="ignore").replace(old_prefix, new_prefix), encoding="utf-8")
+    py_link = folder / "env" / "bin" / "python"
+    bundled_matches = sorted((folder / "python").glob("*/bin/python3.*")) if (folder / "python").is_dir() else []
+    py_target = next(
+        (p for p in bundled_matches if re.fullmatch(r"python3\.\d+", p.name) and p.is_file() and not p.is_symlink()),
+        bundled_matches[0] if bundled_matches else None,
+    )
+    if py_target is not None:
+        if py_link.is_symlink() or py_link.exists():
+            py_link.unlink()
+        py_link.symlink_to(os.path.relpath(py_target, py_link.parent))
+    bin_dir = folder / "env" / "bin"
+    if bin_dir.is_dir() and old_prefix:
+        old_bytes = old_prefix.encode("utf-8")
+        new_bytes = new_prefix.encode("utf-8")
+        for script in bin_dir.iterdir():
+            if script.is_file() and not script.is_symlink() and script.stat().st_size < 1024 * 1024:
+                content = script.read_bytes()
+                if content.startswith(b"#!") and old_bytes in content:
+                    script.write_bytes(content.replace(old_bytes, new_bytes))
+
+
+def _service_env(state: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {
+        "PATH": f"{OPT_ROOT}:{OPT_ROOT / 'env/bin'}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "HOME": str(state),
+        "XDG_CACHE_HOME": str(state / ".cache"),
+        "UV_CACHE_DIR": str(state / ".cache" / "uv"),
+        "PYTHONNOUSERSITE": "1",
+    }
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _run_as_service_user(
+    cmd: list[str],
+    *,
+    state: Path,
+    cwd: Path | None = None,
+    extra_env: dict[str, str] | None = None,
+    timeout: int = 1800,
+) -> subprocess.CompletedProcess:
+    ids = _service_uid_gid()
+    kwargs: dict = {
+        "cwd": str(cwd) if cwd else None,
+        "env": _service_env(state, extra_env),
+        "capture_output": True,
+        "text": True,
+        "timeout": timeout,
+        "check": False,
+    }
+    if ids and os.geteuid() == 0:
+        kwargs["user"] = ids[0]
+        kwargs["group"] = ids[1]
+    return subprocess.run(cmd, **kwargs)
+
+
+def _smoke_test_runtime(python_path: Path, state: Path) -> str:
+    proc = _run_as_service_user(
+        [
+            str(python_path),
+            "-c",
+            "import torch, vllm; print('RUNTIME_OK=' + getattr(vllm, '__version__', 'unknown'))",
+        ],
+        state=state,
+        timeout=120,
+    )
+    marker = next(
+        (line[len("RUNTIME_OK=") :] for line in proc.stdout.splitlines() if line.startswith("RUNTIME_OK=")),
+        None,
+    )
+    if proc.returncode != 0 or marker is None:
+        detail = (proc.stderr or proc.stdout).strip()[-400:]
+        raise RuntimeError(f"1Cat-vLLM 自检失败 / Runtime smoke test failed: {detail}")
+    return marker
+
+
+def _read_installed_torch_pins(python_path: Path, state: Path) -> list[str]:
+    script = (
+        "import importlib.metadata as m, json; "
+        "out = []; "
+        "for n in ('torch', 'torchvision', 'torchaudio'):\n"
+        "  try: out.append(f'{n}=={m.version(n)}')\n"
+        "  except m.PackageNotFoundError: pass\n"
+        "print('PINS=' + json.dumps(out))"
+    )
+    proc = _run_as_service_user([str(python_path), "-c", script], state=state, timeout=45)
+    marker = next(
+        (line[len("PINS=") :] for line in proc.stdout.splitlines() if line.startswith("PINS=")),
+        None,
+    )
+    if proc.returncode == 0 and marker:
+        try:
+            return [str(x) for x in json.loads(marker) if str(x).strip()]
+        except ValueError:
+            pass
+    return []
+
+
+def _extract_wheel_torch_pins(wheel_paths: list[Path], cuda: str, fallback_torch: str) -> list[str]:
+    suffix = "cu" + cuda.replace(".", "")
+    pins: dict[str, str] = {}
+    for whl in wheel_paths:
+        try:
+            with zipfile.ZipFile(whl) as zf:
+                meta_names = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA")]
+                if not meta_names:
+                    continue
+                text = zf.read(meta_names[0]).decode("utf-8", errors="ignore")
+            for line in text.splitlines():
+                if not line.lower().startswith("requires-dist:"):
+                    continue
+                req = line.split(":", 1)[1].strip()
+                m = re.match(r"^(torch(?:vision|audio)?)\s*==\s*([0-9][0-9A-Za-z._+]*)", req, re.IGNORECASE)
+                if m:
+                    pkg = m.group(1).lower()
+                    ver = m.group(2).split("+", 1)[0]
+                    pins[pkg] = f"{pkg}=={ver}+{suffix}"
+        except Exception:
+            continue
+    if "torch" not in pins and fallback_torch:
+        pins["torch"] = f"torch=={_norm_version(fallback_torch)}+{suffix}"
+    return list(pins.values())
+
+
+def _find_uv_binary() -> str:
+    for candidate in (OPT_ROOT / "uv", OPT_ROOT / "env/bin/uv"):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    found = shutil.which("uv")
+    if not found:
+        raise RuntimeError("uv binary not found for runtime installation")
+    return found
+
+
+def _find_bundled_python(python_mm: str) -> Path:
+    base = OPT_ROOT / "python"
+    if base.is_dir():
+        for hit in sorted(base.glob(f"*/bin/python{python_mm}")):
+            if hit.is_file() and os.access(hit, os.X_OK):
+                return hit
+    raise RuntimeError(f"Bundled Python {python_mm} not found under {base}")
+
+
+def _write_pending_runtime_marker(
+    state: Path,
+    *,
+    rt: dict,
+    rt_ver: str,
+    rt_root: Path,
+    package_format: str,
+    assets_meta: list[dict] | None = None,
+) -> None:
+    marker = state / "updates" / "pending-runtime.json"
+    payload = {
+        "name": rt.get("name") or f"1Cat-vLLM {rt_ver}",
+        "version": str(rt["version"]),
+        "install_directory": str(rt_root),
+        "path": str(rt_root),
+        "package_format": package_format,
+        "cuda": rt.get("cuda") or "12.8",
+        "torch": rt.get("torch") or "",
+        "python": rt.get("python") or "3.12",
+        "notes": rt.get("notes") or "",
+        "installed_at": time.time(),
+    }
+    if assets_meta:
+        payload["release"] = {
+            "id": f"1cat-vllm-{rt_ver}",
+            "version": str(rt["version"]),
+            "url": rt.get("url") or "",
+            "sha256": rt.get("sha256") or "",
+            "cuda": rt.get("cuda") or "12.8",
+            "torch": rt.get("torch") or "",
+            "python": rt.get("python") or "3.12",
+            "assets": assets_meta,
+        }
+    atomic_json(marker, payload, owner_service=True, mode=0o644)
+
+
+def _commit_staged_runtime(staging: Path, rt_root: Path) -> None:
+    _chown_tree(staging)
+    old_aside: Path | None = None
+    if rt_root.exists():
+        old_aside = rt_root.parent / f".replaced-{rt_root.name}-{int(time.time())}"
+        rt_root.rename(old_aside)
+    try:
+        staging.rename(rt_root)
+    except Exception:
+        if old_aside and old_aside.exists() and not rt_root.exists():
+            old_aside.rename(rt_root)
+        raise
+    if old_aside and old_aside.exists():
+        shutil.rmtree(old_aside, ignore_errors=True)
+
+
+def _stage_wheel_runtime(
+    rt: dict,
     state: Path,
     op: str,
+    rt_ver: str,
+    rt_root: Path,
     set_status,
-) -> dict | None:
-    """Optionally download, verify, and unpack a signed 1Cat-vLLM runtime alongside Studio OTA."""
-    rt = manifest.get("runtime")
-    if not isinstance(rt, dict) or not rt.get("url") or not rt.get("sha256"):
-        return None
-    rt_ver = re.sub(r"[^A-Za-z0-9._+-]+", "-", str(rt.get("version") or "latest")).strip("-") or "latest"
-    rt_root = state / "runtimes" / f"onecat-vllm-{rt_ver}"
-    if rt_root.is_dir() and any(rt_root.iterdir()):
-        return {"version": rt["version"], "path": str(rt_root), "skipped": True}
+) -> dict:
+    primary_name = str(rt.get("filename") or urlsplit(rt["url"]).path.rsplit("/", 1)[-1] or f"1cat_vllm-{rt_ver}.whl")
+    assets = [
+        {
+            "name": primary_name,
+            "url": rt["url"],
+            "mirrors": rt.get("mirrors") or [],
+            "sha256": rt["sha256"],
+            "size": int(rt["size"]),
+        }
+    ]
+    for comp in rt.get("companion_assets") or []:
+        assets.append(
+            {
+                "name": str(comp["name"]),
+                "url": comp["url"],
+                "mirrors": comp.get("mirrors") or [],
+                "sha256": comp["sha256"],
+                "size": int(comp["size"]),
+            }
+        )
 
+    wheel_dir = state / "updates" / "runtime-wheels" / rt_ver
+    wheel_dir.mkdir(parents=True, exist_ok=True)
+    total_all = sum(a["size"] for a in assets)
+    done_before = 0
+    downloaded_paths: list[Path] = []
+    last_host = _host_label(assets[0]["url"])
+
+    for idx, asset in enumerate(assets):
+        target = wheel_dir / asset["name"]
+
+        def on_rt_progress(done: int, _total: int, bps: float, eta: int | None, source_host: str) -> None:
+            agg_done = done_before + done
+            pct = round((agg_done / total_all) * 100.0, 1) if total_all > 0 else 0.0
+            agg_eta = int((total_all - agg_done) / bps) if bps > 1 else eta
+            set_status(
+                "downloading_runtime",
+                ok=None,
+                detail=f"正在下载推理引擎 {rt.get('name') or rt_ver} ({idx + 1}/{len(assets)})",
+                downloaded_bytes=agg_done,
+                total_bytes=total_all,
+                bytes_per_second=round(bps, 1),
+                eta_seconds=agg_eta,
+                percent=pct,
+                source_host=source_host,
+            )
+
+        last_host = download_with_mirrors(asset, target, on_rt_progress)
+        if target.stat().st_size != asset["size"] or sha256_file(target) != asset["sha256"]:
+            target.unlink(missing_ok=True)
+            raise ValueError(f"推理引擎校验失败 / Runtime wheel checksum mismatch: {asset['name']}")
+        done_before += asset["size"]
+        downloaded_paths.append(target)
+
+    set_status("verifying", ok=None, detail=f"推理引擎 {rt_ver} 签名与校验通过", source_host=last_host, percent=100.0)
+    _chown_tree(wheel_dir)
+
+    uv_bin = _find_uv_binary()
+    python_mm = str(rt.get("python") or "3.12").strip()
+    cuda = str(rt.get("cuda") or "12.8").strip()
+    torch_ver = str(rt.get("torch") or "").strip()
+    staging = state / "runtimes" / f".staging-{rt_ver}-{op[:8]}"
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.parent.mkdir(parents=True, exist_ok=True)
+    _chown_service(staging.parent)
+
+    pypi_mirrors = [
+        "https://pypi.tuna.tsinghua.edu.cn/simple",
+        "https://mirrors.aliyun.com/pypi/simple",
+        "https://pypi.org/simple",
+    ]
+    cuda_tag = "cu" + cuda.replace(".", "")
+    torch_mirrors = [
+        f"https://mirrors.nju.edu.cn/pytorch/whl/{cuda_tag}",
+        f"https://download.pytorch.org/whl/{cuda_tag}",
+    ]
+
+    try:
+        clone_src = _find_cloneable_runtime(state, python_mm=python_mm, cuda=cuda, torch_ver=torch_ver)
+        built_via_clone = False
+        if clone_src is not None:
+            src_dir = Path(str(clone_src["install_directory"])).resolve()
+            set_status(
+                "installing_runtime",
+                ok=None,
+                detail=f"正在快速克隆依赖并部署 {rt.get('name') or rt_ver}",
+                source_host=last_host,
+                percent=100.0,
+            )
+            cp_proc = subprocess.run(
+                ["cp", "-a", "--reflink=auto", str(src_dir), str(staging)],
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=False,
+            )
+            if cp_proc.returncode != 0:
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)
+                subprocess.run(["cp", "-a", str(src_dir), str(staging)], check=True, timeout=600)
+            (staging / "onecat-runtime.json").unlink(missing_ok=True)
+            _relocate_venv(staging, str(src_dir), str(staging))
+            _chown_tree(staging)
+            staging_py = staging / "env" / "bin" / "python"
+            pins = _read_installed_torch_pins(staging_py, state)
+            if not pins:
+                pins = _extract_wheel_torch_pins(downloaded_paths, cuda, torch_ver)
+            constraints = staging / "torch-constraints.txt"
+            constraints.write_text("\n".join(pins) + "\n", encoding="utf-8")
+            _chown_service(constraints)
+
+            # Remove previous 1cat-vllm / vllm files in staging so deleted modules never linger.
+            _run_as_service_user(
+                [uv_bin, "pip", "uninstall", "--python", str(staging_py), "1cat-vllm", "vllm"],
+                state=state,
+                cwd=staging,
+                timeout=180,
+            )
+
+            # Try fully offline install first (seconds!), fall back to domestic PyPI mirrors if new deps were added.
+            install_base = [
+                uv_bin,
+                "pip",
+                "install",
+                "--python",
+                str(staging_py),
+                "--constraint",
+                str(constraints),
+                "--overrides",
+                str(constraints),
+                *[str(p) for p in downloaded_paths],
+            ]
+            res = _run_as_service_user([*install_base, "--offline"], state=state, cwd=staging, timeout=600)
+            if res.returncode != 0:
+                last_err = res.stderr or res.stdout
+                for mirror in pypi_mirrors:
+                    res = _run_as_service_user(
+                        [*install_base, "--index-url", mirror],
+                        state=state,
+                        cwd=staging,
+                        timeout=1200,
+                    )
+                    if res.returncode == 0:
+                        break
+                    last_err = res.stderr or res.stdout
+                if res.returncode != 0:
+                    raise RuntimeError("uv pip install failed: " + (last_err or "")[-400:])
+            built_via_clone = True
+
+        if not built_via_clone:
+            set_status(
+                "installing_runtime",
+                ok=None,
+                detail=f"正在创建独立推理环境 {rt.get('name') or rt_ver}",
+                source_host=last_host,
+                percent=100.0,
+            )
+            staging.mkdir(parents=True, exist_ok=True)
+            bundled_py = _find_bundled_python(python_mm).resolve()
+            bundled_dist = bundled_py.parents[1]
+            local_py_dist = staging / "python" / bundled_dist.name
+            local_py_dist.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(
+                bundled_dist,
+                local_py_dist,
+                symlinks=True,
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
+            _chown_tree(staging)
+            local_py = local_py_dist / "bin" / bundled_py.name
+            venv_res = _run_as_service_user(
+                [uv_bin, "venv", "--relocatable", "--allow-existing", "--python", str(local_py), str(staging / "env")],
+                state=state,
+                cwd=staging,
+                timeout=300,
+            )
+            if venv_res.returncode != 0:
+                raise RuntimeError("uv venv failed: " + (venv_res.stderr or venv_res.stdout)[-300:])
+            staging_py = staging / "env" / "bin" / "python"
+            pins = _extract_wheel_torch_pins(downloaded_paths, cuda, torch_ver or "2.10.0")
+            constraints = staging / "torch-constraints.txt"
+            constraints.write_text("\n".join(pins) + "\n", encoding="utf-8")
+            _chown_service(constraints)
+
+            torch_ok = False
+            last_err = ""
+            for t_mirror in torch_mirrors:
+                res = _run_as_service_user(
+                    [uv_bin, "pip", "install", "--python", str(staging_py), *pins, "--index-url", t_mirror],
+                    state=state,
+                    cwd=staging,
+                    timeout=1800,
+                )
+                if res.returncode == 0:
+                    torch_ok = True
+                    break
+                last_err = res.stderr or res.stdout
+            if not torch_ok:
+                raise RuntimeError("PyTorch install failed: " + last_err[-400:])
+
+            deps_ok = False
+            for p_mirror in pypi_mirrors:
+                res = _run_as_service_user(
+                    [
+                        uv_bin,
+                        "pip",
+                        "install",
+                        "--python",
+                        str(staging_py),
+                        "--constraint",
+                        str(constraints),
+                        "--overrides",
+                        str(constraints),
+                        *[str(p) for p in downloaded_paths],
+                        "--index-url",
+                        p_mirror,
+                    ],
+                    state=state,
+                    cwd=staging,
+                    timeout=1800,
+                )
+                if res.returncode == 0:
+                    deps_ok = True
+                    break
+                last_err = res.stderr or res.stdout
+            if not deps_ok:
+                raise RuntimeError("1Cat-vLLM wheel install failed: " + last_err[-400:])
+
+        set_status(
+            "installing_runtime",
+            ok=None,
+            detail=f"正在验证推理引擎 {rt.get('name') or rt_ver}",
+            source_host=last_host,
+            percent=100.0,
+        )
+        _smoke_test_runtime(staging / "env" / "bin" / "python", state)
+        _relocate_venv(staging, str(staging), str(rt_root))
+        _commit_staged_runtime(staging, rt_root)
+        _write_pending_runtime_marker(
+            state,
+            rt=rt,
+            rt_ver=rt_ver,
+            rt_root=rt_root,
+            package_format="wheel",
+            assets_meta=[{"name": a["name"], "url": a["url"], "sha256": a["sha256"], "bytes": a["size"]} for a in assets],
+        )
+        shutil.rmtree(wheel_dir, ignore_errors=True)
+        return {
+            "version": str(rt["version"]),
+            "name": rt.get("name") or f"1Cat-vLLM {rt_ver}",
+            "path": str(rt_root),
+            "package_format": "wheel",
+            "cloned": built_via_clone,
+            "skipped": False,
+        }
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def _stage_archive_runtime(
+    rt: dict,
+    state: Path,
+    op: str,
+    rt_ver: str,
+    rt_root: Path,
+    set_status,
+) -> dict:
     rt_archive = state / "updates" / f"onecat-runtime-{rt_ver}-{op[:8]}.tar.gz"
     rt_manifest = {
         "url": rt["url"],
@@ -390,42 +952,111 @@ def stage_bundled_runtime(
         rt_archive.unlink(missing_ok=True)
         raise ValueError("Bundled 1Cat-vLLM runtime checksum mismatch")
 
-    set_status("installing_runtime", ok=None, detail=f"正在部署推理引擎 {rt_ver}", source_host=source_host, percent=100.0)
+    set_status("installing_runtime", ok=None, detail=f"正在解压部署推理引擎 {rt_ver}", source_host=source_host, percent=100.0)
     staging = state / "runtimes" / f".staging-{rt_ver}-{op[:8]}"
     if staging.exists():
         shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True, exist_ok=True)
     try:
         with tarfile.open(rt_archive, mode="r:*") as tf:
+            staging_resolved = staging.resolve()
             for member in tf.getmembers():
                 dest = (staging / member.name).resolve()
-                if not dest.is_relative_to(staging.resolve()):
+                if not dest.is_relative_to(staging_resolved):
                     raise ValueError("Unsafe path in bundled runtime archive")
-            tf.extractall(staging)
-        if rt_root.exists():
-            shutil.rmtree(rt_root, ignore_errors=True)
-        staging.rename(rt_root)
-        for root_dir, dirs, files_list in os.walk(rt_root):
-            _chown_service(Path(root_dir))
-            for fn in files_list:
-                _chown_service(Path(root_dir) / fn)
-        marker = state / "updates" / "pending-runtime.json"
-        atomic_json(
-            marker,
-            {
-                "name": rt.get("name") or f"1Cat-vLLM {rt_ver}",
-                "version": str(rt["version"]),
-                "path": str(rt_root),
-                "installed_at": time.time(),
-            },
-            mode=0o644,
+                if member.isdev() or member.isfifo():
+                    raise ValueError("Special file in bundled runtime archive")
+                if member.issym() or member.islnk():
+                    link_target = (dest.parent / member.linkname).resolve() if not os.path.isabs(member.linkname) else Path(member.linkname).resolve()
+                    if not link_target.is_relative_to(staging_resolved):
+                        raise ValueError("Unsafe symlink in bundled runtime archive")
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(staging, filter="data")
+            else:
+                tf.extractall(staging)
+        rt_meta_file = staging / "onecat-runtime.json"
+        if rt_meta_file.is_file():
+            rt_meta = json.loads(rt_meta_file.read_text(encoding="utf-8"))
+            orig_prefix = str(rt_meta.get("original_prefix") or "")
+            if orig_prefix:
+                _relocate_venv(staging, orig_prefix, str(staging))
+        _chown_tree(staging)
+        staging_py = staging / "env" / "bin" / "python"
+        if staging_py.exists():
+            _smoke_test_runtime(staging_py, state)
+        _relocate_venv(staging, str(staging), str(rt_root))
+        if rt_meta_file.is_file():
+            rt_meta = json.loads(rt_meta_file.read_text(encoding="utf-8"))
+            rt_meta["original_prefix"] = str(rt_root)
+            atomic_json(rt_meta_file, rt_meta, owner_service=True, mode=0o644)
+        _commit_staged_runtime(staging, rt_root)
+        _write_pending_runtime_marker(
+            state,
+            rt=rt,
+            rt_ver=rt_ver,
+            rt_root=rt_root,
+            package_format="runtime-tar.gz",
         )
-        _chown_service(marker)
     finally:
         rt_archive.unlink(missing_ok=True)
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
-    return {"version": str(rt["version"]), "path": str(rt_root), "skipped": False}
+    return {
+        "version": str(rt["version"]),
+        "name": rt.get("name") or f"1Cat-vLLM {rt_ver}",
+        "path": str(rt_root),
+        "package_format": "runtime-tar.gz",
+        "skipped": False,
+    }
+
+
+def stage_bundled_runtime(
+    manifest: dict,
+    state: Path,
+    op: str,
+    set_status,
+) -> dict | None:
+    """Download, verify, and deploy a signed 1Cat-vLLM runtime alongside Studio OTA."""
+    rt = manifest.get("runtime")
+    if not isinstance(rt, dict) or not rt.get("url") or not rt.get("sha256"):
+        return None
+    rt_ver = re.sub(r"[^A-Za-z0-9._+-]+", "-", str(rt.get("version") or "latest")).strip("-") or "latest"
+
+    # Skip if an identical validated runtime version is already installed and healthy.
+    existing = _find_matching_installed_runtime(state, str(rt["version"]))
+    if existing is not None:
+        return {
+            "version": str(rt["version"]),
+            "name": rt.get("name") or existing.get("name") or f"1Cat-vLLM {rt_ver}",
+            "path": str(existing.get("install_directory") or existing.get("python_path") or ""),
+            "skipped": True,
+        }
+
+    rt_root = state / "runtimes" / f"onecat-vllm-{rt_ver}"
+    existing_py = rt_root / "env" / "bin" / "python"
+    if existing_py.exists():
+        try:
+            _smoke_test_runtime(existing_py, state)
+            _write_pending_runtime_marker(
+                state,
+                rt=rt,
+                rt_ver=rt_ver,
+                rt_root=rt_root,
+                package_format=str(rt.get("package_format") or "runtime-tar.gz"),
+            )
+            return {
+                "version": str(rt["version"]),
+                "name": rt.get("name") or f"1Cat-vLLM {rt_ver}",
+                "path": str(rt_root),
+                "skipped": False,
+            }
+        except Exception:
+            pass
+
+    pkg_fmt = str(rt.get("package_format") or "runtime-tar.gz")
+    if pkg_fmt == "wheel":
+        return _stage_wheel_runtime(rt, state, op, rt_ver, rt_root, set_status)
+    return _stage_archive_runtime(rt, state, op, rt_ver, rt_root, set_status)
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -545,17 +1176,26 @@ def cmd_run(args: argparse.Namespace) -> int:
             deb_target.unlink(missing_ok=True)
             if opt_backup.exists():
                 shutil.rmtree(opt_backup, ignore_errors=True)
+            rt_upgraded = rt_result if (rt_result and not rt_result.get("skipped")) else None
+            done_detail = (
+                f"Studio 与 {rt_upgraded['name']} 已同步升级，运行中模型保持在线"
+                if rt_upgraded
+                else "升级完成，推理服务保持在线"
+            )
             set_status(
                 "installed",
                 ok=True,
-                detail="升级完成，推理服务保持在线",
+                detail=done_detail,
                 source_host=source_host,
+                runtime_upgraded=rt_upgraded,
                 finished_at=time.time(),
                 percent=100.0,
             )
             return 0
 
         # 6. Automatic rollback on health failure
+        if rt_result and not rt_result.get("skipped"):
+            (state / "updates" / "pending-runtime.json").unlink(missing_ok=True)
         set_status("rolling_back", ok=None, detail="新版本健康检查超时，正在自动回滚至上一版本")
         rollback_detail = "新版本未通过健康检查，已自动回滚至 " + prev_version
         if last_good_deb.is_file():

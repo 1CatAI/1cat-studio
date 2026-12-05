@@ -17,7 +17,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 FORMAT = "onecat-studio-update-v1"  # Old package clients can bootstrap to the OTA client.
-UPDATER_VERSION = 1
+UPDATER_VERSION = 2
 KEYS = Path(__file__).with_name("data") / "update-keys.json"
 VERSION = re.compile(r"\d+\.\d+\.\d+-[a-f0-9]{10}\Z")
 
@@ -113,6 +113,12 @@ def verify(manifest: dict, keys: dict | None = None) -> dict:
             raise ValueError("Invalid bundled runtime metadata")
         if not isinstance(runtime.get("version"), str) or not runtime["version"].strip():
             raise ValueError("Bundled runtime version is required")
+        rt_fmt = runtime.get("package_format", "runtime-tar.gz")
+        if rt_fmt not in {"runtime-tar.gz", "wheel"}:
+            raise ValueError("Unsupported bundled runtime package format")
+        for opt_field in ("cuda", "torch", "python"):
+            if runtime.get(opt_field) is not None and not isinstance(runtime[opt_field], str):
+                raise ValueError(f"Invalid bundled runtime {opt_field}")
         if runtime.get("url"):
             validate_url(runtime["url"])
             if not re.fullmatch(r"[a-f0-9]{64}", str(runtime.get("sha256", ""))):
@@ -125,6 +131,26 @@ def verify(manifest: dict, keys: dict | None = None) -> dict:
                     raise ValueError("Invalid bundled runtime mirrors list")
                 for mirror_url in r_mirrors:
                     validate_url(mirror_url)
+        companions = runtime.get("companion_assets")
+        if companions is not None:
+            if not isinstance(companions, list):
+                raise ValueError("Invalid bundled runtime companion_assets")
+            for comp in companions:
+                if not isinstance(comp, dict):
+                    raise ValueError("Invalid bundled runtime companion asset")
+                if not isinstance(comp.get("name"), str) or not comp["name"].strip():
+                    raise ValueError("Bundled runtime companion asset name is required")
+                validate_url(comp.get("url", ""))
+                if not re.fullmatch(r"[a-f0-9]{64}", str(comp.get("sha256", ""))):
+                    raise ValueError("Bundled runtime companion asset SHA256 is required")
+                if type(comp.get("size")) is not int or comp["size"] <= 0:
+                    raise ValueError("Invalid bundled runtime companion asset size")
+                c_mirrors = comp.get("mirrors")
+                if c_mirrors is not None:
+                    if not isinstance(c_mirrors, list) or any(not isinstance(u, str) for u in c_mirrors):
+                        raise ValueError("Invalid companion asset mirrors list")
+                    for mirror_url in c_mirrors:
+                        validate_url(mirror_url)
     return manifest
 
 

@@ -45,6 +45,12 @@ type Status = {
   eta_seconds?: number | null;
   percent?: number;
   source_host?: string;
+  runtime_upgraded?: {
+    version: string;
+    name: string;
+    package_format?: string;
+    cloned?: boolean;
+  } | null;
   finished_at?: number;
 };
 
@@ -55,10 +61,17 @@ type Release = {
   runtime_update?: {
     name: string;
     version: string;
+    current_version?: string | null;
+    package_format?: string;
     size?: number | null;
     downloadable?: boolean;
     needs_upgrade?: boolean;
     notes?: string;
+  } | null;
+  runtime_restart_pending?: {
+    running_version: string;
+    ready_version: string;
+    ready_name: string;
   } | null;
   deployment: { mode: string; version?: string; sequence?: number };
   latest: string | null;
@@ -489,6 +502,17 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                   </p>
                 </div>
               </div>
+              {release?.runtime_restart_pending && (
+                <div className="oc-ota-runtime-pill" role="note">
+                  <Cpu size={14} aria-hidden="true" />
+                  <span>
+                    {t(
+                      `新版 ${release.runtime_restart_pending.ready_name} 已就绪（当前在线模型仍使用 v${release.runtime_restart_pending.running_version}，下次重启模型自动生效）`,
+                      `${release.runtime_restart_pending.ready_name} is ready (live model remains on v${release.runtime_restart_pending.running_version} until restarted)`,
+                    )}
+                  </span>
+                </div>
+              )}
               <div className="oc-ota-dual-actions">
                 <motion.button
                   type="button"
@@ -538,6 +562,25 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                 </div>
                 <span className="oc-ota-new-tag">{t("新版本", "New")}</span>
               </div>
+
+              {release?.runtime_update?.needs_upgrade && (
+                <div className="oc-ota-runtime-pill">
+                  <Cpu size={14} aria-hidden="true" />
+                  <span>
+                    <strong>{t("同步升级推理引擎", "Includes 1Cat-vLLM upgrade")}</strong>
+                    {" · "}
+                    {release.runtime_update.current_version
+                      ? `v${release.runtime_update.current_version} → v${release.runtime_update.version}`
+                      : release.runtime_update.name}
+                    {release.runtime_update.size
+                      ? ` · ${bytes(release.runtime_update.size)}`
+                      : ""}
+                    {release.runtime_update.notes
+                      ? ` · ${release.runtime_update.notes}`
+                      : ""}
+                  </span>
+                </div>
+              )}
 
               {(highlights.length > 0 || release?.notes) && (
                 <div className="oc-ota-brief-notes">
@@ -626,6 +669,8 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                           : ""}
                         {status?.source_host ? ` · ${status.source_host}` : ""}
                       </>
+                    ) : status?.detail && (stage === "installing_runtime" || stage === "verifying") ? (
+                      status.detail
                     ) : (
                       t(
                         "运行中的模型推理服务保持在线不中断",
@@ -704,10 +749,15 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                 <div>
                   <h3>{t("系统更新已完成", "Update complete")}</h3>
                   <p className="oc-ota-build-id">
-                    {t(
-                      `已平滑升级至 1Cat Studio ${shortVersion(status?.version)} · 运行中模型未中断`,
-                      `Upgraded to 1Cat Studio ${shortVersion(status?.version)} · Zero model downtime`,
-                    )}
+                    {status?.runtime_upgraded
+                      ? t(
+                          `已升级至 1Cat Studio ${shortVersion(status?.version)} 与 ${status.runtime_upgraded.name} · 运行中模型未中断`,
+                          `Upgraded to 1Cat Studio ${shortVersion(status?.version)} & ${status.runtime_upgraded.name} · Zero model downtime`,
+                        )
+                      : t(
+                          `已平滑升级至 1Cat Studio ${shortVersion(status?.version)} · 运行中模型未中断`,
+                          `Upgraded to 1Cat Studio ${shortVersion(status?.version)} · Zero model downtime`,
+                        )}
                   </p>
                 </div>
               </div>

@@ -26,7 +26,10 @@ REPOSITORY = "1CatAI/1Cat-vLLM"
 RELEASES_URL = f"https://github.com/{REPOSITORY}/releases"
 API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases"
 DEFAULT_RELEASE_PROXY = "https://ghfast.top"
-DEFAULT_MIRROR_CATALOG_URL = "http://211.154.19.149:8089/onecat/runtimes/index.json"
+DEFAULT_MIRROR_CATALOG_URL = "http://45.192.107.73:8089/onecat/runtimes/index.json"
+FALLBACK_MIRROR_CATALOG_URLS = (
+    "http://156.226.174.161:8089/onecat/runtimes/index.json",
+)
 MIRROR_CATALOG_FORMAT = "onecat-runtimes-v1"
 CACHE_SECONDS = 900
 RETRY_SECONDS = 60
@@ -71,6 +74,15 @@ def mirror_catalog_url() -> str:
     return validate_url(raw)
 
 
+def candidate_mirror_catalog_urls() -> list[str]:
+    primary = mirror_catalog_url()
+    if not primary:
+        return []
+    if "ONECAT_RUNTIME_CATALOG_URL" in os.environ:
+        return [primary]
+    return [primary, *[u for u in FALLBACK_MIRROR_CATALOG_URLS if u != primary]]
+
+
 def wheel_download_url(url: str) -> str:
     # Keep the official URL and SHA256 in the recipe. Only the transfer uses the proxy.
     proxy = os.environ.get("ONECAT_RUNTIME_RELEASE_PROXY", DEFAULT_RELEASE_PROXY).strip().rstrip("/")
@@ -92,11 +104,15 @@ def wheel_download_url(url: str) -> str:
 
 
 def wheel_download_urls(asset: dict) -> list[str]:
-    """Return ordered download URLs for an asset: domestic mirror -> proxy -> direct."""
+    """Return ordered download URLs for an asset: domestic mirrors -> proxy -> direct."""
     urls: list[str] = []
     mirror = str(asset.get("mirror_url") or "").strip()
     if mirror and mirror_asset_url(mirror, asset["name"]):
         urls.append(mirror)
+    for extra in asset.get("mirror_urls") or []:
+        extra_url = str(extra or "").strip()
+        if extra_url and extra_url not in urls and mirror_asset_url(extra_url, asset["name"]):
+            urls.append(extra_url)
     primary = wheel_download_url(asset["url"])
     if primary not in urls:
         urls.append(primary)
@@ -380,6 +396,12 @@ def verify_mirror_catalog(payload: dict, keys: dict | None = None) -> list[dict]
                 str(entry["mirror_url"]), entry["name"]
             ):
                 entry.pop("mirror_url", None)
+            if isinstance(entry.get("mirror_urls"), list):
+                entry["mirror_urls"] = [
+                    str(u)
+                    for u in entry["mirror_urls"]
+                    if isinstance(u, str) and mirror_asset_url(u, entry["name"])
+                ]
             clean_assets.append(entry)
         if not valid or not clean_assets:
             continue
@@ -405,19 +427,26 @@ def verify_mirror_catalog(payload: dict, keys: dict | None = None) -> list[dict]
 
 
 def fetch_mirror_releases() -> list[dict]:
-    url = mirror_catalog_url()
-    if not url:
+    urls = candidate_mirror_catalog_urls()
+    if not urls:
         raise ValueError("Domestic runtime catalog is disabled")
-    response = requests.get(
-        url,
-        headers={"User-Agent": "1Cat-Studio", "Cache-Control": "no-cache"},
-        timeout=(3, 8),
-    )
-    response.raise_for_status()
-    payload = response.json()
-    if not isinstance(payload, dict):
-        raise TypeError("Domestic runtime catalog is not a JSON object")
-    return verify_mirror_catalog(payload)
+    last_error: Exception | None = None
+    for url in urls:
+        try:
+            response = requests.get(
+                url,
+                headers={"User-Agent": "1Cat-Studio", "Cache-Control": "no-cache"},
+                timeout=(3, 8),
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise TypeError("Domestic runtime catalog is not a JSON object")
+            return verify_mirror_catalog(payload)
+        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+            last_error = exc
+            continue
+    raise last_error or ValueError("Domestic runtime catalog is unavailable")
 
 
 def fetch_github_releases() -> list[dict]:

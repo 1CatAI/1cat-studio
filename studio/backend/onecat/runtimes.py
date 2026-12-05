@@ -852,18 +852,45 @@ def export_runtime(job: Job):
     return {"download_path": str(target), "bytes": target.stat().st_size}
 
 
+def _migrate_managed_profiles_to_runtime(record: dict) -> list[str]:
+    """Point managed default presets to a newly installed OTA runtime without stopping active inference."""
+    from . import catalog
+
+    migrated: list[str] = []
+    for profile in db.all_records("profiles"):
+        source = profile.get("source")
+        if source not in {"catalog-default", "auto-default"}:
+            continue
+        if profile.get("runtime_id") == record["id"]:
+            continue
+        catalog_id = profile.get("catalog_id")
+        if catalog_id:
+            item = catalog.entry(catalog_id)
+            if item and not catalog.runtime_matches(item, record):
+                continue
+        updated = {**profile, "runtime_id": record["id"]}
+        db.put("profiles", profile["id"], updated)
+        migrated.append(profile["id"])
+    return migrated
+
+
 def register_staged_ota_runtime() -> dict | None:
     """Register a 1Cat-vLLM runtime staged by the unified Studio OTA updater.
 
     Never interrupts an active vLLM process: it relocates and registers the new
-    runtime as the default for subsequent model launches, then clears the marker.
+    runtime as the default for subsequent model launches, migrates managed default
+    presets to the new runtime, and clears the marker.
     """
     marker = state_root() / "updates" / "pending-runtime.json"
     if not marker.is_file():
         return None
     try:
         info = json.loads(marker.read_text(encoding="utf-8"))
-        folder = Path(info["install_directory"]).resolve()
+        raw_dir = info.get("install_directory") or info.get("path")
+        if not raw_dir:
+            marker.unlink(missing_ok=True)
+            return None
+        folder = Path(str(raw_dir)).resolve()
         if not folder.is_dir():
             marker.unlink(missing_ok=True)
             return None
@@ -873,7 +900,7 @@ def register_staged_ota_runtime() -> dict | None:
             if manifest.get("format") == "onecat-runtime-v1":
                 original = manifest.get("original_prefix") or ""
                 python_home = folder / manifest["python_home"]
-                if original and python_home.resolve().is_relative_to(folder):
+                if original and original != str(folder) and python_home.resolve().is_relative_to(folder):
                     cfg = folder / "env" / "pyvenv.cfg"
                     if cfg.is_file():
                         cfg.write_text(cfg.read_text().replace(original, str(folder)))
@@ -891,19 +918,21 @@ def register_staged_ota_runtime() -> dict | None:
             return None
         version = str(info.get("version") or "").strip()
         name = str(info.get("name") or (f"1Cat-vLLM {version}" if version else "1Cat-vLLM")).strip()
-        record = inspect_runtime(
-            {
-                "id": f"1cat-vllm-{version}" if version else db.uid(),
-                "name": name,
-                "python_path": str(python),
-                "environment": {},
-                "managed": True,
-                "install_directory": str(folder),
-            }
-        )
+        payload = {
+            "id": f"1cat-vllm-{version}" if version else db.uid(),
+            "name": name,
+            "python_path": str(python),
+            "environment": {},
+            "managed": True,
+            "install_directory": str(folder),
+        }
+        if isinstance(info.get("release"), dict):
+            payload["release"] = info["release"]
+        record = inspect_runtime(payload)
         settings = db.settings()
         settings["default_runtime_id"] = record["id"]
-        db.put("settings", "app", settings)
+        db.put("settings", "main", settings)
+        _migrate_managed_profiles_to_runtime(record)
         marker.unlink(missing_ok=True)
         return record
     except Exception:

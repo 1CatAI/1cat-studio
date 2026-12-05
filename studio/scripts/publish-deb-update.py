@@ -105,6 +105,9 @@ def publish_deb(
         sha = hashlib.file_digest(stream, "sha256").hexdigest()
 
     mirror_urls = [m.rstrip("/") + "/" + filename for m in (mirrors or []) if m.strip()]
+    has_downloadable_runtime = bool(
+        isinstance(runtime, dict) and runtime.get("url") and runtime.get("sha256")
+    )
     manifest = {
         "format": protocol.FORMAT,
         "package_format": "deb",
@@ -123,7 +126,7 @@ def publish_deb(
         "size": deb.stat().st_size,
         "unpacked_size": unpacked_size,
         "target": "linux-x86_64",
-        "min_updater": 1,
+        "min_updater": 2 if has_downloadable_runtime else 1,
         "key_id": key_id,
         "release_date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "notes": notes,
@@ -180,15 +183,40 @@ def main() -> None:
     parser.add_argument("--compatibility-note", default="")
     parser.add_argument("--runtime-version", default="")
     parser.add_argument("--runtime-name", default="")
-    parser.add_argument("--runtime-archive", type=Path)
+    parser.add_argument("--runtime-archive", type=Path, help="Full offline .onecat.tar.gz runtime bundle")
+    parser.add_argument("--runtime-wheel", type=Path, help="Lightweight 1cat_vllm-*.whl for fast unified OTA")
+    parser.add_argument(
+        "--runtime-companion-wheel",
+        type=Path,
+        action="append",
+        default=[],
+        help="Optional companion wheel (e.g. flash_attn_v100), repeatable",
+    )
+    parser.add_argument("--runtime-cuda", default="12.8")
+    parser.add_argument("--runtime-torch", default="2.10.0")
+    parser.add_argument("--runtime-python", default="3.12")
     parser.add_argument("--runtime-base-url", default="http://45.192.107.73:8089/onecat/runtime")
     parser.add_argument("--runtime-mirror", action="append", default=[])
+    parser.add_argument("--runtime-out", type=Path, help="Optional directory to stage runtime files for upload")
     parser.add_argument("--runtime-notes", default="")
     args = parser.parse_args()
 
     highlights = []
     if args.highlights_file:
         highlights = json.loads(args.highlights_file.read_text(encoding="utf-8"))
+
+    if args.runtime_archive and args.runtime_wheel:
+        raise SystemExit("Specify either --runtime-archive or --runtime-wheel, not both")
+
+    def _stage_runtime_file(src_path: Path) -> None:
+        if not args.runtime_out:
+            return
+        rt_out_dir = args.runtime_out.resolve()
+        rt_out_dir.mkdir(parents=True, exist_ok=True)
+        dst = rt_out_dir / src_path.name
+        if dst.resolve() != src_path.resolve():
+            shutil.copy2(src_path, dst)
+            os.chmod(dst, 0o644)
 
     runtime_payload = None
     if args.runtime_version:
@@ -197,10 +225,44 @@ def main() -> None:
             "version": args.runtime_version,
             "notes": args.runtime_notes,
         }
-        if args.runtime_archive:
+        if args.runtime_wheel:
+            whl_path = args.runtime_wheel.resolve()
+            with whl_path.open("rb") as rt_stream:
+                rt_sha = hashlib.file_digest(rt_stream, "sha256").hexdigest()
+            _stage_runtime_file(whl_path)
+            companions = []
+            for comp in args.runtime_companion_wheel:
+                comp_path = comp.resolve()
+                with comp_path.open("rb") as c_stream:
+                    comp_sha = hashlib.file_digest(c_stream, "sha256").hexdigest()
+                _stage_runtime_file(comp_path)
+                companions.append(
+                    {
+                        "name": comp_path.name,
+                        "url": args.runtime_base_url.rstrip("/") + "/" + comp_path.name,
+                        "mirrors": [m.rstrip("/") + "/" + comp_path.name for m in args.runtime_mirror if m.strip()],
+                        "sha256": comp_sha,
+                        "size": comp_path.stat().st_size,
+                    }
+                )
+            runtime_payload.update(
+                package_format="wheel",
+                filename=whl_path.name,
+                cuda=args.runtime_cuda,
+                torch=args.runtime_torch,
+                python=args.runtime_python,
+                url=args.runtime_base_url.rstrip("/") + "/" + whl_path.name,
+                mirrors=[m.rstrip("/") + "/" + whl_path.name for m in args.runtime_mirror if m.strip()],
+                sha256=rt_sha,
+                size=whl_path.stat().st_size,
+            )
+            if companions:
+                runtime_payload["companion_assets"] = companions
+        elif args.runtime_archive:
             rt_path = args.runtime_archive.resolve()
             with rt_path.open("rb") as rt_stream:
                 rt_sha = hashlib.file_digest(rt_stream, "sha256").hexdigest()
+            _stage_runtime_file(rt_path)
             runtime_payload.update(
                 package_format="runtime-tar.gz",
                 url=args.runtime_base_url.rstrip("/") + "/" + rt_path.name,
