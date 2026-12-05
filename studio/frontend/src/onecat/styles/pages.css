@@ -2653,6 +2653,19 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 .oc-agent-result-preview {
   flex-shrink: 0;
 }
+.oc-agent-result-toggle {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  background: transparent;
+}
+.oc-agent-result-toggle:hover {
+  color: var(--foreground);
+  background: var(--secondary);
+}
 .oc-agent-file-list button > span,
 .oc-agent-result .oc-agent-result-file > span {
   flex: 1;

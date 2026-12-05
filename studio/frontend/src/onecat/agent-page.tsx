@@ -39,7 +39,7 @@ import { Markdown } from "./markdown";
 import { PreviewBoundary } from "./preview-boundary";
 import { type Artifact, artifacts, fileArtifact, previewArtifact } from "./artifacts";
 import { MOTION, Phase, SPRING, useInterfaceMotion } from "./motion";
-import { activeAgent, reduceAgent, latestAgentAnswer, agentItemText, type AgentTask, type AgentItem, type Approval } from "./agent-state";
+import { activeAgent, reduceAgent, latestAgentAnswer, agentItemText, type AgentTask, type AgentFileChange, type AgentItem, type Approval } from "./agent-state";
 import { agentCommands, matchingAgentCommands, parseAgentCommand } from "./agent-commands";
 import { ModelPicker, ThinkingToggle, thinkingEffort, type ThinkingSupport, type ThinkingEffort } from "./model-controls";
 import { AgentStats, formatDuration } from "./agent-stats";
@@ -213,8 +213,81 @@ function useAgentTask(id?: string) {
   return { task: task?.id === id ? task : undefined, error, connected };
 }
 
-function refreshDataForFinish(update: { type: string; task?: AgentTask }) {
-  if (update.type === "snapshot" && !activeAgent(update.task?.state) && update.task?.settled !== false) refreshData();
+function refreshDataForFinish(update: { type: string; state?: string; settled?: boolean; task?: AgentTask }) {
+  if (
+    update.type === "changes" ||
+    (update.type === "snapshot" && !activeAgent(update.task?.state) && update.task?.settled !== false) ||
+    (update.type === "status" && !activeAgent(update.state) && update.settled !== false)
+  ) {
+    refreshData();
+  }
+}
+
+function summarizeAgentChanges(changes?: AgentFileChange[]): AgentFileChange[] {
+  if (!changes?.length) return [];
+  const collapsed: AgentFileChange[] = [];
+  const loose: AgentFileChange[] = [];
+  const byDirAndKind = new Map<string, AgentFileChange[]>();
+  for (const ch of changes) {
+    if (ch.collapsed || ch.is_dir) {
+      collapsed.push(ch);
+      continue;
+    }
+    const slash = ch.path.indexOf("/");
+    if (slash > 0 && (ch.kind === "added" || ch.kind === "deleted")) {
+      const top = ch.path.slice(0, slash);
+      const key = `${ch.kind}:${top}`;
+      const list = byDirAndKind.get(key);
+      if (list) list.push(ch);
+      else byDirAndKind.set(key, [ch]);
+    } else {
+      loose.push(ch);
+    }
+  }
+  const result: AgentFileChange[] = [...collapsed];
+  for (const [key, list] of byDirAndKind.entries()) {
+    const [kind, top] = key.split(":", 2);
+    if (list.length >= 15) {
+      result.push({
+        path: `${top}/`,
+        kind,
+        is_dir: true,
+        collapsed: true,
+        file_count: list.length,
+        count_capped: list.length >= 2000,
+        reason: kind === "added" ? "bulk_dir" : "bulk_delete",
+      });
+    } else {
+      loose.push(...list);
+    }
+  }
+  return [...result, ...loose];
+}
+
+function formatChangeLabel(change: AgentFileChange, t: (zh: string, en: string) => string): string {
+  if (change.collapsed || change.is_dir) {
+    const count = change.file_count ?? 0;
+    const countText = count > 0 ? `${count.toLocaleString()}${change.count_capped ? "+" : ""}` : "";
+    if (change.reason === "cloned_repo") {
+      return countText ? t(`拉取仓库 · ${countText} 个文件`, `Cloned repo · ${countText} files`) : t("拉取仓库", "Cloned repo");
+    }
+    if (change.reason === "removed_repo") {
+      return countText ? t(`移除仓库 · ${countText} 个文件`, `Removed repo · ${countText} files`) : t("移除仓库", "Removed repo");
+    }
+    if (change.reason === "bulk_dir") {
+      return countText ? t(`批量新增 · ${countText} 个文件`, `Bulk added · ${countText} files`) : t("批量新增", "Bulk added");
+    }
+    if (change.reason === "bulk_delete") {
+      return countText ? t(`批量删除 · ${countText} 个文件`, `Bulk deleted · ${countText} files`) : t("批量删除", "Bulk deleted");
+    }
+    if (change.reason === "bulk_files") {
+      return change.kind === "deleted"
+        ? t(`其余 ${countText} 个已删除文件`, `${countText} more deleted files`)
+        : t(`其余 ${countText} 个新增文件`, `${countText} more added files`);
+    }
+    return change.kind === "deleted" ? t("删除目录", "Deleted folder") : t("新增目录", "Added folder");
+  }
+  return change.kind === "added" ? t("新增", "Added") : change.kind === "deleted" ? t("删除", "Deleted") : t("修改", "Modified");
 }
 
 function label(state: string, t: (zh: string, en: string) => string) {
@@ -521,6 +594,19 @@ export function AgentPage() {
   const scroll = useRef<HTMLDivElement>(null);
   const bottom = useRef(true);
   const [following, setFollowing] = useState(true);
+  const [showAllChanges, setShowAllChanges] = useState(false);
+  const wasRunningRef = useRef(false);
+  useEffect(() => {
+    if (wasRunningRef.current && !running) {
+      refreshData();
+    }
+    wasRunningRef.current = running;
+  }, [running]);
+  const summarizedChanges = useMemo(() => summarizeAgentChanges(task?.changes), [task?.changes]);
+  const visibleChanges = useMemo(
+    () => (showAllChanges ? summarizedChanges : summarizedChanges.slice(0, 12)),
+    [summarizedChanges, showAllChanges],
+  );
   const closePreview = useCallback(() => {
     previewOrigin.current = null;
     setPreview(undefined);
@@ -534,6 +620,7 @@ export function AgentPage() {
   useEffect(() => {
     setPanel(null);
     setFilePath("");
+    setShowAllChanges(false);
     previewOrigin.current = null;
     setPreview(undefined);
     setError("");
@@ -1246,7 +1333,7 @@ export function AgentPage() {
               )}
             </AnimatePresence>
 
-            {!!task?.changes?.length && !running && (
+            {!!summarizedChanges.length && !running && (
               <motion.div
                 className="oc-agent-result"
                 initial={enabled ? { opacity: 0, y: 8 } : false}
@@ -1254,36 +1341,48 @@ export function AgentPage() {
                 transition={enabled ? SPRING.fluid : { duration: 0 }}
               >
                 <strong>{t("本轮文件修改", "Files changed this turn")}</strong>
-                {task.changes.map((change) => (
-                  <div className="oc-agent-result-row" key={change.path}>
-                    <button
-                      type="button"
-                      className="oc-agent-result-file"
-                      onClick={() => {
-                        setPanel(change.kind === "deleted" ? "diff" : "files");
-                        setPreview(undefined);
-                        setFilePath(change.path);
-                      }}
-                    >
-                      <FileCode size={15} />
-                      <span>{change.path}</span>
-                      <small>
-                        {change.kind === "added" ? t("新增", "Added") : change.kind === "deleted" ? t("删除", "Deleted") : t("修改", "Modified")}
-                      </small>
-                    </button>
-                    {change.kind !== "deleted" && directPreviewable(change.path) && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        className="oc-agent-result-preview"
-                        onClick={() => void previewProjectFile(change.path)}
+                {visibleChanges.map((change) => {
+                  const isFolder = Boolean(change.collapsed || change.is_dir);
+                  return (
+                    <div className="oc-agent-result-row" key={`${change.kind}:${change.path}`}>
+                      <button
+                        type="button"
+                        className="oc-agent-result-file"
+                        onClick={() => {
+                          setPanel(change.kind === "deleted" ? "diff" : "files");
+                          setPreview(undefined);
+                          setFilePath(isFolder ? "" : change.path);
+                        }}
                       >
-                        <Play size={13} />
-                        {t("预览", "Preview")}
-                      </Button>
-                    )}
-                  </div>
-                ))}
+                        {isFolder ? <FolderOpen size={15} /> : <FileCode size={15} />}
+                        <span>{change.path}</span>
+                        <small>{formatChangeLabel(change, t)}</small>
+                      </button>
+                      {!isFolder && change.kind !== "deleted" && directPreviewable(change.path) && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="oc-agent-result-preview"
+                          onClick={() => void previewProjectFile(change.path)}
+                        >
+                          <Play size={13} />
+                          {t("预览", "Preview")}
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })}
+                {summarizedChanges.length > 12 && (
+                  <button
+                    type="button"
+                    className="oc-agent-result-toggle"
+                    onClick={() => setShowAllChanges((prev) => !prev)}
+                  >
+                    {showAllChanges
+                      ? t("收起文件列表", "Collapse file list")
+                      : t(`展开其余 ${summarizedChanges.length - 12} 项`, `Show ${summarizedChanges.length - 12} more`)}
+                  </button>
+                )}
               </motion.div>
             )}
 

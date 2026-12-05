@@ -440,5 +440,78 @@ def test_arch_based_dflash2_and_weight_based_mtp_detection(tmp_path):
     assert family_mtp(runtime, stripped) is None
 
 
+def test_file_changes_collapses_cloned_repo_and_keeps_explicit_config(tmp_path, monkeypatch):
+    import os
+    import shutil
+
+    from onecat import db
+
+    monkeypatch.setenv("ONECAT_STUDIO_HOME", str(tmp_path))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "existing.html").write_text("<h1>ok</h1>", encoding="utf-8")
+    db.put("agent_projects", "p-clone", {"id": "p-clone", "name": "Demo", "path": str(ws)})
+
+    # Turn 1: agent runs `git clone ... autoclip` (25 files) and `cd .../autoclip && cp env.example .env`
+    record = {"id": "t-clone", "project_id": "p-clone", "current_turn": "t1", "items": []}
+    run = tasks.Run(record, {"id": "p-clone", "path": str(ws)}, "deploy autoclip")
+    run.snapshot_files()
+    repo_dir = ws / "autoclip"
+    (repo_dir / ".git").mkdir(parents=True)
+    (repo_dir / "env.example").write_text("PORT=8000\n", encoding="utf-8")
+    for i in range(25):
+        (repo_dir / f"src_{i:02d}.py").write_text(f"x = {i}\n", encoding="utf-8")
+    (repo_dir / ".env").write_text("PORT=8000\n", encoding="utf-8")
+    run.record_touched_input(
+        {"command": f"cd {repo_dir} && cp env.example .env && mkdir -p data"},
+        tool_name="bash",
+    )
+
+    res1 = run.file_changes()
+    assert len(res1["changes"]) == 2
+    folder_entry = next(c for c in res1["changes"] if c["path"] == "autoclip/")
+    assert folder_entry["kind"] == "added"
+    assert folder_entry["collapsed"] is True
+    assert folder_entry["is_dir"] is True
+    assert folder_entry["reason"] == "cloned_repo"
+    assert folder_entry["file_count"] == 27
+    env_entry = next(c for c in res1["changes"] if c["path"] == "autoclip/.env")
+    assert env_entry["kind"] == "added"
+    assert not env_entry.get("collapsed")
+
+    # Turn 2: user asks agent to delete autoclip -> collapses into ONE removed_repo entry, not 27 rows!
+    run.snapshot_files()
+    shutil.rmtree(repo_dir)
+    res2 = run.file_changes()
+    assert len(res2["changes"]) == 1
+    removed = res2["changes"][0]
+    assert removed["path"] == "autoclip/"
+    assert removed["kind"] == "deleted"
+    assert removed["collapsed"] is True
+    assert removed["reason"] == "removed_repo"
+    assert removed["file_count"] == 27
+    assert res2["files_truncated"] is False
+
+    # Turn 3: huge (>2,000 files) workspace where deleting files shifts older files into the 2,000-file window
+    huge = tmp_path / "huge-ws"
+    huge.mkdir()
+    old_ts = 1_700_000_000.0
+    for i in range(2020):
+        f = huge / f"f_{i:04d}.txt"
+        f.write_text("x", encoding="utf-8")
+        os.utime(f, (old_ts, old_ts))
+    db.put("agent_projects", "p-huge", {"id": "p-huge", "name": "Huge", "path": str(huge)})
+    run_huge = tasks.Run({"id": "t-huge", "project_id": "p-huge", "items": []}, {"id": "p-huge", "path": str(huge)}, "rm")
+    run_huge.snapshot_files()
+    assert run_huge.baseline_truncated is True
+    # Delete first 5 files -> f_2000..f_2004 shift into the first 2,000 items, but MUST NOT appear as "added"!
+    for i in range(5):
+        (huge / f"f_{i:04d}.txt").unlink()
+    res3 = run_huge.file_changes()
+    assert all(c["kind"] == "deleted" for c in res3["changes"])
+    assert len(res3["changes"]) == 5
+
+
+
 
 

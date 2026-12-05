@@ -1245,12 +1245,57 @@ class Run:
             workers.pop(self.record["id"], None)
             runs.pop(self.record["id"], None)
 
-    def _normalize_workspace_path(self, candidate: str) -> str | None:
+    _READ_ONLY_TOOLS = {
+        "read",
+        "read_file",
+        "view",
+        "view_file",
+        "glob",
+        "grep",
+        "search",
+        "find",
+        "ls",
+        "list_dir",
+        "web_fetch",
+        "web_search",
+    }
+    _BULK_DIR_THRESHOLD = 15
+    _CLONED_REPO_THRESHOLD = 5
+    _MAX_LOOSE_CHANGES = 40
+
+    @staticmethod
+    def _count_dir_files(directory: Path, limit: int = 10000) -> tuple[int, bool]:
+        """Count regular non-excluded files under directory up to limit."""
+        count = 0
+        stack = [directory]
+        while stack:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        if entry.name in projects.EXCLUDED:
+                            continue
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                stack.append(Path(entry.path))
+                            elif entry.is_file(follow_symlinks=False):
+                                count += 1
+                                if count >= limit:
+                                    return count, True
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+        return count, False
+
+    def _normalize_workspace_path(self, candidate: str, *, base_rel: str = "") -> str | None:
         raw = candidate.strip().strip("`'\"()[]<>,;:")
-        if not raw or "://" in raw:
+        if not raw or "://" in raw or raw.startswith("-"):
             return None
-        ws_root = projects.root(self.project["id"]).resolve()
         try:
+            ws_root = projects.root(self.project["id"]).resolve()
             p = Path(raw)
             if p.is_absolute():
                 rel = p.resolve().relative_to(ws_root).as_posix()
@@ -1258,15 +1303,44 @@ class Run:
                 rel = raw
                 while rel.startswith("./"):
                     rel = rel[2:]
+                if base_rel and not rel.startswith(base_rel + "/") and rel != base_rel:
+                    rel = f"{base_rel}/{rel}"
             if not rel:
                 return None
             return "/".join(projects.parts(rel))
-        except (ValueError, OSError):
+        except (HTTPException, ValueError, OSError):
             return None
 
-    def record_touched_input(self, raw_input) -> None:
+    def _detect_command_base_rel(self, command: str) -> str:
+        match = re.search(r"(?:^|[;&|]\s*)cd\s+(['\"]?)([^;&|\n'\"]+)\1", command)
+        if not match:
+            return ""
+        raw_dir = match.group(2).strip()
+        if not raw_dir:
+            return ""
+        try:
+            ws_root = projects.root(self.project["id"]).resolve()
+            p = Path(raw_dir)
+            if p.is_absolute():
+                resolved = p.resolve()
+                if resolved == ws_root:
+                    return ""
+                rel = resolved.relative_to(ws_root).as_posix()
+            else:
+                rel = raw_dir.strip("/")
+                while rel.startswith("./"):
+                    rel = rel[2:]
+            return "/".join(projects.parts(rel)) if rel else ""
+        except (HTTPException, ValueError, OSError):
+            return ""
+
+    def record_touched_input(self, raw_input, *, tool_name: str | None = None) -> None:
         if not hasattr(self, "touched_paths"):
             self.touched_paths = set()
+        if not hasattr(self, "direct_edited_paths"):
+            self.direct_edited_paths = set()
+        tool_key = (tool_name or "").strip().lower()
+        is_read_only = tool_key in self._READ_ONLY_TOOLS
         if isinstance(raw_input, dict):
             for key in ("file_path", "path", "target_file", "destination", "output_path"):
                 val = raw_input.get(key)
@@ -1274,13 +1348,31 @@ class Run:
                     norm = self._normalize_workspace_path(val)
                     if norm:
                         self.touched_paths.add(norm)
+                        if not is_read_only:
+                            self.direct_edited_paths.add(norm)
             for key in ("command", "cmd", "script"):
                 val = raw_input.get(key)
                 if isinstance(val, str):
+                    base_rel = self._detect_command_base_rel(val)
                     for match in re.findall(r"[\w./-]+\.(?:html?|svg|jsx|tsx|css|js|ts|py|md|json)\b", val):
-                        norm = self._normalize_workspace_path(match)
+                        norm = self._normalize_workspace_path(match, base_rel=base_rel)
                         if norm:
                             self.touched_paths.add(norm)
+                    # Detect explicit file creation/config edits inside shell commands (e.g. `cp env.example .env`, `> foo.yml`).
+                    shell_write_patterns = (
+                        r"(?:^|[;&|]\s*)(?:cp|mv)\s+(?:-[a-zA-Z]+\s+)*\S+\s+(['\"]?)([^\s;&|'\"]+)\1",
+                        r"(?:>>?|\btee\s+(?:-a\s+)?)\s*(['\"]?)([^\s;&|'\"]+)\1",
+                        r"(?:^|[;&|]\s*)touch\s+(['\"]?)([^\s;&|'\"]+)\1",
+                    )
+                    for pattern in shell_write_patterns:
+                        for m in re.finditer(pattern, val):
+                            target = m.group(2)
+                            if target in {"/dev/null", "&1", "&2"} or target.startswith("/tmp/"):
+                                continue
+                            norm = self._normalize_workspace_path(target, base_rel=base_rel)
+                            if norm:
+                                self.touched_paths.add(norm)
+                                self.direct_edited_paths.add(norm)
 
     def _collect_turn_candidate_paths(self) -> set[str]:
         candidates = set(getattr(self, "touched_paths", set()))
@@ -1303,9 +1395,40 @@ class Run:
                         candidates.add(norm)
         return candidates
 
+    def _collect_direct_edited_paths(self) -> set[str]:
+        direct = set(getattr(self, "direct_edited_paths", set()))
+        turn = self.record.get("current_turn")
+        turn_prefix = f"dsh:{turn}:" if turn else None
+        for item in self.record.get("items", []):
+            if turn_prefix and not str(item.get("id", "")).startswith(turn_prefix):
+                continue
+            if item.get("type") == "fileChange":
+                for ch in item.get("changes") or []:
+                    if isinstance(ch, dict) and isinstance(ch.get("path"), str):
+                        norm = self._normalize_workspace_path(ch["path"])
+                        if norm:
+                            direct.add(norm)
+        return direct
+
     def snapshot_files(self):
         self.turn_started_at = time.time()
         self.touched_paths = set()
+        self.direct_edited_paths = set()
+        ws_root = projects.root(self.project["id"])
+        top_dirs: dict[str, bool] = {}
+        try:
+            with os.scandir(ws_root) as it:
+                for entry in it:
+                    if entry.name in projects.EXCLUDED:
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            top_dirs[entry.name] = os.path.exists(os.path.join(entry.path, ".git"))
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        self.baseline_top_dirs = top_dirs
         listing = projects.files(self.project["id"])
         baseline = {}
         budget = 16 * 1024 * 1024
@@ -1324,16 +1447,20 @@ class Run:
         import difflib
 
         baseline = getattr(self, "baseline", {})
+        baseline_truncated = bool(getattr(self, "baseline_truncated", False))
+        baseline_metadata = getattr(self, "baseline_metadata", {})
+        baseline_top_dirs = getattr(self, "baseline_top_dirs", {})
         listing = projects.files(self.project["id"])
         current = {f["path"]: f for f in listing["items"]}
         turn_started = float(getattr(self, "turn_started_at", 0.0) or 0.0)
         ws_root = projects.root(self.project["id"])
+        direct_edited = self._collect_direct_edited_paths()
         # Even when a large workspace exceeds the 2,000-file walk cap, verify any
         # files directly written or referenced during this turn so they still show up
         # in "Files changed this turn" and can be previewed with one click.
         verified_extra: set[str] = set()
-        if listing["truncated"] or getattr(self, "baseline_truncated", False):
-            for rel in self._collect_turn_candidate_paths():
+        if listing["truncated"] or baseline_truncated:
+            for rel in self._collect_turn_candidate_paths() | direct_edited:
                 if rel in current:
                     if current[rel]["modified"] >= turn_started - 2.0:
                         verified_extra.add(rel)
@@ -1346,40 +1473,151 @@ class Run:
                         verified_extra.add(rel)
                 except OSError:
                     continue
-        changes, diffs, budget = [], [], 1024 * 1024
+
+        raw_added: list[str] = []
+        raw_deleted: list[str] = []
+        raw_modified: list[str] = []
         for path in sorted(set(baseline) | set(current)):
-            if path not in verified_extra and (
-                (path not in current and listing["truncated"])
-                or (path not in baseline and getattr(self, "baseline_truncated", False))
-            ):
-                continue  # An omitted file is not evidence of addition/deletion.
+            in_base = path in baseline
+            in_cur = path in current
+            if in_base and not in_cur:
+                if listing["truncated"] and path not in verified_extra:
+                    # Only report a missing baseline file as deleted when it is truly gone on disk.
+                    if os.path.lexists(ws_root / path):
+                        continue
+                raw_deleted.append(path)
+                continue
+            if not in_base and in_cur:
+                if baseline_truncated:
+                    # Avoid false-positive "added" when deleting other files shifts older files into the 2,000-file window.
+                    if path not in verified_extra:
+                        continue
+                    if turn_started > 0 and current[path]["modified"] < turn_started - 2.0:
+                        continue
+                raw_added.append(path)
+                continue
+            # Present in both baseline and current — check whether content/metadata actually changed.
+            before = baseline.get(path)
+            meta = (current[path]["bytes"], current[path]["modified"])
+            if before is None and baseline_metadata.get(path) == meta:
+                continue
+            if baseline_metadata.get(path) == meta and before is not None:
+                continue
+            after = None
+            if current[path]["bytes"] <= 1024 * 1024:
+                after = projects.read(self.project["id"], path).decode("utf-8", errors="replace")
+            if before == after and (before is not None or baseline_metadata.get(path) == meta):
+                continue
+            raw_modified.append(path)
+
+        # Collapse newly cloned repos and bulk directory additions/deletions so pulling a repo
+        # or deleting a large folder produces a single clean summary entry instead of flooding 2,000 rows.
+        collapsed_entries: list[dict] = []
+        individual_added: list[str] = []
+        added_by_top: dict[str, list[str]] = {}
+        for path in raw_added:
+            if "/" in path:
+                top = path.split("/", 1)[0]
+                added_by_top.setdefault(top, []).append(path)
+            else:
+                individual_added.append(path)
+        for top, group in sorted(added_by_top.items()):
+            explicit = [p for p in group if p in direct_edited]
+            bulk = [p for p in group if p not in direct_edited]
+            is_new_repo = os.path.exists(ws_root / top / ".git") and not baseline_top_dirs.get(top, False)
+            if (is_new_repo and len(bulk) >= self._CLONED_REPO_THRESHOLD) or len(bulk) >= self._BULK_DIR_THRESHOLD:
+                real_count, capped = self._count_dir_files(ws_root / top)
+                collapsed_entries.append(
+                    {
+                        "path": f"{top}/",
+                        "kind": "added",
+                        "is_dir": True,
+                        "collapsed": True,
+                        "file_count": max(real_count, len(group)),
+                        "count_capped": capped,
+                        "reason": "cloned_repo" if is_new_repo else "bulk_dir",
+                    }
+                )
+                individual_added.extend(explicit)
+            else:
+                individual_added.extend(group)
+
+        individual_deleted: list[str] = []
+        deleted_by_top: dict[str, list[str]] = {}
+        for path in raw_deleted:
+            if "/" in path:
+                top = path.split("/", 1)[0]
+                deleted_by_top.setdefault(top, []).append(path)
+            else:
+                individual_deleted.append(path)
+        for top, group in sorted(deleted_by_top.items()):
+            had_git = bool(baseline_top_dirs.get(top, False))
+            dir_gone = not os.path.lexists(ws_root / top)
+            if (had_git and dir_gone and len(group) >= self._CLONED_REPO_THRESHOLD) or len(group) >= self._BULK_DIR_THRESHOLD:
+                collapsed_entries.append(
+                    {
+                        "path": f"{top}/",
+                        "kind": "deleted",
+                        "is_dir": True,
+                        "collapsed": True,
+                        "file_count": len(group),
+                        "count_capped": baseline_truncated,
+                        "reason": "removed_repo" if (had_git and dir_gone) else "bulk_delete",
+                    }
+                )
+            else:
+                individual_deleted.extend(group)
+
+        # Safety cap if dozens of loose files were added/deleted directly in the workspace root.
+        if len(individual_added) > self._MAX_LOOSE_CHANGES:
+            explicit_root = [p for p in individual_added if p in direct_edited]
+            other_root = [p for p in individual_added if p not in direct_edited]
+            keep = max(0, 20 - len(explicit_root))
+            overflow = other_root[keep:]
+            individual_added = sorted(set(explicit_root + other_root[:keep]))
+            if overflow:
+                collapsed_entries.append(
+                    {
+                        "path": "./",
+                        "kind": "added",
+                        "is_dir": True,
+                        "collapsed": True,
+                        "file_count": len(overflow),
+                        "count_capped": bool(listing["truncated"]),
+                        "reason": "bulk_files",
+                    }
+                )
+        if len(individual_deleted) > self._MAX_LOOSE_CHANGES:
+            overflow = individual_deleted[20:]
+            individual_deleted = individual_deleted[:20]
+            collapsed_entries.append(
+                {
+                    "path": "./",
+                    "kind": "deleted",
+                    "is_dir": True,
+                    "collapsed": True,
+                    "file_count": len(overflow),
+                    "count_capped": baseline_truncated,
+                    "reason": "bulk_files",
+                }
+            )
+
+        individual_items: list[tuple[str, str]] = (
+            [(p, "added") for p in sorted(set(individual_added))]
+            + [(p, "modified") for p in sorted(set(raw_modified))]
+            + [(p, "deleted") for p in sorted(set(individual_deleted))]
+        )
+        individual_items.sort(key=lambda item: item[0])
+
+        changes: list[dict] = list(collapsed_entries)
+        diffs: list[str] = []
+        budget = 1024 * 1024
+        for path, kind in individual_items:
+            changes.append({"path": path, "kind": kind})
             before = baseline.get(path)
             after = None
-            if (
-                path in baseline
-                and path in current
-                and before is None
-                and getattr(self, "baseline_metadata", {}).get(path)
-                == (current[path]["bytes"], current[path]["modified"])
-            ):
-                continue
-            if path in current and current[path]["bytes"] <= 1024 * 1024:
+            if kind != "deleted" and path in current and current[path]["bytes"] <= 1024 * 1024:
                 after = projects.read(self.project["id"], path).decode("utf-8", errors="replace")
-            if path in baseline and path in current and before == after:
-                metadata = (current[path]["bytes"], current[path]["modified"])
-                if (
-                    before is not None
-                    or getattr(self, "baseline_metadata", {}).get(path) == metadata
-                ):
-                    continue
-            kind = (
-                "added"
-                if path not in baseline
-                else "deleted"
-                if path not in current
-                else "modified"
-            )
-            changes.append({"path": path, "kind": kind})
             if budget > 0 and (before is not None or after is not None):
                 diff = "".join(
                     difflib.unified_diff(
@@ -1394,7 +1632,7 @@ class Run:
         return {
             "changes": changes,
             "diff": "\n".join(diffs),
-            "files_truncated": listing["truncated"] or getattr(self, "baseline_truncated", False),
+            "files_truncated": bool(listing["truncated"]),
         }
 
 
@@ -1965,7 +2203,7 @@ class DshRun(Run):
             item_id = f"dsh:{turn}:tool:{call_id}"
             title = str(update.get("title") or "tool")
             raw_input = update.get("rawInput")
-            self.record_touched_input(raw_input)
+            self.record_touched_input(raw_input, tool_name=title)
             command_label = _format_dsh_tool_label(title, raw_input)
             item = self.item(item_id)
             if item is None:

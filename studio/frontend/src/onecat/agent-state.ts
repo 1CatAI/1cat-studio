@@ -17,13 +17,22 @@ export type Approval = {
   params: { command?: string; reason?: string; grantRoot?: string;
     questions?: { id: string; question: string; options?: { label: string; description: string }[] }[] };
 };
+export type AgentFileChange = {
+  path: string;
+  kind: string;
+  is_dir?: boolean;
+  collapsed?: boolean;
+  file_count?: number;
+  count_capped?: boolean;
+  reason?: string;
+};
 export type AgentTask = {
   id: string; project_id: string; title: string; state: string; model: string;
   created_at: number; updated_at: number; elapsed_s: number; error?: string;
   items: AgentItem[]; approvals: Approval[]; model_calls: number;
   usage: { input_tokens: number; output_tokens: number; cached_tokens: number;
     missing_calls: number; cache_missing_calls: number };
-  diff?: string; changes?: { path: string; kind: string }[];
+  diff?: string; changes?: AgentFileChange[];
   file_error?: string;
   files_truncated?: boolean;
   settled?: boolean;
