@@ -7,7 +7,7 @@ import os
 import signal
 from pathlib import Path
 
-from onecat import db, engine, runtime_environment
+from onecat import db, engine, models, runtime_environment
 
 
 def test_runtime_environment_exposes_libcudart_compat_symlink(tmp_path, monkeypatch):
@@ -84,3 +84,26 @@ def test_stop_reaps_orphaned_process_group_even_after_main_exits(tmp_path, monke
     assert (42424, 0) in signals_sent
     assert (42424, signal.SIGTERM) in signals_sent
     assert db.get("engine", "active")["state"] == "stopped"
+
+
+def test_runtime_manifest_ignores_docs_and_dotfiles_but_enforces_weights_and_configs():
+    pinned = [
+        {"path": ".gitattributes", "bytes": 10, "sha256": "a" * 64},
+        {"path": "README.md", "bytes": 100, "sha256": "b" * 64},
+        {"path": "config.json", "bytes": 200, "sha256": "c" * 64},
+        {"path": "model-00001.safetensors", "bytes": 999, "sha256": "d" * 64},
+    ]
+    live_doc_drifted = [
+        {"path": ".eval_results/gpqa.yaml", "bytes": 50, "sha256": "e" * 64},
+        {"path": ".gitattributes", "bytes": 12, "sha256": "f" * 64},
+        {"path": "README.md", "bytes": 150, "sha256": "1" * 64},
+        {"path": "config.json", "bytes": 200, "sha256": "c" * 64},
+        {"path": "model-00001.safetensors", "bytes": 999, "sha256": "d" * 64},
+    ]
+    assert models._runtime_manifest(live_doc_drifted) == models._runtime_manifest(pinned)
+
+    live_weight_drifted = [
+        {"path": "config.json", "bytes": 200, "sha256": "c" * 64},
+        {"path": "model-00001.safetensors", "bytes": 999, "sha256": "9" * 64},
+    ]
+    assert models._runtime_manifest(live_weight_drifted) != models._runtime_manifest(pinned)

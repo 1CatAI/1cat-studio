@@ -266,6 +266,54 @@ def remove_incomplete_download(catalog_id: str) -> dict:
     return {"ok": True, "removed_dirs": removed, "freed_bytes": freed}
 
 
+_NON_RUNTIME_EXACT = {
+    "readme",
+    "readme.md",
+    "readme.txt",
+    "license",
+    "license.md",
+    "license.txt",
+    "notice",
+    "notice.txt",
+    "notice.md",
+    "modelcard.md",
+}
+_NON_RUNTIME_SUFFIXES = (
+    ".md",
+    ".markdown",
+    ".rst",
+    ".yaml",
+    ".yml",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".svg",
+    ".pdf",
+)
+
+
+def _is_non_runtime_artifact(rel_path: str) -> bool:
+    """Ignore docs, dotfiles, images, and eval reports when matching pinned manifests."""
+    parts = [p for p in rel_path.replace("\\", "/").split("/") if p]
+    if not parts:
+        return True
+    if any(part.startswith(".") for part in parts):
+        return True
+    name = parts[-1].lower()
+    if name in _NON_RUNTIME_EXACT or name.startswith(("readme.", "license.", "notice.")):
+        return True
+    return name.endswith(_NON_RUNTIME_SUFFIXES)
+
+
+def _runtime_manifest(entries: list[dict]) -> list[dict]:
+    return sorted(
+        (f for f in entries if not _is_non_runtime_artifact(str(f.get("path") or ""))),
+        key=lambda f: f["path"],
+    )
+
+
 def download(job: Job):
     repo_id = job.payload["repo_id"]
     revision = job.payload.get("revision") or "master"
@@ -286,7 +334,7 @@ def download(job: Job):
         for f in sorted(files, key=lambda f: f.path)
     ]
     pinned = sorted(approved["files"], key=lambda f: f["path"])
-    if manifest != pinned:
+    if _runtime_manifest(manifest) != _runtime_manifest(pinned):
         raise ValueError("The ModelScope snapshot differs from the verified manifest. Update the model catalog before downloading.")
     if not any(f["path"].endswith((".safetensors", ".bin")) for f in pinned):
         raise ValueError("Verified checkpoint has no runnable weights")
@@ -356,7 +404,7 @@ def download(job: Job):
         for f in sorted(fresh, key=lambda f: f.path)
         if not f.is_dir and not any(fnmatch.fnmatch(f.path, p) for p in ignored)
     ]
-    if fresh_manifest != manifest:
+    if _runtime_manifest(fresh_manifest) != _runtime_manifest(manifest):
         raise ValueError(
             "ModelScope revision changed during download; retry to obtain a consistent snapshot"
         )
