@@ -245,6 +245,21 @@ Keywords=AI;LLM;vLLM;1Cat;Chat;Agent;GPU;
 StartupNotify=false
 """
 
+NVIDIA_UNATTENDED_BLACKLIST = """\
+// Installed by 1Cat Studio: prevent Ubuntu unattended-upgrades from silently
+// upgrading NVIDIA drivers mid-run (which causes NVML driver/library version mismatch).
+// Manual `sudo apt upgrade` still works normally when you choose to update and reboot.
+Unattended-Upgrade::Package-Blacklist {
+    "^nvidia-";
+    "^libnvidia-";
+    "^xserver-xorg-video-nvidia-";
+    "^cuda-";
+    "^libcuda";
+    "^libcudnn";
+    "^libnccl";
+};
+"""
+
 APPSTREAM_METAINFO_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
   <id>ai.1cat.studio</id>
@@ -673,6 +688,15 @@ def stage_deb_tree(bundle_dir: Path, pkg_root: Path, *, arch: str = "amd64") -> 
     )
     metainfo_path.chmod(0o644)
 
+    # Prevent Ubuntu unattended-upgrades from silently upgrading NVIDIA drivers
+    # behind the user's back (which causes NVML driver/library version mismatch).
+    apt_blacklist_path = (
+        pkg_root / "etc" / "apt" / "apt.conf.d" / "51onecat-nvidia-unattended-blacklist"
+    )
+    apt_blacklist_path.parent.mkdir(parents=True, exist_ok=True)
+    apt_blacklist_path.write_text(NVIDIA_UNATTENDED_BLACKLIST)
+    apt_blacklist_path.chmod(0o644)
+
     deb_version = sanitize_deb_version(str(manifest["version"]), manifest.get("sequence"))
     installed_kib = directory_size_kib(pkg_root)
 
@@ -695,7 +719,10 @@ def stage_deb_tree(bundle_dir: Path, pkg_root: Path, *, arch: str = "amd64") -> 
         f" and GPU power/telemetry controls with China domestic mirror acceleration.\n"
     )
     (debian_dir / "control").write_text(control)
-    (debian_dir / "conffiles").write_text("/etc/default/onecat-studio\n")
+    (debian_dir / "conffiles").write_text(
+        "/etc/default/onecat-studio\n"
+        "/etc/apt/apt.conf.d/51onecat-nvidia-unattended-blacklist\n"
+    )
     for name, body in (
         ("postinst", POSTINST_SCRIPT),
         ("prerm", PRERM_SCRIPT),
