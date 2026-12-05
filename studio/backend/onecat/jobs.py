@@ -135,14 +135,21 @@ def request_cancel(id: str):
     record = db.get("jobs", id)
     if not record or record["state"] in TERMINAL or record.get("cancel_requested"):
         return
-    db.patch(
-        "jobs",
-        id,
-        {
-            "cancel_requested": True,
-            "cancel_requested_at": record.get("cancel_requested_at") or time.time(),
-        },
-    )
+    patch = {
+        "cancel_requested": True,
+        "cancel_requested_at": record.get("cancel_requested_at") or time.time(),
+    }
+    if record.get("state") == "queued" and not same_process(
+        record.get("pid"), record.get("process_created")
+    ):
+        patch.update(
+            state="cancelled",
+            error="Operation cancelled",
+            finished_at=time.time(),
+        )
+    db.patch("jobs", id, patch)
+    if patch.get("state") == "cancelled":
+        return
     # Interrupt blocking network calls too. GPU/lifecycle jobs use cooperative
     # cancellation so their teardown and hardware restoration remain in control.
     if (
@@ -156,7 +163,7 @@ def request_cancel(id: str):
             "export_runtime",
             "analyze_log",
         }
-        and record.get("state") == "running"
+        and record.get("state") in {"queued", "running"}
     ):
         if same_process(record.get("pid"), record.get("process_created")):
             try:

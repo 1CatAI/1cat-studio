@@ -6042,3 +6042,315 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
     box-shadow: var(--oc-shadow-float);
   }
 }
+
+/* Model library category & quantization explorer */
+.oc-model-categories {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+.oc-category-row {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+.oc-category-label {
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--muted-foreground);
+  padding-top: 6px;
+}
+.oc-category-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.oc-cat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: 12.5px;
+  font-weight: 520;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.oc-cat-pill small {
+  font-size: 11px;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+.oc-cat-pill:hover {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+}
+.oc-cat-pill[aria-pressed="true"] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+.oc-cat-pill[aria-pressed="true"] small {
+  opacity: 0.9;
+}
+.oc-cat-pill.is-quant[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--primary) 16%, var(--secondary));
+  border-color: var(--primary);
+  color: var(--oc-accent-text);
+}
+.oc-card-kicker-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.oc-quant-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--oc-accent-text);
+  background: color-mix(in srgb, var(--primary) 11%, var(--secondary));
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
+  white-space: nowrap;
+}
+
+/* Active downloads bar in model library */
+.oc-active-downloads {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+  background: color-mix(in srgb, var(--primary) 5%, var(--card));
+}
+.oc-active-download-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.oc-active-download-info {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+.oc-active-download-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+
+/* Clear VRAM modal & launch guard */
+.oc-vram-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+  margin-left: 2px;
+}
+.oc-vram-modal-body {
+  display: grid;
+  gap: 12px;
+}
+.oc-vram-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.oc-vram-stat {
+  display: grid;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+}
+.oc-vram-stat span {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.oc-vram-stat strong {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.oc-vram-stat.is-warn {
+  border-color: color-mix(in srgb, #f59e0b 40%, var(--border));
+  background: color-mix(in srgb, #f59e0b 8%, var(--secondary));
+}
+.oc-vram-scope-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.oc-vram-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--oc-success) 10%, var(--secondary));
+  color: var(--oc-success);
+  font-size: 13px;
+}
+.oc-vram-proc-list {
+  display: grid;
+  gap: 8px;
+  max-height: 280px;
+  overflow: auto;
+}
+.oc-vram-proc {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+.oc-vram-proc.is-protected {
+  opacity: 0.72;
+}
+.oc-vram-proc-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.oc-vram-proc-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+}
+.oc-vram-proc-cmd {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-vram-proc-meta {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.oc-vram-proc-meta strong {
+  font-size: 13px;
+}
+.oc-vram-proc-meta small {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.oc-vram-badge {
+  display: inline-flex;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 560;
+}
+.oc-vram-badge.is-external {
+  background: color-mix(in srgb, #f59e0b 16%, transparent);
+  color: #d97706;
+}
+.oc-vram-badge.is-studio {
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--oc-accent-text);
+}
+.oc-vram-badge.is-protected {
+  background: var(--secondary);
+  color: var(--muted-foreground);
+}
+.oc-vram-warn-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, #f59e0b 10%, var(--secondary));
+  border: 1px solid color-mix(in srgb, #f59e0b 30%, var(--border));
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.oc-vram-warn-banner svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: #d97706;
+}
+.oc-vram-failed-box {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--destructive) 35%, var(--border));
+  background: color-mix(in srgb, var(--destructive) 6%, var(--secondary));
+  font-size: 12.5px;
+}
+.oc-vram-failed-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.oc-vram-failed-box p {
+  margin: 0;
+}
+.oc-vram-sudo-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--background);
+  border: 1px solid var(--border);
+}
+.oc-vram-sudo-row code {
+  font-size: 12px;
+  overflow: auto;
+}
+.oc-vram-launch-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, #f59e0b 32%, var(--border));
+  background: color-mix(in srgb, #f59e0b 8%, var(--secondary));
+  font-size: 13px;
+}
+@media (max-width: 640px) {
+  .oc-category-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .oc-vram-summary-grid {
+    grid-template-columns: 1fr;
+  }
+  .oc-active-download-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

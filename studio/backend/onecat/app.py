@@ -567,6 +567,24 @@ def create_app() -> FastAPI:
 
         return rebind_profiles()
 
+    @admin.get("/gpu/vram")
+    def gpu_vram(gpu_uuids: Annotated[list[str] | None, Query()] = None):
+        return gpu.vram_occupancy(gpu_uuids)
+
+    @admin.post("/gpu/clear-vram")
+    def gpu_clear_vram(payload: dict | None = None):
+        body = payload or {}
+        unknown = body.keys() - {"scope", "gpu_uuids", "pids"}
+        if unknown:
+            raise ValueError("Unknown clear-vram field: " + ", ".join(sorted(unknown)))
+        scope = str(body.get("scope") or "external")
+        uuids = body.get("gpu_uuids")
+        if uuids is not None and (
+            not isinstance(uuids, list) or any(not isinstance(u, str) for u in uuids)
+        ):
+            raise ValueError("gpu_uuids must be a list of strings")
+        return gpu.clear_vram(scope=scope, gpu_uuids=uuids, pids=body.get("pids"))
+
     @admin.get("/gpu/control")
     def gpu_control_status():
         from .gpu_setup import status

@@ -1,11 +1,10 @@
-import { Segments } from "./motion";
-import { Phase } from "./motion";
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Activity, CircleCheck, CloudDownload, Download, HardDriveDownload, LoaderCircle, ScanLine, Play, Search, Trash2 } from "lucide-react";
+import { Activity, CircleCheck, CloudDownload, Download, HardDriveDownload, LoaderCircle, ScanLine, Play, Search, Square, Trash2, X } from "lucide-react";
 import { Checkbox, Input } from "@/onecat/ui";
 import { Button } from "@/onecat/ui";
+import { Phase } from "./motion";
 import { useBrowserState } from "./browser-state";
 import { useQuery, mutation, api, type Profile, type Job, type Engine, type Model } from "./api";
 import { Action, Empty, ErrorNotice, Modal, bytes, useText } from "./common";
@@ -13,6 +12,7 @@ import { DownloadProgressBar } from "./download-progress";
 import { ModelCard, ModelIdentity } from "./model-card";
 import { formatContextLen } from "./model-label";
 import { VramMeter, type VramEstimate } from "./vram-meter";
+import { useVramGuardedLaunch } from "./vram-clear";
 
 type Support = {
   id: string;
@@ -210,6 +210,31 @@ export function DeleteModelModal({
   );
 }
 
+const CANONICAL_MODEL_PATTERNS: [RegExp, string][] = [
+  [/Qwen4-35B-A3B/i, "Qwen4-35B-A3B"],
+  [/Qwen3\.8-Flash-Next/i, "Qwen3.8-Flash-Next"],
+  [/Qwen3\.8-27B/i, "Qwen3.8-27B"],
+  [/Qwen3\.6-35B-A3B/i, "Qwen3.6-35B-A3B"],
+  [/Qwen3\.6-27B/i, "Qwen3.6-27B"],
+  [/Qwen3\.5-122B-A10B/i, "Qwen3.5-122B-A10B"],
+  [/Qwen3\.5-35B-A3B/i, "Qwen3.5-35B-A3B"],
+  [/Qwen3\.5-27B/i, "Qwen3.5-27B"],
+  [/Gemma-4-31B/i, "Gemma-4-31B"],
+  [/Gemma-4-26B-A4B/i, "Gemma-4-26B-A4B"],
+];
+
+function modelKindLabel(item: Support): string {
+  for (const [pattern, label] of CANONICAL_MODEL_PATTERNS) {
+    if (pattern.test(item.name)) return label;
+  }
+  return item.name.split(/\s*·\s*/)[0].trim() || item.name;
+}
+
+function primaryQuantLabel(quant?: string | null): string {
+  const raw = (quant || "").split("/")[0].trim();
+  return raw || "Other";
+}
+
 export function SupportedModels({
   onConfigure,
   downloadedOnly = false,
@@ -220,6 +245,7 @@ export function SupportedModels({
   hasLocalModels?: boolean;
 }) {
   const t = useText();
+  const { runWithVramCheck, vramModal } = useVramGuardedLaunch();
   const translate = (text: string) => {
     const separator = text.indexOf(" / ");
     return separator < 0
@@ -233,8 +259,9 @@ export function SupportedModels({
   const { data: engine } = useQuery<Engine>("/api/inference/status");
   const { data: models } = useQuery<{ items: Model[] }>("/api/models/list", 5000);
   const [query, setQuery] = useBrowserState("onecat:models-search:" + downloadedOnly, ""),
-    [family, setFamily] = useBrowserState("onecat:models-family:" + downloadedOnly, "");
-  const [scope, setScope] = useBrowserState("onecat:models-scope", "machine");
+    [family, setFamily] = useBrowserState("onecat:models-family:" + downloadedOnly, ""),
+    [modelKind, setModelKind] = useBrowserState("onecat:models-kind:" + downloadedOnly, ""),
+    [quantFilter, setQuantFilter] = useBrowserState("onecat:models-quant:" + downloadedOnly, "");
   const [publisher, setPublisher] = useBrowserState("onecat:models-publisher:" + downloadedOnly, "");
   const [selected, setSelected] = useState<Support | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteModelTarget | null>(null);
@@ -245,6 +272,7 @@ export function SupportedModels({
     setSelected(item);
   }
   const all = (data?.items || []).filter(item => item.downloadable);
+  const scopedBase = downloadedOnly ? all.filter(item => !!item.model_id) : all;
   // The task endpoint includes transfer timestamps and avoids rescanning GPUs.
   const hasDownload = all.some(
     (item) =>
@@ -255,16 +283,53 @@ export function SupportedModels({
     hasDownload ? "/api/jobs" : null,
     1000,
   );
-  const machineMatches = (item: Support) =>
-    item.fits_vram !== false &&
-    item.reasons.every(reason => reason.startsWith("需要运行环境 / Requires runtime:"));
-  const machineCount = all.filter(machineMatches).length;
+  const activeDownloads = all
+    .map((item) => {
+      const liveJob =
+        item.job &&
+        !["completed", "failed", "cancelled"].includes(item.job.state)
+          ? jobs?.items.find((j) => j.id === item.job?.id) || item.job
+          : null;
+      return liveJob ? { item, job: liveJob } : null;
+    })
+    .filter((entry): entry is { item: Support; job: Job & { state: string; cancel_requested?: boolean } } => !!entry);
+
+  const familyCounts = new Map<string, number>();
+  for (const item of scopedBase) {
+    familyCounts.set(item.family, (familyCounts.get(item.family) || 0) + 1);
+  }
+  const families = [...familyCounts.entries()];
+  const effectiveFamily = family && familyCounts.has(family) ? family : "";
+
+  const familyItems = effectiveFamily
+    ? scopedBase.filter((item) => item.family === effectiveFamily)
+    : scopedBase;
+
+  const kindCounts = new Map<string, number>();
+  for (const item of familyItems) {
+    const k = modelKindLabel(item);
+    kindCounts.set(k, (kindCounts.get(k) || 0) + 1);
+  }
+  const kinds = [...kindCounts.entries()];
+  const showKindPills = !!effectiveFamily && kinds.length > 1;
+  const effectiveKind = showKindPills && modelKind && kindCounts.has(modelKind) ? modelKind : "";
+
+  const kindItems = effectiveKind
+    ? familyItems.filter((item) => modelKindLabel(item) === effectiveKind)
+    : familyItems;
+
+  const quantCounts = new Map<string, number>();
+  for (const item of kindItems) {
+    const q = primaryQuantLabel(item.quantization);
+    quantCounts.set(q, (quantCounts.get(q) || 0) + 1);
+  }
+  const quants = [...quantCounts.entries()];
+  const effectiveQuant = quantFilter && quantCounts.has(quantFilter) ? quantFilter : "";
+
   const downloadedCatalogCount = all.filter(item => !!item.model_id).length;
-  const filtered = all.filter(
+  const filtered = kindItems.filter(
     (item) =>
-      (!downloadedOnly || !!item.model_id) &&
-      (downloadedOnly || scope === "all" || machineMatches(item)) &&
-      (!family || item.family === family) &&
+      (!effectiveQuant || primaryQuantLabel(item.quantization) === effectiveQuant) &&
       (!publisher || item.catalog_id?.split("/")[0] === publisher) &&
       [item.name, item.catalog_id, item.family, item.quantization, ...item.features]
         .join(" ")
@@ -301,24 +366,157 @@ export function SupportedModels({
     <section className="oc-supported-models">
       <div className="oc-row oc-spaced">
         <div>
-          <h2>{downloadedOnly ? t("已下载 · 随时启动", "Downloaded · Ready to launch") : t("为这台机器选择模型", "Find a model for this machine")}</h2>
+          <h2>{downloadedOnly ? t("已下载 · 随时启动", "Downloaded · Ready to launch") : t("全部模型", "All models")}</h2>
           <p className="oc-muted">
             {downloadedOnly
               ? t(
-                  `已下载 ${downloadedCatalogCount} 个验证目录模型${hasLocalModels ? " · 下方显示本地导入模型" : ""}`,
-                  `${downloadedCatalogCount} verified catalog downloads${hasLocalModels ? " · local imports below" : ""}`,
+                  `已下载 ${downloadedCatalogCount} 个模型库模型${hasLocalModels ? " · 下方显示本地导入模型" : ""}`,
+                  `${downloadedCatalogCount} catalog downloads${hasLocalModels ? " · local imports below" : ""}`,
                 )
               : t(
-                  `${all.length} 个版本 · ${machineCount} 个适合本机`,
-                  `${all.length} versions · ${machineCount} hardware matches`,
+                  `共 ${all.length} 个模型版本 · ${families.length} 个模型分类 · 按分类与量化快速筛选`,
+                  `${all.length} model builds · ${families.length} categories · filter by model type and quantization`,
                 )}
           </p>
         </div>
       </div>
-      {!downloadedOnly && <Segments className="oc-segments oc-model-scope" role="group" aria-label={t("适配范围", "Compatibility filter")}>
-        <button aria-pressed={scope === "machine"} onClick={() => setScope("machine")}>{t("适合本机", "For this machine")}</button>
-        <button aria-pressed={scope === "all"} onClick={() => setScope("all")}>{t("全部支持", "All supported")}</button>
-      </Segments>}
+
+      {!downloadedOnly && activeDownloads.length > 0 && (
+        <div className="oc-active-downloads" role="status" aria-label={t("正在下载的模型", "Active model downloads")}>
+          {activeDownloads.map(({ item, job }) => (
+            <div className="oc-active-download-row" key={job.id}>
+              <div className="oc-active-download-info">
+                <div className="oc-active-download-head">
+                  <strong>{item.name}</strong>
+                  <span className="oc-quant-badge">{item.quantization}</span>
+                  <span className="oc-muted">
+                    {job.cancel_requested
+                      ? t("正在取消…", "Cancelling…")
+                      : job.stage === "checking_model"
+                        ? t("正在校验文件…", "Verifying files…")
+                        : t("正在下载…", "Downloading…")}
+                  </span>
+                </div>
+                <DownloadProgressBar job={job} expectedBytes={item.bytes} />
+              </div>
+              <Action
+                size="sm"
+                variant="outline"
+                disabled={job.cancel_requested}
+                run={() => mutation(`/api/jobs/${job.id}/cancel`)}
+                success={t("已请求取消下载", "Download cancellation requested")}
+              >
+                <X size={14} />
+                {job.cancel_requested ? t("取消中…", "Cancelling…") : t("取消下载", "Cancel download")}
+              </Action>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {families.length > 1 && (
+        <div className="oc-model-categories">
+          <div className="oc-category-row" role="group" aria-label={t("模型分类", "Model categories")}>
+            <span className="oc-category-label">{t("模型分类", "Category")}</span>
+            <div className="oc-category-pills">
+              <button
+                type="button"
+                className="oc-cat-pill"
+                aria-pressed={!effectiveFamily}
+                onClick={() => {
+                  setFamily("");
+                  setModelKind("");
+                  setQuantFilter("");
+                }}
+              >
+                {t("全部", "All")}
+                <small>{scopedBase.length}</small>
+              </button>
+              {families.map(([fam, count]) => (
+                <button
+                  key={fam}
+                  type="button"
+                  className="oc-cat-pill"
+                  aria-pressed={effectiveFamily === fam}
+                  onClick={() => {
+                    setFamily(fam);
+                    setModelKind("");
+                    setQuantFilter("");
+                  }}
+                >
+                  {fam}
+                  <small>{count}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {showKindPills && (
+            <div className="oc-category-row" role="group" aria-label={t("具体型号", "Model variants")}>
+              <span className="oc-category-label">{t("具体型号", "Model")}</span>
+              <div className="oc-category-pills">
+                <button
+                  type="button"
+                  className="oc-cat-pill is-sub"
+                  aria-pressed={!effectiveKind}
+                  onClick={() => {
+                    setModelKind("");
+                    setQuantFilter("");
+                  }}
+                >
+                  {t("全部型号", "All")}
+                  <small>{familyItems.length}</small>
+                </button>
+                {kinds.map(([k, count]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    className="oc-cat-pill is-sub"
+                    aria-pressed={effectiveKind === k}
+                    onClick={() => {
+                      setModelKind(k);
+                      setQuantFilter("");
+                    }}
+                  >
+                    {k}
+                    <small>{count}</small>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {quants.length > 1 && (
+            <div className="oc-category-row" role="group" aria-label={t("量化版本", "Quantization")}>
+              <span className="oc-category-label">{t("量化版本", "Quant")}</span>
+              <div className="oc-category-pills">
+                <button
+                  type="button"
+                  className="oc-cat-pill is-quant"
+                  aria-pressed={!effectiveQuant}
+                  onClick={() => setQuantFilter("")}
+                >
+                  {t("全部量化", "All quants")}
+                  <small>{kindItems.length}</small>
+                </button>
+                {quants.map(([q, count]) => (
+                  <button
+                    key={q}
+                    type="button"
+                    className="oc-cat-pill is-quant"
+                    aria-pressed={effectiveQuant === q}
+                    onClick={() => setQuantFilter(q)}
+                  >
+                    {q}
+                    <small>{count}</small>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="oc-support-search">
         <Search size={18} />
         <Input
@@ -329,19 +527,9 @@ export function SupportedModels({
             "Search models, publishers or quantization…",
           )}
         />
-        <select
-          aria-label={t("模型系列", "Model family")}
-          value={family}
-          onChange={(e) => setFamily(e.target.value)}
-        >
-          <option value="">{t("全部系列", "All families")}</option>
-          {[...new Set(all.map((item) => item.family))].map((value) => (
-            <option key={value}>{value}</option>
-          ))}
-        </select>
         <select aria-label={t("模型发布者", "Model publisher")} value={publisher} onChange={event => setPublisher(event.target.value)}>
           <option value="">{t("全部发布者", "All publishers")}</option>
-          {[...new Set(all.flatMap(item => item.catalog_id ? [item.catalog_id.split("/")[0]] : []))].sort().map(owner => <option key={owner}>{owner}</option>)}
+          {[...new Set(kindItems.flatMap(item => item.catalog_id ? [item.catalog_id.split("/")[0]] : []))].sort().map(owner => <option key={owner}>{owner}</option>)}
         </select>
       </div>
       <ErrorNotice error={error} />
@@ -368,7 +556,10 @@ export function SupportedModels({
               key={item.id}
             >
               <div className="oc-row">
-                <span className="oc-kicker">{item.family}</span>
+                <div className="oc-card-kicker-group">
+                  <span className="oc-kicker">{item.family}</span>
+                  <span className="oc-quant-badge">{item.quantization}</span>
+                </div>
                 <LibraryStatus state={ready ? "running" : starting ? "starting" : verifying ? "verifying" : downloading ? "downloading" : item.model_id ? "downloaded" : "available"} />
               </div>
               <h2><button className="oc-model-name-button" onClick={event => openDetails(item, event.currentTarget)}>{item.name}</button></h2>
@@ -507,12 +698,23 @@ export function SupportedModels({
                     )}
                     {ready ? <Button asChild><Link to="/chat">{t("开始聊天", "Chat now")}</Link></Button>
                     : starting ? <Button asChild variant="outline"><Link to="/service">{t("查看启动进度", "View startup")}</Link></Button>
+                    : downloading && job ? (
+                      <Action
+                        variant="outline"
+                        disabled={job.cancel_requested}
+                        run={() => mutation(`/api/jobs/${job.id}/cancel`)}
+                        success={t("已请求取消下载", "Download cancellation requested")}
+                      >
+                        <Square size={14} />
+                        {job.cancel_requested ? t("正在取消下载…", "Cancelling download…") : t("取消下载", "Cancel download")}
+                      </Action>
+                    )
                     : item.model_id && !item.compatible ? needsRuntime
                       ? <Button asChild variant="outline"><Link to="/setup">{t("准备运行环境", "Set up runtime")}</Link></Button>
                       : null
                     : <Action
                       disabled={
-                        downloading || (!!item.model_id && !!engine?.maintenance)
+                        !!item.model_id && !!engine?.maintenance
                       }
                       run={async () => {
                         if (!item.model_id)
@@ -524,9 +726,13 @@ export function SupportedModels({
                           `/api/models/${item.model_id}/default-profile`,
                           selectedCtx ? { max_model_len: selectedCtx } : undefined,
                         );
-                        return mutation("/api/inference/load", {
-                          profile_id: profile.id,
-                        });
+                        return runWithVramCheck(
+                          () =>
+                            mutation("/api/inference/load", {
+                              profile_id: profile.id,
+                            }),
+                          { gpuUuids: profile.gpu_uuids },
+                        );
                       }}
                       success={
                         item.model_id
@@ -551,18 +757,31 @@ export function SupportedModels({
           );
         })}
       </div>
-      {data && !downloadable.length && !(downloadedOnly && hasLocalModels && !query && !family && !publisher) && (
+      {data && !downloadable.length && !(downloadedOnly && hasLocalModels && !query && !effectiveFamily && !effectiveQuant && !publisher) && (
         <div className="oc-library-empty">
-          <Empty title={scope === "machine" && !downloadedOnly && machineCount === 0 ? t("当前硬件暂未匹配已验证配置", "No verified configuration matches this hardware yet") : t("没有符合筛选条件的配置", "No configurations match these filters")}
-            description={scope === "machine" && !downloadedOnly && machineCount === 0 ? t("切换到「全部支持」，查看显存、显卡数量和运行环境要求。", "Switch to All supported to see GPU, memory and runtime requirements.") : t("试试清除搜索或切换模型系列。", "Try clearing search or changing the family filter.")} />
+          <Empty title={downloadedOnly ? t("还没有已下载的模型", "No downloaded models yet") : t("没有符合筛选条件的模型", "No models match these filters")}
+            description={downloadedOnly ? t("切换到「全部模型」浏览并下载，或点击右上角导入本地模型目录。", "Switch to All models to download, or import a local directory above.") : t("试试清除搜索关键词或切换分类、量化选项。", "Try clearing search or changing the category and quantization filters.")} />
           <div className="oc-actions">
-            {!downloadedOnly && scope === "machine" && <Button variant="outline" onClick={() => { setScope("all"); setQuery(""); setFamily(""); setPublisher(""); }}>{t("查看全部支持配置", "View all supported configurations")}</Button>}
-            {(query || family || publisher) && <Button variant="ghost" onClick={() => { setQuery(""); setFamily(""); setPublisher(""); }}>{t("清除筛选", "Clear filters")}</Button>}
+            {(query || effectiveFamily || effectiveKind || effectiveQuant || publisher) && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setQuery("");
+                  setFamily("");
+                  setModelKind("");
+                  setQuantFilter("");
+                  setPublisher("");
+                }}
+              >
+                {t("清除全部筛选", "Clear all filters")}
+              </Button>
+            )}
           </div>
         </div>
       )}
       {selected?.catalog_id && <ModelCard key={selected.catalog_id} repo={selected.catalog_id} name={selected.name} quantization={selected.quantization} size={selected.bytes} returnFocusRef={detailTrigger} onClose={() => setSelected(null)} />}
       <DeleteModelModal target={deleteTarget} onClose={() => setDeleteTarget(null)} />
+      {vramModal}
     </section>
   );
 }

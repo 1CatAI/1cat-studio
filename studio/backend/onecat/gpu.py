@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import time
 from contextlib import suppress
@@ -11,6 +12,30 @@ from pathlib import Path
 import psutil
 
 from .config import state_root
+
+PROTECTED_PROCESS_NAMES = frozenset(
+    {
+        "xorg",
+        "xwayland",
+        "gnome-shell",
+        "mutter",
+        "kwin",
+        "kwin_wayland",
+        "kwin_x11",
+        "sway",
+        "weston",
+        "plasmashell",
+        "gdm",
+        "gdm3",
+        "sddm",
+        "lightdm",
+        "systemd",
+        "init",
+        "nvidia-persistenced",
+        "dbus-daemon",
+        "pipewire",
+    }
+)
 
 
 def snapshot() -> dict:
@@ -65,11 +90,32 @@ def snapshot() -> dict:
                 )
             processes = []
             for proc in read(nv.nvmlDeviceGetComputeRunningProcesses, handle) or []:
+                raw_mem = getattr(proc, "usedGpuMemory", None)
+                mem_mib = (
+                    round(raw_mem / 1048576)
+                    if isinstance(raw_mem, int) and 0 <= raw_mem < (1 << 60)
+                    else None
+                )
+                cmdline = ""
+                username = None
                 try:
-                    name = psutil.Process(proc.pid).name()
+                    ps = psutil.Process(proc.pid)
+                    name = ps.name()
+                    with suppress(psutil.Error):
+                        cmdline = " ".join(ps.cmdline())[:180]
+                    with suppress(psutil.Error):
+                        username = ps.username()
                 except psutil.Error:
                     name = "unknown"
-                processes.append({"pid": proc.pid, "name": name})
+                processes.append(
+                    {
+                        "pid": int(proc.pid),
+                        "name": name,
+                        "memory_mib": mem_mib,
+                        "cmdline": cmdline,
+                        "username": username,
+                    }
+                )
             capability = read(nv.nvmlDeviceGetCudaComputeCapability, handle)
             gpus.append(
                 {
@@ -255,3 +301,328 @@ def recover_interrupted():
             db.put(
                 "engine", "hardware_recovery", {"run_id": journal.parent.name, "error": str(error)}
             )
+
+
+def _studio_protected_pids() -> set[int]:
+    """Never allow Clear VRAM to kill the Studio web process or its parent chain."""
+    protected = {1, os.getpid()}
+    with suppress(psutil.Error):
+        proc = psutil.Process(os.getpid())
+        for parent in proc.parents():
+            protected.add(parent.pid)
+    return protected
+
+
+def _is_protected_process(pid: int, name: str, studio_pids: set[int]) -> bool:
+    if pid <= 1 or pid in studio_pids:
+        return True
+    return (name or "").strip().lower() in PROTECTED_PROCESS_NAMES
+
+
+def _can_signal_directly(pid: int) -> bool:
+    if os.geteuid() == 0:
+        return True
+    try:
+        return psutil.Process(pid).uids().real == os.geteuid()
+    except psutil.Error:
+        return False
+
+
+def _helper_clear_supported() -> bool:
+    helper = helper_path()
+    if not helper.is_file():
+        return False
+    try:
+        result = subprocess.run(
+            ["sudo", "-n", str(helper), "check"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if result.returncode != 0:
+            return False
+        data = json.loads(result.stdout)
+        return bool(data.get("available")) and "clear-vram" in (data.get("capabilities") or [])
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+
+
+def vram_occupancy(gpu_uuids: list[str] | None = None) -> dict:
+    """Inspect live GPU VRAM occupancy and categorize Studio vs external compute processes."""
+    from . import engine
+    from .creative.services import owned_pids as creative_owned_pids
+
+    snap = snapshot()
+    all_gpus = snap.get("gpus") or []
+    requested = [u for u in (gpu_uuids or []) if isinstance(u, str) and u]
+    target_gpus = [g for g in all_gpus if not requested or g.get("uuid") in requested]
+
+    inference_pids = engine.owned_pids()
+    creative_pids = creative_owned_pids()
+    studio_protected = _studio_protected_pids()
+
+    by_pid: dict[int, dict] = {}
+    gpu_rows = []
+    for g in target_gpus:
+        ext_mem = 0
+        studio_mem = 0
+        ext_pids_on_gpu: set[int] = set()
+        for proc in g.get("processes") or []:
+            pid = int(proc["pid"])
+            mem = proc.get("memory_mib")
+            mem_val = int(mem) if isinstance(mem, (int, float)) and mem >= 0 else 0
+            name = str(proc.get("name") or "unknown")
+            if pid in inference_pids:
+                owner = "studio_inference"
+            elif pid in creative_pids:
+                owner = "studio_creative"
+            else:
+                owner = "external"
+            protected = _is_protected_process(pid, name, studio_protected)
+            if owner == "external":
+                ext_mem += mem_val
+                if not protected:
+                    ext_pids_on_gpu.add(pid)
+            else:
+                studio_mem += mem_val
+
+            entry = by_pid.get(pid)
+            if entry is None:
+                entry = {
+                    "pid": pid,
+                    "name": name,
+                    "cmdline": str(proc.get("cmdline") or ""),
+                    "username": proc.get("username"),
+                    "owner": owner,
+                    "protected": protected,
+                    "can_kill_directly": _can_signal_directly(pid) and not protected,
+                    "memory_mib": 0,
+                    "gpu_indices": [],
+                    "gpu_uuids": [],
+                }
+                by_pid[pid] = entry
+            entry["memory_mib"] += mem_val
+            if g.get("index") is not None and g["index"] not in entry["gpu_indices"]:
+                entry["gpu_indices"].append(g["index"])
+            if g.get("uuid") and g["uuid"] not in entry["gpu_uuids"]:
+                entry["gpu_uuids"].append(g["uuid"])
+
+        gpu_rows.append(
+            {
+                "index": g.get("index"),
+                "uuid": g.get("uuid"),
+                "name": g.get("name"),
+                "memory_total_mib": g.get("memory_total_mib"),
+                "memory_used_mib": g.get("memory_used_mib"),
+                "external_memory_mib": ext_mem,
+                "studio_memory_mib": studio_mem,
+                "external_process_count": len(ext_pids_on_gpu),
+            }
+        )
+
+    processes = sorted(
+        by_pid.values(),
+        key=lambda item: (
+            0 if item["owner"] == "external" else 1,
+            -item["memory_mib"],
+            item["pid"],
+        ),
+    )
+    external_procs = [p for p in processes if p["owner"] == "external" and not p["protected"]]
+    studio_procs = [p for p in processes if p["owner"] in {"studio_inference", "studio_creative"}]
+    total_mib = sum((g.get("memory_total_mib") or 0) for g in target_gpus)
+    used_mib = sum((g.get("memory_used_mib") or 0) for g in target_gpus)
+    external_mib = sum(p["memory_mib"] for p in external_procs)
+    studio_mib = sum(p["memory_mib"] for p in studio_procs)
+    return {
+        "available": bool(snap.get("available")),
+        "error": snap.get("error"),
+        "timestamp": snap.get("timestamp", time.time()),
+        "gpus": gpu_rows,
+        "processes": processes,
+        "total_memory_mib": total_mib,
+        "used_memory_mib": used_mib,
+        "external_memory_mib": external_mib,
+        "studio_memory_mib": studio_mib,
+        "has_external_usage": bool(external_procs),
+        "has_studio_usage": bool(studio_procs),
+        "helper_clear_supported": _helper_clear_supported(),
+    }
+
+
+class _DirectStopJob:
+    """Minimal Job shim for synchronous Studio engine teardown during Clear VRAM."""
+
+    payload: dict = {}
+
+    def update(self, *args, **kwargs):
+        return None
+
+    def check_cancelled(self):
+        return None
+
+
+def _wait_pids_exit(pids: set[int], timeout_s: float) -> set[int]:
+    deadline = time.monotonic() + timeout_s
+    remaining = set(pids)
+    while remaining and time.monotonic() < deadline:
+        for pid in list(remaining):
+            try:
+                proc = psutil.Process(pid)
+                if proc.status() == psutil.STATUS_ZOMBIE:
+                    remaining.discard(pid)
+            except psutil.NoSuchProcess:
+                remaining.discard(pid)
+            except psutil.Error:
+                pass
+        if remaining:
+            time.sleep(0.15)
+    return remaining
+
+
+def clear_vram(
+    *,
+    scope: str = "external",
+    gpu_uuids: list[str] | None = None,
+    pids: list[int] | None = None,
+) -> dict:
+    """Safely release GPU VRAM occupied by external compute processes (and optionally Studio models)."""
+    if scope not in {"external", "all"}:
+        raise ValueError("scope must be 'external' or 'all'")
+    if pids is not None and (
+        not isinstance(pids, list) or any(not isinstance(p, int) or isinstance(p, bool) for p in pids)
+    ):
+        raise ValueError("pids must be a list of integers")
+
+    from . import db, engine
+    from .creative import services as creative_services
+
+    before = vram_occupancy(gpu_uuids)
+    if not before["available"]:
+        raise RuntimeError(before.get("error") or "NVIDIA GPU telemetry is unavailable")
+
+    stopped_studio = False
+    if scope == "all" and pids is None:
+        state = engine.private_state()
+        if state.get("state") in {"ready", "loading", "unavailable", "stopping"} or state.get("pid"):
+            engine.stop(_DirectStopJob(), force=True)
+            stopped_studio = True
+        target_uuid_set = {g["uuid"] for g in before["gpus"] if g.get("uuid")}
+        for record in db.all_records("creative_services"):
+            if record.get("kind") not in {"h3-local", "image-local"}:
+                continue
+            if target_uuid_set and not target_uuid_set.intersection(record.get("gpu_uuids", [])):
+                continue
+            if creative_services.requires_stop(record["id"]):
+                creative_services.stop_owned(record["id"])
+                stopped_studio = True
+
+    live = vram_occupancy(gpu_uuids)
+    live_by_pid = {p["pid"]: p for p in live["processes"]}
+    requested_pids = set(pids) if pids is not None else None
+
+    candidates: list[dict] = []
+    for proc in live["processes"]:
+        if proc["protected"]:
+            continue
+        if requested_pids is not None:
+            if proc["pid"] not in requested_pids:
+                continue
+            if scope == "external" and proc["owner"] != "external":
+                continue
+        else:
+            if scope == "external" and proc["owner"] != "external":
+                continue
+        candidates.append(proc)
+
+    terminated: list[dict] = []
+    failed: list[dict] = []
+    direct_sent: set[int] = set()
+    need_helper: list[dict] = []
+
+    for proc in candidates:
+        pid = proc["pid"]
+        try:
+            os.kill(pid, signal.SIGTERM)
+            direct_sent.add(pid)
+        except ProcessLookupError:
+            terminated.append(proc)
+        except PermissionError:
+            need_helper.append(proc)
+
+    if direct_sent:
+        stubborn = _wait_pids_exit(direct_sent, 3.0)
+        for pid in direct_sent - stubborn:
+            terminated.append(live_by_pid[pid])
+        still_alive: set[int] = set()
+        for pid in stubborn:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                still_alive.add(pid)
+            except ProcessLookupError:
+                terminated.append(live_by_pid[pid])
+            except PermissionError:
+                need_helper.append(live_by_pid[pid])
+        if still_alive:
+            remained = _wait_pids_exit(still_alive, 2.0)
+            for pid in still_alive - remained:
+                terminated.append(live_by_pid[pid])
+            for pid in remained:
+                failed.append(
+                    {
+                        **live_by_pid[pid],
+                        "reason": "进程未能在超时内退出 / Process did not exit within timeout",
+                    }
+                )
+
+    if need_helper:
+        helper_uuids = sorted({u for p in need_helper for u in p["gpu_uuids"] if u})
+        helper_pids = [p["pid"] for p in need_helper]
+        helper_ok_pids: set[int] = set()
+        helper_err = ""
+        if helper_uuids and _helper_clear_supported():
+            try:
+                result = subprocess.run(
+                    ["sudo", "-n", str(helper_path()), "clear-vram"],
+                    input=json.dumps({"uuids": helper_uuids, "pids": helper_pids}),
+                    text=True,
+                    capture_output=True,
+                    timeout=30,
+                    check=False,
+                )
+                payload = json.loads(result.stdout) if result.stdout.strip() else {}
+                for item in payload.get("terminated") or []:
+                    if isinstance(item, int):
+                        helper_ok_pids.add(item)
+                if result.returncode != 0 and not helper_ok_pids:
+                    helper_err = result.stderr.strip() or payload.get("error") or ""
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                helper_err = str(exc)
+        for proc in need_helper:
+            if proc["pid"] in helper_ok_pids:
+                terminated.append(proc)
+            else:
+                user_hint = f" ({proc['username']})" if proc.get("username") else ""
+                failed.append(
+                    {
+                        **proc,
+                        "reason": helper_err
+                        or f"需要管理员权限终止其他用户进程{user_hint}，可执行 sudo kill -9 {proc['pid']} / "
+                        f"Elevated privileges required for another user's process{user_hint}; run sudo kill -9 {proc['pid']}",
+                    }
+                )
+
+    if terminated or stopped_studio:
+        time.sleep(0.4)
+    after = vram_occupancy(gpu_uuids)
+    freed = max(0, before["used_memory_mib"] - after["used_memory_mib"])
+    return {
+        "ok": len(failed) == 0,
+        "scope": scope,
+        "stopped_studio": stopped_studio,
+        "terminated": terminated,
+        "failed": failed,
+        "freed_memory_mib": freed,
+        "before": before,
+        "after": after,
+    }

@@ -61,7 +61,7 @@ def test_preinstall_binds_a_compute_class_not_this_machine(installer):
         "tester": {"mode": "class", "compute_capability": [7, 0], "min_memory_mib": 15360}
     }
     rules = installer.SUDOERS.read_text()
-    assert " check," in rules and " snapshot," in rules and rules.endswith(" apply\n")
+    assert " check," in rules and " snapshot," in rules and " apply," in rules and rules.endswith(" clear-vram\n")
     assert "ALL=(root) NOPASSWD: ALL" not in rules
     assert installer.HELPER.read_bytes() == installer.SOURCE.read_bytes()
     assert installer.SUDOERS.stat().st_mode & 0o777 == 0o440

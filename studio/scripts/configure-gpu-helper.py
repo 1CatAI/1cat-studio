@@ -262,7 +262,8 @@ def configure(user, requested, mode="auto", rebind=False):
         for name, value in sorted(users.items()):
             if not policy_is_empty(value):
                 commands = ", ".join(
-                    str(HELPER) + " " + action for action in ("check", "snapshot", "apply")
+                    str(HELPER) + " " + action
+                    for action in ("check", "snapshot", "apply", "clear-vram")
                 )
                 rules += f"{name} ALL=(root) NOPASSWD: {commands}\n"
         with tempfile.NamedTemporaryFile(dir=SUDOERS.parent, prefix=".onecat-check-") as check:

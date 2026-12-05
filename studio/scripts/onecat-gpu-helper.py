@@ -15,15 +15,40 @@ import json
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 CONFIG = Path("/etc/onecat-studio/gpu-helper.json")
 STATE = Path("/var/lib/onecat-studio")
 SMI = "/usr/bin/nvidia-smi"
 PROTOCOL = 3
+PROTECTED_PROCESS_NAMES = frozenset(
+    {
+        "xorg",
+        "xwayland",
+        "gnome-shell",
+        "mutter",
+        "kwin",
+        "kwin_wayland",
+        "kwin_x11",
+        "sway",
+        "weston",
+        "plasmashell",
+        "gdm",
+        "gdm3",
+        "sddm",
+        "lightdm",
+        "systemd",
+        "init",
+        "nvidia-persistenced",
+        "dbus-daemon",
+        "pipewire",
+    }
+)
 
 
 def boot_id():
@@ -235,11 +260,85 @@ def set_device(uuid, setting):
         smi("-i", uuid, "-lgc", f"{clock},{clock}")
 
 
+def compute_apps_on_uuids(uuids):
+    rows = smi("--query-compute-apps=pid,gpu_uuid,process_name", "--format=csv,noheader,nounits")
+    allowed_set = set(uuids)
+    found = {}
+    for values in csv.reader(rows.splitlines()):
+        values = [v.strip() for v in values]
+        if len(values) < 3 or values[1] not in allowed_set:
+            continue
+        try:
+            pid = int(values[0])
+        except ValueError:
+            continue
+        base = Path(values[2]).name.lower()
+        found[pid] = base
+    return found
+
+
+def clear_vram(uuids, pids):
+    if not isinstance(pids, list) or not pids or len(pids) > 256:
+        raise ValueError("Provide a nonempty list of compute process PIDs")
+    if any(not isinstance(p, int) or isinstance(p, bool) or p <= 1 for p in pids):
+        raise ValueError("PIDs must be positive integers > 1")
+    active = compute_apps_on_uuids(uuids)
+    terminated = []
+    failed = []
+    signaled = []
+    for pid in sorted(set(pids)):
+        if pid not in active:
+            continue
+        if active[pid] in PROTECTED_PROCESS_NAMES:
+            failed.append({"pid": pid, "reason": "Protected system process"})
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+            signaled.append(pid)
+        except ProcessLookupError:
+            terminated.append(pid)
+        except OSError as exc:
+            failed.append({"pid": pid, "reason": str(exc)})
+    deadline = time.monotonic() + 3.0
+    remaining = set(signaled)
+    while remaining and time.monotonic() < deadline:
+        for pid in list(remaining):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                remaining.discard(pid)
+                terminated.append(pid)
+        if remaining:
+            time.sleep(0.15)
+    still = set()
+    for pid in list(remaining):
+        try:
+            os.kill(pid, signal.SIGKILL)
+            still.add(pid)
+        except ProcessLookupError:
+            terminated.append(pid)
+        except OSError as exc:
+            failed.append({"pid": pid, "reason": str(exc)})
+    deadline = time.monotonic() + 2.0
+    while still and time.monotonic() < deadline:
+        for pid in list(still):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                still.discard(pid)
+                terminated.append(pid)
+        if still:
+            time.sleep(0.15)
+    for pid in sorted(still):
+        failed.append({"pid": pid, "reason": "Process did not exit after SIGKILL"})
+    return {"ok": not failed, "terminated": sorted(set(terminated)), "failed": failed}
+
+
 def main():
     if os.geteuid() != 0:
         raise ValueError("This helper must be installed and invoked through sudo")
-    if len(sys.argv) != 2 or sys.argv[1] not in {"check", "snapshot", "apply"}:
-        raise ValueError("Supported actions: check, snapshot, apply")
+    if len(sys.argv) != 2 or sys.argv[1] not in {"check", "snapshot", "apply", "clear-vram"}:
+        raise ValueError("Supported actions: check, snapshot, apply, clear-vram")
     if CONFIG.stat().st_uid != 0 or CONFIG.stat().st_mode & 0o022:
         raise ValueError("Helper configuration must be root-owned and not writable by other users")
     config = json.loads(CONFIG.read_text())
@@ -255,6 +354,7 @@ def main():
                 {
                     "available": bool(allowed),
                     "protocol": PROTOCOL,
+                    "capabilities": ["clear-vram"],
                     "allowed_uuids": allowed,
                     "binding": policy,
                     "mode": policy.get("mode"),
@@ -278,6 +378,7 @@ def main():
         "initialize_unknown",
         "recover",
         "details",
+        "pids",
     }:
         raise ValueError("Unknown control request")
     for flag in ("initialize_unknown", "recover", "details"):
@@ -291,6 +392,11 @@ def main():
         for u in uuids
     ):
         raise ValueError("A selected GPU is not allowed")
+    if sys.argv[1] == "clear-vram":
+        if request.keys() - {"uuids", "pids"}:
+            raise ValueError("Invalid clear-vram request")
+        print(json.dumps(clear_vram(uuids, request.get("pids"))))
+        return
     STATE.mkdir(mode=0o755, exist_ok=True)
     if STATE.is_symlink() or STATE.stat().st_uid != 0 or STATE.stat().st_mode & 0o022:
         raise ValueError("GPU state directory must be root-owned and protected")

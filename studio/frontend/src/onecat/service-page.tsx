@@ -36,6 +36,7 @@ import { Input } from "@/onecat/ui";
 import { Progress } from "@/onecat/ui";
 import { DownloadProgressBar } from "@/onecat/download-progress";
 import { RuntimeLogActions } from "./log-analysis";
+import { useVramGuardedLaunch } from "./vram-clear";
 import {
   useQuery,
   copyText,
@@ -59,6 +60,7 @@ const routineJobs = new Set(["start_model", "apply_gpu_settings"]);
 
 export function ServicePage() {
   const t = useText();
+  const { runWithVramCheck, vramModal } = useVramGuardedLaunch();
   const { data: engine, error } = useQuery<Engine>(
     "/api/inference/status",
     2000,
@@ -218,7 +220,14 @@ export function ServicePage() {
               </Button>
             )}
             {engine?.actions?.retry && engine.profile_id && (
-              <Action run={() => mutation("/api/inference/load", { profile_id: engine.profile_id })}>
+              <Action
+                run={() =>
+                  runWithVramCheck(
+                    () => mutation("/api/inference/load", { profile_id: engine.profile_id }),
+                    { gpuUuids: engine.profile?.gpu_uuids },
+                  )
+                }
+              >
                 <RotateCcw size={15} />
                 {t("重试启动", "Retry startup")}
               </Action>
@@ -748,6 +757,7 @@ export function ServicePage() {
           {log.data?.text || t("暂时没有日志。", "No log output yet.")}
         </pre>
       </Modal>
+      {vramModal}
     </Page>
   );
 }

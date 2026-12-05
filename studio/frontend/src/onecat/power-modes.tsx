@@ -9,6 +9,7 @@ import {
 	SlidersHorizontal,
 	ChevronDown,
 	Cpu,
+	Eraser,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/onecat/ui";
@@ -36,6 +37,7 @@ import { GPUControls } from "./gpu-controls";
 
 import { LiveGPUs, type ModeChange } from "./live-gpus";
 import { modelLabel } from "./model-label";
+import { ClearVramModal } from "./vram-clear";
 
 type Actual = {
 	power_limit_w: number;
@@ -161,8 +163,10 @@ export function PowerModes() {
 	const submitting = useRef(false);
 	const [scopeOpen, setScopeOpen] = useState(false);
 	const [taskOpen, setTaskOpen] = useState(false);
+	const [vramOpen, setVramOpen] = useState(false);
 	const scopeTrigger = useRef<HTMLButtonElement>(null);
 	const manualTrigger = useRef<HTMLButtonElement>(null);
+	const vramTrigger = useRef<HTMLButtonElement>(null);
 	const taskTrigger = useRef<HTMLButtonElement>(null);
 	function openTask(event: React.MouseEvent<HTMLButtonElement>) {
 		taskTrigger.current = event.currentTarget;
@@ -444,6 +448,17 @@ export function PowerModes() {
 						</span>
 					</div>
 					<div className="oc-power-status-actions">
+                    <Button
+                      ref={vramTrigger}
+                      variant={externalDevices.length ? "outline" : "ghost"}
+                      onClick={() => setVramOpen(true)}
+                    >
+                      <Eraser size={15} />
+                      {t("清空显存", "Clear VRAM")}
+                      {externalDevices.length > 0 && (
+                        <span className="oc-vram-dot" title={t("检测到外部程序占用显存", "External GPU usage detected")} />
+                      )}
+                    </Button>
                     <Button ref={manualTrigger} variant="ghost" disabled={!canSubmit}
                       onClick={() => { setManualError(""); setManual(true); }}><SlidersHorizontal size={15}/>{t("手动调节", "Manual controls")}</Button>
 						{!waiting && hasTaskDetails &&
@@ -723,6 +738,12 @@ export function PowerModes() {
 					{t("应用设置", "Apply settings")}
 				</Action>
 			</Modal>
+			<ClearVramModal
+				open={vramOpen}
+				onOpenChange={setVramOpen}
+				gpuUuids={scope === "custom" && selected.length ? selected : undefined}
+				returnFocusRef={vramTrigger}
+			/>
           </section>
           <LiveGPUs changes={data?.recent_changes || []} devices={devices} pending={waiting ? {mode: waiting.mode, uuids: pendingTargets} : undefined}/>
         </div>

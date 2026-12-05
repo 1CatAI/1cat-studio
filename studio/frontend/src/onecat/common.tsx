@@ -250,17 +250,21 @@ export function NumberField({
     </Field>
   );
 }
+export const ACTION_CANCELLED = Symbol("action_cancelled");
+
 export function Action({
   children,
   run,
   success,
   variant = "default",
+  size,
   disabled = false,
 }: {
   children: ReactNode;
   run: () => Promise<unknown>;
   success?: string;
   variant?: "default" | "outline" | "ghost" | "destructive";
+  size?: "default" | "sm" | "lg" | "icon" | "icon-sm";
   disabled?: boolean;
 }) {
   const [state, setState] = useState("idle");
@@ -270,14 +274,18 @@ export function Action({
   const nodes = Children.toArray(children);
   const icon = isValidElement(nodes[0]) ? nodes.shift() : null;
   return (
-    <Button variant={variant} aria-busy={state === "busy" || undefined} disabled={state === "busy" || disabled}
+    <Button variant={variant} size={size} aria-busy={state === "busy" || undefined} disabled={state === "busy" || disabled}
       onClick={async () => {
         if (inFlight.current) return;
         inFlight.current = true;
         clearTimeout(timer.current);
         setState("busy");
         try {
-          await run();
+          const outcome = await run();
+          if (outcome === ACTION_CANCELLED) {
+            setState("idle");
+            return;
+          }
           refreshData();
           setState("success");
           if (success) toast.success(success);

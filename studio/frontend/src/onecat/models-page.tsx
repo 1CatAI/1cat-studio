@@ -28,6 +28,7 @@ import { Input } from "@/onecat/ui";
 import { Textarea } from "@/onecat/ui";
 import { DownloadProgressBar } from "./download-progress";
 import { VramMeter, type VramEstimate } from "./vram-meter";
+import { useVramGuardedLaunch } from "./vram-clear";
 import { Checkbox } from "@/onecat/ui";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/onecat/ui";
 import {
@@ -44,6 +45,7 @@ import {
   type Settings,
 } from "./api";
 import {
+  ACTION_CANCELLED,
   Page,
   Field,
   NumberField,
@@ -420,6 +422,7 @@ export function ProfileEditor({
       pleLabels[pleMode] || "Auto",
     ]] : []),
   ].filter(([, before, after]) => before !== after) : [];
+  const { runWithVramCheck, vramModal } = useVramGuardedLaunch();
   async function saveProfile(launch: boolean) {
     setSaving(true);
     try {
@@ -434,8 +437,15 @@ export function ProfileEditor({
       });
       if (modelId && remember) await mutation(`/api/models/${modelId}/default-profile`, { profile_id: profile.id }, "PUT");
       if (launch) {
-        const job = await mutation<import("./api").Job>(modelId ? "/api/inference/load-model" : "/api/inference/load",
-          { profile_id: profile.id, ...(modelId ? { model_id: modelId, agent } : {}) });
+        const job = await runWithVramCheck(
+          () =>
+            mutation<import("./api").Job>(
+              modelId ? "/api/inference/load-model" : "/api/inference/load",
+              { profile_id: profile.id, ...(modelId ? { model_id: modelId, agent } : {}) },
+            ),
+          { gpuUuids: profile.gpu_uuids },
+        );
+        if (!job || job === ACTION_CANCELLED) return;
         onLaunch?.(job);
       }
       for (const suffix of ["profile", "extras", "sampling", "hardware", "spec"])
@@ -938,12 +948,14 @@ export function ProfileEditor({
           }}>{savedProfiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select>
         </Field>}
       </AdvancedSettings>
+      {vramModal}
     </Modal>
   );
 }
 
 export function ModelsPage() {
   const t = useText();
+  const { runWithVramCheck, vramModal } = useVramGuardedLaunch();
   const { data: models, error } = useQuery<{ items: Model[] }>(
     "/api/models/list",
     5000,
@@ -973,7 +985,7 @@ export function ModelsPage() {
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="supported">
-            {t("发现模型", "Discover")}
+            {t("全部模型", "All models")}
           </TabsTrigger>
           <TabsTrigger value="local">
             {t("已下载", "Downloaded")}
@@ -1082,11 +1094,13 @@ export function ModelsPage() {
                             disabled={!hasValidatedRuntime || !!engine?.maintenance}
                             run={() => {
                               const selectedCtx = launchCtx[m.id];
-                              return mutation("/api/profiles/quick-launch", {
-                                model_id: m.id,
-                                ...(selectedCtx ? { max_model_len: selectedCtx } : {}),
-                                start: true,
-                              });
+                              return runWithVramCheck(() =>
+                                mutation("/api/profiles/quick-launch", {
+                                  model_id: m.id,
+                                  ...(selectedCtx ? { max_model_len: selectedCtx } : {}),
+                                  start: true,
+                                }),
+                              );
                             }}
                             success={t("正在按本机硬件自动配置并启动模型", "Auto-configuring and starting model")}
                           >
@@ -1228,7 +1242,10 @@ export function ModelsPage() {
                   <Action
                     disabled={!!engine?.maintenance}
                     run={() =>
-                      mutation("/api/inference/load", { profile_id: p.id })
+                      runWithVramCheck(
+                        () => mutation("/api/inference/load", { profile_id: p.id }),
+                        { gpuUuids: p.gpu_uuids },
+                      )
                     }
                     success={t("已提交启动任务", "Launch task created")}
                   >
@@ -1390,6 +1407,7 @@ export function ModelsPage() {
           refreshData();
         }}
       />
+      {vramModal}
     </Page>
   );
 }

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { Link } from "@tanstack/react-router";
-import { LoaderCircle, Check, ChevronRight, CircleStop, Clock3, Layers3, Radio, RotateCcw, Square } from "lucide-react";
+import { LoaderCircle, Check, ChevronRight, CircleStop, Clock3, Eraser, Layers3, Radio, RotateCcw, Square } from "lucide-react";
 import { Progress } from "@/onecat/ui";
 import { Action, ErrorNotice, useText, jobLabel } from "./common";
 import { mutation, useQuery, type Engine } from "./api";
+import { formatMib, useVramGuardedLaunch, type VramOccupancy } from "./vram-clear";
 
 const phases = [
   ["checking", "检查配置", "Checking configuration"],
@@ -16,13 +17,18 @@ const phases = [
 export function LaunchProgress({ compact = false }: { compact?: boolean }) {
   const t = useText();
   const { data: e, error } = useQuery<Engine>("/api/inference/status");
+  const { runWithVramCheck, vramModal } = useVramGuardedLaunch();
+  const { data: vram } = useQuery<VramOccupancy>(
+    !compact && e?.state === "failed" ? "/api/gpu/vram" : null,
+    5000,
+  );
   if (
     !e ||
     (compact &&
       !error &&
       !["loading", "unavailable"].includes(e.state))
   )
-    return null;
+    return vramModal;
   const phase = e.phase || e.state;
   const current = phases.findIndex((p) => p[0] === phase);
   const name = phases[current];
@@ -56,7 +62,10 @@ export function LaunchProgress({ compact = false }: { compact?: boolean }) {
     {e.actions?.retry && e.profile_id && (
       <Action variant={compact ? "ghost" : "default"}
         run={() =>
-          mutation("/api/inference/load", { profile_id: e.profile_id })
+          runWithVramCheck(
+            () => mutation("/api/inference/load", { profile_id: e.profile_id }),
+            { gpuUuids: e.profile?.gpu_uuids },
+          )
         }
       >
         <RotateCcw size={14} />
@@ -88,6 +97,7 @@ export function LaunchProgress({ compact = false }: { compact?: boolean }) {
         <span className="sr-only">{t("查看详情", "View details")}</span>
       </Link>
       <div className="oc-launch-tools">{actions}</div>
+      {vramModal}
     </div>;
   }
   return (
@@ -162,6 +172,39 @@ export function LaunchProgress({ compact = false }: { compact?: boolean }) {
         <p className="oc-code oc-launch-detail">{e.detail}</p>
       )}
       <ErrorNotice error={error || e.error} />
+      {e.state === "failed" && vram?.has_external_usage && (
+        <div className="oc-vram-launch-hint" role="note">
+          <span>
+            {t(
+              `检测到外部应用正在占用约 ${formatMib(vram.external_memory_mib)} 显存，这可能是导致启动失败的原因。`,
+              `External apps are using ~${formatMib(vram.external_memory_mib)} VRAM, which may have caused startup to fail.`,
+            )}
+          </span>
+          <div className="oc-actions">
+            {e.profile_id && (
+              <Action
+                size="sm"
+                run={async () => {
+                  await mutation("/api/gpu/clear-vram", {
+                    scope: "external",
+                    ...(e.profile?.gpu_uuids?.length ? { gpu_uuids: e.profile.gpu_uuids } : {}),
+                  });
+                  return mutation("/api/inference/load", { profile_id: e.profile_id });
+                }}
+                success={t("已清空外部显存，正在重新启动模型", "Cleared external VRAM and restarting model")}
+              >
+                <Eraser size={14} />
+                {t("清空外部显存并重试", "Clear external VRAM & retry")}
+              </Action>
+            )}
+            <Link to="/performance" className="oc-ota-runtime-link">
+              {t("前往性能页管理显存", "Manage VRAM in Performance")}
+              <ChevronRight size={13} />
+            </Link>
+          </div>
+        </div>
+      )}
+      {vramModal}
 
     </div>
   );

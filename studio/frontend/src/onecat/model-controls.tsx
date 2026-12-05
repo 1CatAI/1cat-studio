@@ -6,11 +6,12 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useModelDialogTransition } from "./model-card-transition";
 import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
-import { ErrorNotice, Modal, useText, jobLabel } from "./common";
+import { ACTION_CANCELLED, ErrorNotice, Modal, useText, jobLabel } from "./common";
 import { api, mutation, refreshData, useQuery, type Engine, type Job, type Profile, type Model, type Runtime } from "./api";
 import { ModelPublisherAvatar } from "./model-card";
 import { modelLabel, modelPublisher } from "./model-label";
 import { newProfile, ProfileEditor } from "./models-page";
+import { useVramGuardedLaunch } from "./vram-clear";
 import "./styles/model-controls.css";
 
 export type ThinkingEffort = "low" | "medium" | "high" | "xhigh";
@@ -149,13 +150,19 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
     if (!search && value) setSearchHeight(choicesRef.current?.clientHeight || 0);
     setSearch(value);
   }
+  const { runWithVramCheck, vramModal } = useVramGuardedLaunch();
   async function load(choice: Choice) {
     if (submitting.current || applying || engineError || loadError) return;
     if (inUse(choice)) { dismiss(); return; }
     submitting.current = true; setPending(true); setRequested(choice.id); setError(""); setJobId(undefined);
     try {
-      const result = await mutation<Job>("/api/inference/load-model", { model_id: choice.id, agent });
-      setJobId(result.id); refreshData();
+      const result = await runWithVramCheck(() =>
+        mutation<Job>("/api/inference/load-model", { model_id: choice.id, agent }),
+      );
+      if (result && result !== ACTION_CANCELLED) {
+        setJobId(result.id);
+        refreshData();
+      }
     } catch (e) { setError((e as Error).message); }
     finally { submitting.current = false; setPending(false); }
   }
@@ -242,5 +249,6 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
         returnFocusRef={adjustButton} transitionRef={setEditorDetail} savedProfiles={editor.profiles} onChooseProfile={initial => setEditor({ ...editor, initial })}
         onLaunch={result => { setJobId(result.id); refreshData(); }} onClose={dismissEditor} />}
     </Modal>}
+    {vramModal}
   </>;
 }
