@@ -11,6 +11,70 @@ from pathlib import Path
 from . import db, gpu
 from .mtp_profiles import family_mtp
 
+QWEN4_35B_MODEL_IDS = {
+    "RadixArk/Qwen4-35B-A3B-NVFP4",
+    "Qwen/Qwen4-35B-A3B-FP8",
+}
+QWEN4_35B_DRAFT_REPO = "RadixArk/Qwen4-35B-A3B-DFlash2"
+QWEN4_35B_DFLASH_SPEC = {
+    "method": "dflash",
+    "model": "",
+    "num_speculative_tokens": 7,
+    "kv_cache_dtype": "auto",
+    "attention_backend": "FLASH_ATTN_V100",
+    "draft_sample_method": "probabilistic",
+    "enforce_eager": False,
+}
+
+
+def _is_32gb_tier(devices: list[dict] | None) -> bool:
+    if not devices:
+        return False
+    mibs = [int(d.get("memory_total_mib") or 0) for d in devices if d.get("memory_total_mib")]
+    return bool(mibs) and min(mibs) >= 24576
+
+
+def _is_qwen4_35b_dflash_draft_dir(folder: Path) -> bool:
+    """True when a local directory contains a valid Qwen4-35B-A3B DFlash2 draft checkpoint."""
+    cfg_file = folder / "config.json"
+    if not cfg_file.is_file():
+        return False
+    if not (list(folder.glob("*.safetensors")) or list(folder.glob("*.bin"))):
+        return False
+    try:
+        cfg = json.loads(cfg_file.read_bytes())
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(cfg.get("dflash_config"), dict)
+        and cfg.get("hidden_size") == 2048
+        and cfg.get("num_hidden_layers") == 5
+    )
+
+
+def _find_qwen4_35b_draft(model_path: str | None = None) -> str | None:
+    """Find a downloaded or locally imported Qwen4-35B-A3B DFlash2 draft directory."""
+    records = db.all_records("models")
+    # 1. Prefer verified ModelScope downloads matching the official draft repo.
+    for record in records:
+        path = record.get("path")
+        if not path or (model_path is not None and path != model_path):
+            continue
+        if record.get("repo_id") == QWEN4_35B_DRAFT_REPO or record.get("catalog_id") == QWEN4_35B_DRAFT_REPO:
+            folder = Path(path).expanduser()
+            if (folder / "config.json").is_file() and (
+                list(folder.glob("*.safetensors")) or list(folder.glob("*.bin"))
+            ):
+                return path
+    # 2. Fall back to any locally imported DFlash2 draft matching Qwen4-35B's hidden_size=2048.
+    for record in records:
+        path = record.get("path")
+        if not path or (model_path is not None and path != model_path):
+            continue
+        if _is_qwen4_35b_dflash_draft_dir(Path(path).expanduser()):
+            return path
+    return None
+
 def runtime_family(value) -> str:
     """A runtime's major.minor, used only to prefer a close replacement runtime."""
     if isinstance(value, dict):
@@ -251,6 +315,8 @@ def supported():
                 max_num_seqs=int(rec.get("max_num_seqs") or 4),
                 kv_cache_dtype=str(rec.get("kv_cache_dtype") or "auto"),
                 gpu_memory_utilization=float(rec.get("gpu_memory_utilization") or 0.80),
+                draft_repo_id=checkpoint.get("draft_repo_id"),
+                ple_offload=str(rec.get("ple_offload") or "auto"),
                 auto_profile=True,
             )
         incomplete_bytes = 0
@@ -327,6 +393,8 @@ def managed_settings(recipe, tool_parser, vision, devices, model):
     batch = recipe.get("max_num_batched_tokens", 4096)
     if re.search(r"(?:^|[^a-z0-9])27b(?:$|[^a-z0-9])", model, re.I):
         batch = 4096
+    elif re.search(r"qwen4[-_ ]?35b", model, re.I):
+        batch = 8192 if _is_32gb_tier(devices) else (2048 if devices else batch)
     return {
         "dtype": "half" if any(d.get("compute_capability") == [7, 0] for d in devices) else recipe.get("dtype", "auto"),
         "max_num_batched_tokens": batch, "attention_backend": backend,
@@ -395,6 +463,23 @@ def launch_defaults(repo, model_id=None, *, devices=None):
             speculative = family_spec
             if repo in MODEL_IDS:
                 values["served_model_name"] = "qwen3.8-27b"
+        if repo in QWEN4_35B_MODEL_IDS:
+            if _is_32gb_tier(selected):
+                values["max_model_len"] = 262144
+                values["max_num_batched_tokens"] = 8192
+                values["max_num_seqs"] = 8
+            elif selected:
+                values["max_model_len"] = 131072
+                values["max_num_batched_tokens"] = 2048
+                values["max_num_seqs"] = 4
+            q4_draft = _find_qwen4_35b_draft()
+            if q4_draft:
+                speculative = {**QWEN4_35B_DFLASH_SPEC, "model": q4_draft}
+            else:
+                notes.append(
+                    "已默认启用内置 MTP4 加速；在设置中下载 Qwen4-35B-A3B-DFlash2（0.74 GB）可切换更快的 DFlash2-7 加速 / "
+                    "Built-in MTP4 is enabled by default; download Qwen4-35B-A3B-DFlash2 (0.74 GB) in settings for faster DFlash2-7 acceleration"
+                )
         values.update(
             {
                 "catalog_id": repo,
@@ -494,6 +579,8 @@ def create_auto_profile(model_id, *, runtime_id=None, tensor_parallel_size=None,
     preflight_max_len = None
     preflight_kv = None
     preflight_spec = None
+    preflight_batched = None
+    preflight_seqs = None
     if has_zero_env:
         try:
             from .engine import preflight_profile
@@ -514,6 +601,13 @@ def create_auto_profile(model_id, *, runtime_id=None, tensor_parallel_size=None,
                     preflight_max_len = rec["max_model_len"]
                 if isinstance(rec.get("kv_cache_dtype"), str) and rec["kv_cache_dtype"]:
                     preflight_kv = rec["kv_cache_dtype"]
+                if (
+                    isinstance(rec.get("max_num_batched_tokens"), int)
+                    and rec["max_num_batched_tokens"] > 0
+                ):
+                    preflight_batched = rec["max_num_batched_tokens"]
+                if isinstance(rec.get("max_num_seqs"), int) and rec["max_num_seqs"] > 0:
+                    preflight_seqs = rec["max_num_seqs"]
                 spec = rec.get("speculative_config") or rec.get("speculative") or pf.get("speculative")
                 if isinstance(spec, dict) and spec.get("method"):
                     preflight_spec = spec
@@ -521,6 +615,7 @@ def create_auto_profile(model_id, *, runtime_id=None, tensor_parallel_size=None,
             pass
     if preflight_spec is None and caps.get("default_speculative_config"):
         preflight_spec = caps["default_speculative_config"]
+    fallback_max_len = min(int(model.get("max_context") or 32768), 262144)
     if existing:
         patch = {}
         if tool_parser and not existing.get("tool_calling"):
@@ -528,14 +623,25 @@ def create_auto_profile(model_id, *, runtime_id=None, tensor_parallel_size=None,
             patch["tool_parser"] = tool_parser
         if preflight_max_len and existing.get("max_model_len") == 32768:
             patch["max_model_len"] = preflight_max_len
+        elif existing.get("max_model_len", 0) > 262144 and not preflight_max_len:
+            patch["max_model_len"] = fallback_max_len
         if preflight_kv and existing.get("kv_cache_dtype") in {"", "auto"}:
             patch["kv_cache_dtype"] = preflight_kv
+        if preflight_batched and existing.get("max_num_batched_tokens") == 4096:
+            patch["max_num_batched_tokens"] = preflight_batched
+        if preflight_seqs and existing.get("max_num_seqs") == 4:
+            patch["max_num_seqs"] = preflight_seqs
         if preflight_spec and not existing.get("speculative_config"):
             patch["speculative_config"] = preflight_spec
         if patch:
             existing = {**existing, **patch}
             db.put("profiles", existing["id"], existing)
         return existing
+    profile_kwargs = {}
+    if preflight_batched:
+        profile_kwargs["max_num_batched_tokens"] = preflight_batched
+    if preflight_seqs:
+        profile_kwargs["max_num_seqs"] = preflight_seqs
     profile = Profile(
         id=profile_id,
         name=model["name"] + " · 自动配置",
@@ -547,12 +653,13 @@ def create_auto_profile(model_id, *, runtime_id=None, tensor_parallel_size=None,
         tensor_parallel_size=len(selected),
         dtype="half" if any(d.get("compute_capability") == [7, 0] for d in selected) else "auto",
         kv_cache_dtype=preflight_kv or caps.get("default_kv_cache_dtype") or "auto",
-        max_model_len=preflight_max_len or int(model.get("max_context") or 32768),
+        max_model_len=preflight_max_len or fallback_max_len,
         speculative_config=preflight_spec,
         tool_calling=bool(tool_parser),
         tool_parser=tool_parser,
         auto_profile=has_zero_env,
         source="auto-default",
+        **profile_kwargs,
     ).model_dump()
     db.put("profiles", profile_id, profile)
     if not model.get("default_profile_id"):
@@ -626,6 +733,38 @@ def backfill_default_profiles() -> list[str]:
             prof["gpu_memory_utilization"] = 0.88
             prof["max_num_seqs"] = min(int(prof.get("max_num_seqs") or 4), 4)
             db.put("profiles", prof["id"], prof)
+        elif (
+            prof.get("source") == "catalog-default"
+            and prof.get("catalog_id") in QWEN4_35B_MODEL_IDS
+        ):
+            changed = False
+            extra = list(prof.get("extra_args") or [])
+            if "--enable-prompt-tokens-details" in extra:
+                prof["extra_args"] = [a for a in extra if a != "--enable-prompt-tokens-details"]
+                changed = True
+            spec = prof.get("speculative_config")
+            if (
+                isinstance(spec, dict)
+                and spec.get("method") == "mtp"
+                and spec.get("num_speculative_tokens") == 5
+                and (spec.get("sampling_policy") or {}).get("adaptive_mtp") == "on"
+            ):
+                prof["speculative_config"] = {
+                    "method": "mtp",
+                    "num_speculative_tokens": 4,
+                    "draft_sample_method": "greedy",
+                    "attention_backend": "FLASH_ATTN_V100",
+                    "use_local_argmax_reduction": True,
+                }
+                changed = True
+            selected_gpus = gpu.selected_devices(prof.get("gpu_uuids") or []) if prof.get("gpu_uuids") else []
+            if _is_32gb_tier(selected_gpus) and prof.get("max_num_batched_tokens") == 2048:
+                prof["max_num_batched_tokens"] = 8192
+                if prof.get("max_num_seqs") == 4:
+                    prof["max_num_seqs"] = 8
+                changed = True
+            if changed:
+                db.put("profiles", prof["id"], prof)
     created = []
     for model in db.all_records("models"):
         if not model.get("catalog_id") or not model_entry(model.get("path", "")):
@@ -689,19 +828,59 @@ def _is_qwen38_27b_dflash_eligible(path, runtime) -> bool:
         return False
 
 
+def _is_qwen4_35b_dflash_eligible(path, runtime) -> bool:
+    """True when a local Qwen4-35B-A3B checkpoint matches the Qwen4 DFlash2 draft architecture."""
+    if not runtime or not runtime.get("validated"):
+        return False
+    distributions = (runtime.get("capabilities") or {}).get("distributions") or {}
+    if distributions and "1cat-vllm" not in distributions:
+        return False
+    from packaging.version import Version
+    from .activation import _runtime_version
+
+    if _runtime_version(runtime) < Version("1.6.0"):
+        return False
+    folder = Path(path).expanduser()
+    cfg_file = folder / "config.json"
+    if not cfg_file.is_file():
+        return False
+    try:
+        config = json.loads(cfg_file.read_bytes())
+        text = config.get("text_config", config)
+        model_type = str(text.get("model_type") or config.get("model_type") or "").lower()
+        if model_type not in {"qwen4_moe", "qwen4_moe_text"}:
+            return False
+        return (
+            text.get("hidden_size") == 2048
+            and text.get("num_hidden_layers") == 40
+            and text.get("vocab_size") in (None, 248320)
+        )
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def capabilities(path, runtime_id):
     runtime = db.get("runtimes", runtime_id, {})
     details = _model_capabilities(path, runtime_id, runtime)
+    from .engine import _runtime_supports_ple_offload
     from .sm70_profiles import PROFILE_NAME
+    from .vram import _host_ram_gb, model_ple_offload_bytes
 
     recipe = (runtime.get("capabilities") or {}).get("sm70_profiles", {}).get(PROFILE_NAME, {})
-    int8 = recipe.get("args", {}).get("kv_cache_dtype") == "int8_per_token_head"
+    bridge = (runtime.get("capabilities") or {}).get("studio_bridge") or {}
+    int8 = bool(
+        recipe.get("args", {}).get("kv_cache_dtype") == "int8_per_token_head"
+        or bridge.get("zero_env_auto_profile")
+    )
     preferred = (details.get("recommended") or {}).get("kv_cache_dtype")
     if int8 and not preferred:
-        # Flash-Next QSA stores host KV separately; its main cache remains FP16.
+        # Flash-Next QSA stores host KV separately; Qwen4-35B uses FP16 KV by default
+        # (with INT8 KV optionally selectable in the UI for ~2.2M token capacity).
         config_file = Path(path).expanduser() / "config.json"
         try:
-            model_type = json.loads(config_file.read_text()).get("model_type")
+            cfg_raw = json.loads(config_file.read_text())
+            text_raw = cfg_raw.get("text_config") if isinstance(cfg_raw.get("text_config"), dict) else cfg_raw
+            model_type = str(text_raw.get("model_type") or cfg_raw.get("model_type") or "").lower()
         except (OSError, ValueError, AttributeError):
             model_type = None
         preferred = (
@@ -727,7 +906,8 @@ def capabilities(path, runtime_id):
             "default_speculative_config": default_spec,
         }
     qwen38_27b_dflash = _is_qwen38_27b_dflash_eligible(path, runtime)
-    if qwen38_27b_dflash and "dflash" not in details.get("accelerators", []):
+    qwen4_35b_dflash = _is_qwen4_35b_dflash_eligible(path, runtime)
+    if (qwen38_27b_dflash or qwen4_35b_dflash) and "dflash" not in details.get("accelerators", []):
         details = {
             **details,
             "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "dflash"])),
@@ -736,12 +916,8 @@ def capabilities(path, runtime_id):
         from .jobs import TERMINAL
         from .sm70_profiles import default_speculation, qualified_draft, release_profile
 
-        draft = release_profile(runtime)["draft"]
-        if details.get("draft_repo_id") == draft["repo"] or (
-            not details.get("draft_repo_id")
-            and ((spec and spec["num_speculative_tokens"] == 4) or qwen38_27b_dflash)
-        ):
-            approved = entry(draft["repo"]) or {}
+        if details.get("draft_repo_id") == QWEN4_35B_DRAFT_REPO or qwen4_35b_dflash:
+            approved = entry(QWEN4_35B_DRAFT_REPO) or {}
             draft_bytes = sum(f.get("bytes", 0) for f in approved.get("files", [])) or None
             active_draft_job = next(
                 (
@@ -749,22 +925,65 @@ def capabilities(path, runtime_id):
                     for j in db.all_records("jobs")
                     if j.get("kind") == "download_model"
                     and j.get("state") not in TERMINAL
-                    and j.get("payload", {}).get("repo_id") == draft["repo"]
+                    and j.get("payload", {}).get("repo_id") == QWEN4_35B_DRAFT_REPO
                 ),
                 None,
             )
             details = {
                 **details,
-                "draft_repo_id": draft["repo"],
-                "draft_local_path": qualified_draft(runtime),
-                "draft_speculative_config": default_speculation(runtime, ""),
-                "draft_download_revision": draft["modelscope_revision"]
-                if approved.get("revision") == draft["modelscope_revision"]
-                else None,
+                "draft_repo_id": QWEN4_35B_DRAFT_REPO,
+                "draft_local_path": _find_qwen4_35b_draft(),
+                "draft_speculative_config": dict(QWEN4_35B_DFLASH_SPEC),
+                "draft_download_revision": approved.get("revision"),
                 "draft_bytes": draft_bytes,
                 "draft_job_id": active_draft_job,
             }
-    return {**details, "default_kv_cache_dtype": preferred or "auto", "int8_kv_available": int8}
+        else:
+            draft = release_profile(runtime)["draft"]
+            if details.get("draft_repo_id") == draft["repo"] or (
+                not details.get("draft_repo_id")
+                and ((spec and spec["num_speculative_tokens"] == 4) or qwen38_27b_dflash)
+            ):
+                approved = entry(draft["repo"]) or {}
+                draft_bytes = sum(f.get("bytes", 0) for f in approved.get("files", [])) or None
+                active_draft_job = next(
+                    (
+                        j["id"]
+                        for j in db.all_records("jobs")
+                        if j.get("kind") == "download_model"
+                        and j.get("state") not in TERMINAL
+                        and j.get("payload", {}).get("repo_id") == draft["repo"]
+                    ),
+                    None,
+                )
+                details = {
+                    **details,
+                    "draft_repo_id": draft["repo"],
+                    "draft_local_path": qualified_draft(runtime),
+                    "draft_speculative_config": default_speculation(runtime, ""),
+                    "draft_download_revision": draft["modelscope_revision"]
+                    if approved.get("revision") == draft["modelscope_revision"]
+                    else None,
+                    "draft_bytes": draft_bytes,
+                    "draft_job_id": active_draft_job,
+                }
+    verified_item = model_entry(path)
+    ple_bytes = model_ple_offload_bytes(path, verified_item["id"] if verified_item else None)
+    has_ple_ngram = ple_bytes > 0
+    host_ram_total_gb, host_ram_avail_gb = _host_ram_gb() if has_ple_ngram else (0.0, 0.0)
+    ple_offload_supported = _runtime_supports_ple_offload(
+        runtime, (runtime.get("capabilities") or {}).get("serve_flags")
+    )
+    return {
+        **details,
+        "default_kv_cache_dtype": preferred or "auto",
+        "int8_kv_available": int8,
+        "has_ple_ngram": has_ple_ngram,
+        "ple_ngram_bytes": ple_bytes,
+        "ple_offload_supported": ple_offload_supported,
+        "host_ram_total_gb": host_ram_total_gb,
+        "host_ram_available_gb": host_ram_avail_gb,
+    }
 
 
 def _model_capabilities(path, runtime_id, runtime):
@@ -986,7 +1205,15 @@ def validate_features(profile, *, default_fields=()):
             registered = next(
                 (m for m in db.all_records("models") if m["path"] == str(draft.resolve())), {}
             )
-            if expected and registered.get("repo_id") != expected:
+            if expected == QWEN4_35B_DRAFT_REPO:
+                matches_q4_draft = (
+                    registered.get("repo_id") == expected
+                    or registered.get("catalog_id") == expected
+                    or _is_qwen4_35b_dflash_draft_dir(draft.resolve())
+                )
+                if not matches_q4_draft:
+                    raise ValueError("Draft does not match the verified Qwen4-35B DFlash2 recipe")
+            elif expected and registered.get("repo_id") != expected:
                 raise ValueError("Draft does not match the verified DFlash2 recipe")
             from .sm70_profiles import MODEL_IDS, qualified_draft, release_profile
 

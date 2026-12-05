@@ -324,9 +324,11 @@ async def _forward(request: Request, endpoint: str, source: str):
     if source == "studio":
         from .attachments import prepare_messages
         from .chat_settings import normalize
+        from .model_controls import sampling_for_request
 
         for key in ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty"):
             body.pop(key, None)
+        body.update(sampling_for_request(state["profile"], body.get("chat_template_kwargs")))
         body["messages"] = prepare_messages(body.get("messages", []), state["profile"])
         limit = normalize({k: body[k] for k in ("max_tokens", "max_tokens_mode") if k in body})
         body["max_tokens"] = limit["max_tokens"]
@@ -337,7 +339,7 @@ async def _forward(request: Request, endpoint: str, source: str):
             body.pop("max_tokens", None)
     if agent_context:
         from .agent import tasks as agent_tasks
-        from .model_controls import thinking_kwargs
+        from .model_controls import sampling_for_request, thinking_kwargs
 
         run = agent_tasks.runs.get(agent_context["task_id"])
         if not run or run.cancel_requested or run.shutdown_requested:
@@ -346,6 +348,12 @@ async def _forward(request: Request, endpoint: str, source: str):
             **(body.get("chat_template_kwargs") or {}),
             **thinking_kwargs(state["profile"], run.record.get("thinking"), run.record.get("thinking_effort")),
         }
+        # Let local vLLM compute the exact remaining context budget (max_model_len - prompt_tokens)
+        # instead of enforcing arbitrary harness-side output caps (e.g. 64K / 8K).
+        body.pop("max_tokens", None)
+        body.pop("max_completion_tokens", None)
+        for key, value in sampling_for_request(state["profile"], body.get("chat_template_kwargs")).items():
+            body.setdefault(key, value)
     from .model_controls import needs_raw_think_tokens
 
     if needs_raw_think_tokens(state["profile"]):

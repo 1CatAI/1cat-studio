@@ -81,6 +81,7 @@ export function newProfile(model: Model, runtimeId: string): Profile {
     attention_backend: null,
     enforce_eager: false,
     enable_prefix_caching: true,
+    ple_offload: "auto",
     speculative_config: null,
     extra_args: [],
     default_sampling: {
@@ -187,6 +188,11 @@ export function ProfileEditor({
     draft_speculative_config?: Record<string, unknown>;
     draft_bytes?: number | null;
     draft_job_id?: string | null;
+    has_ple_ngram?: boolean;
+    ple_ngram_bytes?: number;
+    ple_offload_supported?: boolean;
+    host_ram_total_gb?: number;
+    host_ram_available_gb?: number;
     reason?: string;
     tool_reason?: string;
     vision_reason?: string;
@@ -343,6 +349,8 @@ export function ProfileEditor({
         gpu_memory_utilization: p.gpu_memory_utilization,
         speculative_config: specMethodKey ? { method: specMethodKey } : null,
         draft_bytes: caps?.draft_bytes || undefined,
+        draft_repo_id: caps?.draft_repo_id || undefined,
+        ple_offload: p.ple_offload || "auto",
         auto_profile: !!p.auto_profile,
       })
         .then((result) => {
@@ -365,23 +373,40 @@ export function ProfileEditor({
     p.max_num_seqs,
     p.kv_cache_dtype,
     p.gpu_memory_utilization,
+    p.ple_offload,
     p.auto_profile,
     specMethodKey,
     caps?.default_kv_cache_dtype,
     caps?.draft_bytes,
+    caps?.draft_repo_id,
   ]);
   const canSave = !saving && !!caps && !needsDraft && !!p.name && !!p.model_path && !!p.runtime_id && !!p.gpu_uuids.length;
+  const pleLabels: Record<string, string> = {
+    auto: t("自动", "Auto"),
+    ram: t("内存", "RAM"),
+    disk: t("硬盘", "Disk"),
+  };
+  const hasPleNgram = !!(caps?.has_ple_ngram || vramEstimate?.has_ple_ngram);
+  const pleMode = p.ple_offload || "auto";
+  const pleGb = vramEstimate?.offloaded_weights_gb
+    ?? (caps?.ple_ngram_bytes ? caps.ple_ngram_bytes / 1024 ** 3 : 0);
+  const hostAvailGb = vramEstimate?.host_ram_available_gb || caps?.host_ram_available_gb || 0;
   const activeProfile = activeEngine?.profile_id === p.id ? activeEngine?.profile : undefined;
   const changed = activeProfile ? [
     [t("上下文", "Context"), `${activeProfile.max_model_len / 1024}K`, `${p.max_model_len / 1024}K`],
     [t("加速", "Acceleration"), accelerationLabel(activeProfile) || t("关闭", "Off"),
       accelerationLabel({ speculative_config: specValue }) || t("关闭", "Off")],
+    ...(hasPleNgram ? [[
+      "N-gram",
+      pleLabels[activeProfile.ple_offload || "auto"] || "Auto",
+      pleLabels[pleMode] || "Auto",
+    ]] : []),
   ].filter(([, before, after]) => before !== after) : [];
   async function saveProfile(launch: boolean) {
     setSaving(true);
     try {
       const profile = await mutation<Profile>("/api/profiles", {
-        ...p, dtype: undefined, kv_cache_dtype: p.kv_cache_dtype || undefined, speculative_config: specOverride === null ? undefined : wantsDraft ? { ...specValue, model: draftPath } : spec.trim() ? JSON.parse(spec) : null,
+        ...p, dtype: undefined, kv_cache_dtype: p.kv_cache_dtype || undefined, ple_offload: pleMode, speculative_config: specOverride === null ? undefined : wantsDraft ? { ...specValue, model: draftPath } : spec.trim() ? JSON.parse(spec) : null,
         extra_args: JSON.parse(extras), default_sampling: { ...p.default_sampling, max_tokens: null },
         max_num_batched_tokens: undefined, attention_backend: undefined, quantization: undefined,
         tool_calling: undefined, tool_parser: undefined, vision_enabled: undefined,
@@ -605,6 +630,60 @@ export function ProfileEditor({
                   </button>
                 ))}
               </Segments>
+            </Field>
+          )}
+          {hasPleNgram && (
+            <Field
+              label={t("N-gram 表存放 (PLE)", "N-gram table placement (PLE)")}
+              hint={
+                pleMode === "disk"
+                  ? t(
+                      `已自动识别 ${pleGb.toFixed(1)} GB N-gram 表：硬盘直读 mmap，仅占 ~1.5 GB 内存缓存（0 显存，Prefill 无损，低内存推荐）。`,
+                      `Detected ${pleGb.toFixed(1)} GB N-gram table: streams from disk mmap with ~1.5 GB RAM cache (0 VRAM, lossless prefill).`,
+                    )
+                  : pleMode === "ram"
+                    ? t(
+                        `已自动识别 ${pleGb.toFixed(1)} GB N-gram 表：常驻锁页内存，极限解码速度（0 显存${hostAvailGb > 0 ? `，本机可用内存 ${hostAvailGb.toFixed(1)} GB` : ""}）。`,
+                        `Detected ${pleGb.toFixed(1)} GB N-gram table: pinned in host RAM for peak decode speed (0 VRAM${hostAvailGb > 0 ? `, ${hostAvailGb.toFixed(1)} GB RAM free` : ""}).`,
+                      )
+                    : t(
+                        `已自动识别 ${pleGb.toFixed(1)} GB N-gram 表（0 显存）：内存充裕放内存，低内存或容器受限自动切硬盘${vramEstimate?.ple_resolved_mode ? `（当前预计：${vramEstimate.ple_resolved_mode === "disk" ? "放硬盘" : "放内存"}）` : ""}。`,
+                        `Detected ${pleGb.toFixed(1)} GB N-gram table (0 VRAM): uses RAM when headroom allows, else auto-falls back to disk${vramEstimate?.ple_resolved_mode ? ` (est: ${vramEstimate.ple_resolved_mode === "disk" ? "Disk" : "RAM"})` : ""}.`,
+                      )
+              }
+            >
+              <Segments
+                className="oc-segments"
+                role="radiogroup"
+                aria-label={t("N-gram 表存放 (PLE)", "N-gram table placement (PLE)")}
+              >
+                {(
+                  [
+                    ["auto", t("自动", "Auto")],
+                    ["ram", t("放内存", "RAM")],
+                    ["disk", t("放硬盘", "Disk")],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={pleMode === value}
+                    tabIndex={pleMode === value ? 0 : -1}
+                    onClick={() => set("ple_offload", value)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </Segments>
+              {caps && caps.ple_offload_supported === false && (
+                <p className="oc-muted" style={{ margin: "6px 0 0", fontSize: 12 }}>
+                  {t(
+                    "当前运行环境版本较旧，暂不支持 --ple-offload 切换；升级 1Cat-vLLM 至 1.6.1+ 后自动生效。",
+                    "The selected runtime does not support --ple-offload yet; upgrade 1Cat-vLLM to 1.6.1+ to apply.",
+                  )}
+                </p>
+              )}
             </Field>
           )}
       </div>
@@ -1024,7 +1103,7 @@ export function ModelsPage() {
                       : t("未运行", "Stopped")}
                   </span>
                 </div>
-                {engine?.profile_id === p.id && engine?.profile && ["max_model_len", "dtype", "kv_cache_dtype", "tensor_parallel_size", "runtime_id", "speculative_config", "tool_calling", "vision_enabled", "extra_args"].some(key => JSON.stringify(p[key as keyof Profile]) !== JSON.stringify(engine?.profile?.[key as keyof Profile])) &&
+                {engine?.profile_id === p.id && engine?.profile && ["max_model_len", "dtype", "kv_cache_dtype", "tensor_parallel_size", "runtime_id", "ple_offload", "speculative_config", "tool_calling", "vision_enabled", "extra_args"].some(key => JSON.stringify(p[key as keyof Profile]) !== JSON.stringify(engine?.profile?.[key as keyof Profile])) &&
                   <p className="oc-profile-change">{t("重启模型后应用已保存的设置。", "Restart the model to apply the saved settings.")}</p>}
                 <div className="oc-actions oc-spaced">
                   <Action

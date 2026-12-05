@@ -51,6 +51,7 @@ def test_dsh_runtime_prepare_wires_active_model_and_full_access(tmp_path, monkey
         assert provider["baseURL"].endswith("/internal/agent/v1")
         assert provider["models"][0]["id"] == "inkling-2-mini"
         assert provider["models"][0]["contextWindow"] == 131072
+        assert provider["models"][0]["maxTokens"] == 131072
         assert by_id["agent-default-model"]["config"] == {
             "provider": "onecat-local",
             "model": "inkling-2-mini",

@@ -114,6 +114,7 @@ if (root/'video/fastpath.py').is_file():
  creative_fastpath=studio_capabilities()
 print('ONECAT_RUNTIME='+json.dumps({'python_version':sys.version.split()[0],
  'prompt_token_details':(root/'entrypoints/openai/cli_args.py').is_file() and 'enable_prompt_tokens_details' in (root/'entrypoints/openai/cli_args.py').read_text(),
+ 'ple_offload':(root/'config/offload.py').is_file() and 'ple_offload' in (root/'config/offload.py').read_text(),
  'python_base':sys.base_prefix,'vllm_version':getattr(vllm,'__version__','unknown'),
  'distribution_version':distributions.get('1cat-vllm') or distributions.get('vllm'),
  'distributions':distributions,
@@ -933,6 +934,9 @@ def register_staged_ota_runtime() -> dict | None:
         settings["default_runtime_id"] = record["id"]
         db.put("settings", "main", settings)
         _migrate_managed_profiles_to_runtime(record)
+        from . import catalog
+
+        catalog.backfill_default_profiles()
         marker.unlink(missing_ok=True)
         return record
     except Exception:

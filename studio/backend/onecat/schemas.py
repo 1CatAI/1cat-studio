@@ -88,6 +88,7 @@ class Profile(StrictModel):
     attention_backend: str | None = None
     enforce_eager: bool = False
     enable_prefix_caching: bool = True
+    ple_offload: Literal["auto", "ram", "disk"] = "auto"
     speculative_config: dict | None = None
     auto_profile: bool = False
     extra_args: list[str] = Field(default_factory=list)
@@ -149,6 +150,7 @@ class Profile(StrictModel):
             "--enforce-eager",
             "--enable-prefix-caching",
             "--no-enable-prefix-caching",
+            "--ple-offload",
             "--enable-auto-tool-choice",
             "--tool-call-parser",
             "--limit-mm-per-prompt",

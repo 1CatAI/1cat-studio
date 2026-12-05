@@ -15,6 +15,13 @@ export type VramEstimate = {
   weights_total_gb: number;
   weights_per_gpu_gb: number;
   offloaded_weights_gb?: number;
+  has_ple_ngram?: boolean;
+  ple_offload?: "auto" | "ram" | "disk";
+  ple_resolved_mode?: "ram" | "disk" | null;
+  ple_ram_tight?: boolean;
+  host_ram_total_gb?: number;
+  host_ram_available_gb?: number;
+  ple_ram_recommended_gb?: number;
   draft_total_gb: number;
   draft_per_gpu_gb: number;
   runtime_overhead_per_gpu_gb: number;
@@ -138,10 +145,15 @@ export function VramMeter({
         </div>
         {(safeEst.offloaded_weights_gb ?? 0) >= 1 && (
           <div className="oc-muted" style={{ fontSize: 11, marginTop: 4 }}>
-            {t(
-              `另 ${safeEst.offloaded_weights_gb!.toFixed(1)} GB N-gram 驻内存/磁盘，不占显存`,
-              `+${safeEst.offloaded_weights_gb!.toFixed(1)} GB N-gram in RAM/disk (not VRAM)`,
-            )}
+            {safeEst.ple_resolved_mode === "disk"
+              ? t(
+                  `另 ${safeEst.offloaded_weights_gb!.toFixed(1)} GB N-gram 放硬盘直读（~1.5 GB 缓存，0 显存）`,
+                  `+${safeEst.offloaded_weights_gb!.toFixed(1)} GB N-gram on disk mmap (~1.5 GB cache, 0 VRAM)`,
+                )
+              : t(
+                  `另 ${safeEst.offloaded_weights_gb!.toFixed(1)} GB N-gram 驻内存/硬盘，不占显存`,
+                  `+${safeEst.offloaded_weights_gb!.toFixed(1)} GB N-gram in RAM/disk (not VRAM)`,
+                )}
           </div>
         )}
       </div>
@@ -294,14 +306,19 @@ export function VramMeter({
         </span>
         {(safeEst.offloaded_weights_gb ?? 0) >= 1 && (
           <span>
-            {t("内存 N-gram", "RAM N-gram")}{" "}
+            {safeEst.ple_resolved_mode === "disk"
+              ? t("硬盘 N-gram", "Disk N-gram")
+              : t("内存 N-gram", "RAM N-gram")}{" "}
             <b>{safeEst.offloaded_weights_gb!.toFixed(1)}G</b>
           </span>
         )}
       </div>
 
-      {safeEst.status !== "ok" && (
-        <div className="oc-vram-alert" data-status={safeEst.status}>
+      {(safeEst.status !== "ok" || safeEst.ple_ram_tight) && (
+        <div
+          className="oc-vram-alert"
+          data-status={safeEst.status !== "ok" ? safeEst.status : "tight"}
+        >
           <Sparkles size={13} aria-hidden="true" />
           <span>{t(safeEst.advice_zh, safeEst.advice_en)}</span>
         </div>

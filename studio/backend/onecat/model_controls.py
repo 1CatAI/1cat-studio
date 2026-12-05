@@ -132,13 +132,26 @@ def needs_raw_think_tokens(profile: dict) -> bool:
     return _raw_think_tokens_for_file(str(file), stat.st_mtime_ns, stat.st_size)
 
 
-# Qwen3.x model cards: thinking and instruct modes have separate recommendations.
-# Instruct presence_penalty is 0 instead of the card's 1.5: on SM70 DFlash2 the
-# penalty path adds ~3.5 ms per verify round (12.7 -> 16.2 ms) with no change in
-# acceptance. The card lists 0-2 as the valid range.
+# Official Qwen3.x / Qwen4 model-card sampling presets:
+# - Thinking mode:     temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0, repetition_penalty=1.0
+# - Non-thinking mode: temperature=0.7, top_p=0.80, top_k=20, min_p=0.0, presence_penalty=1.5, repetition_penalty=1.0
 QWEN3_SAMPLING = {
     True: {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0},
-    False: {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0},
+    False: {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repetition_penalty": 1.0},
+}
+
+_QWEN_SAMPLING_MODEL_TYPES = {
+    "qwen4_moe",
+    "qwen4_moe_text",
+    "qwen4_exp",
+    "qwen4_exp_text",
+    "qwen3_5",
+    "qwen3_5_text",
+    "qwen3_5_moe",
+    "qwen3_5_moe_text",
+    "qwen3",
+    "qwen3_moe",
+    "qwen3_next",
 }
 
 
@@ -148,9 +161,33 @@ def recommended_sampling(profile: dict) -> dict | None:
     parser = next((v.split("=", 1)[1] for v in args if v.startswith("--reasoning-parser=")), None)
     if parser is None and "--reasoning-parser" in args[:-1]:
         parser = args[args.index("--reasoning-parser") + 1]
-    if not parser or not parser.startswith("qwen3"):
-        return None
-    return {"thinking": dict(QWEN3_SAMPLING[True]), "instruct": dict(QWEN3_SAMPLING[False])}
+    if parser and parser.startswith("qwen3"):
+        return {"thinking": dict(QWEN3_SAMPLING[True]), "instruct": dict(QWEN3_SAMPLING[False])}
+    if profile.get("model_path"):
+        cfg_file = Path(profile["model_path"]).expanduser() / "config.json"
+        try:
+            cfg = json.loads(cfg_file.read_text())
+            text = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
+            model_type = str(text.get("model_type") or cfg.get("model_type") or "").lower()
+            if model_type in _QWEN_SAMPLING_MODEL_TYPES:
+                return {"thinking": dict(QWEN3_SAMPLING[True]), "instruct": dict(QWEN3_SAMPLING[False])}
+        except (OSError, ValueError, AttributeError):
+            pass
+    return None
+
+
+def sampling_for_request(profile: dict, chat_template_kwargs: dict | None = None) -> dict:
+    """Return official model-card sampling parameters for the active thinking mode."""
+    rec = recommended_sampling(profile)
+    if not rec:
+        return {}
+    kwargs = chat_template_kwargs if isinstance(chat_template_kwargs, dict) else {}
+    thinking = True
+    if "enable_thinking" in kwargs and kwargs["enable_thinking"] is not None:
+        thinking = bool(kwargs["enable_thinking"])
+    elif str(kwargs.get("reasoning_effort") or "").lower() == "none":
+        thinking = False
+    return dict(rec["thinking"] if thinking else rec["instruct"])
 
 
 def thinking_kwargs(profile: dict, thinking: bool | None, effort: str | None = None) -> dict:

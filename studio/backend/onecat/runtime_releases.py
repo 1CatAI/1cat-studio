@@ -568,21 +568,23 @@ def catalog(*, force=False) -> dict:
 
 
 def installed_runtime(release: dict) -> dict | None:
+    target_shas = [str(a.get("sha256") or "").lower() for a in release.get("assets") or [] if a.get("sha256")]
+    target_main_sha = str(release.get("sha256") or "").lower()
     for runtime in db.all_records("runtimes"):
         installed = runtime.get("release") or {}
-        if (
-            runtime.get("validated")
-            and installed.get("url") == release["url"]
-            and installed.get("sha256") == release["sha256"]
-        ):
-            old_assets = installed.get("assets")
-            if not old_assets and len(release["assets"]) > 1:
+        if not runtime.get("validated"):
+            continue
+        inst_main_sha = str(installed.get("sha256") or "").lower()
+        if not target_main_sha or inst_main_sha != target_main_sha:
+            continue
+        old_assets = installed.get("assets")
+        if not old_assets and len(release["assets"]) > 1:
+            continue
+        if old_assets:
+            inst_shas = [str(a.get("sha256") or "").lower() for a in old_assets if a.get("sha256")]
+            if inst_shas != target_shas:
                 continue
-            if old_assets and [(a["url"], a["sha256"]) for a in old_assets] != [
-                (a["url"], a["sha256"]) for a in release["assets"]
-            ]:
-                continue
-            return runtime
+        return runtime
     return None
 
 

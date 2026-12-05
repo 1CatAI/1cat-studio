@@ -904,6 +904,8 @@ def create_app() -> FastAPI:
             gpu_memory_utilization=float(payload.get("gpu_memory_utilization") or 0.80),
             speculative_config=spec if isinstance(spec, dict) else None,
             draft_bytes=int(payload["draft_bytes"]) if payload.get("draft_bytes") else None,
+            draft_repo_id=str(payload.get("draft_repo_id") or "") or None,
+            ple_offload=str(payload.get("ple_offload") or "auto"),
             auto_profile=bool(payload.get("auto_profile")),
         )
 

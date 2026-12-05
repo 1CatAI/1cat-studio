@@ -35,6 +35,8 @@ _ENGINE_FAILURE_MARKERS = re.compile(
 _ENGINE_WRAPPER_ERRORS = (
     "engine core initialization failed",
     "engine startup failed",
+    "workerproc initialization failed",
+    "broken pipe",
     "resource_tracker:",
 )
 
@@ -319,7 +321,16 @@ def runtime_env(runtime: dict, profile: dict) -> dict:
     env["TRANSFORMERS_OFFLINE"] = "1"
     env.setdefault("ONECAT_STUDIO_MANAGED", "1")
     if "PYTORCH_CUDA_ALLOC_CONF" not in runtime.get("environment", {}):
-        env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+        from .vram import model_ple_offload_bytes
+
+        # PLE disk offload shares CUDA tensors between sibling workers via CUDA IPC;
+        # expandable_segments uses VMM fd export (pidfd_getfd), which fails with EPERM
+        # under Linux Yama ptrace_scope=1. Skip expandable_segments for PLE models.
+        has_ple = model_ple_offload_bytes(
+            profile.get("model_path"), profile.get("catalog_id")
+        ) > 0
+        if not has_ple:
+            env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     if runtime.get("python_path"):
         python = Path(runtime["python_path"]).expanduser()
         # Imported runtimes can point to a venv interpreter symlink while Ninja
@@ -550,10 +561,43 @@ def supported_extra_args(args: list[str], flags) -> list[str]:
     return kept
 
 
+def _runtime_supports_ple_offload(runtime: dict, flags) -> bool:
+    if flags:
+        return "--ple-offload" in flags
+    caps = runtime.get("capabilities") or {}
+    if "ple_offload" in caps:
+        return bool(caps["ple_offload"])
+    src = caps.get("source_path")
+    if src:
+        offload_py = Path(str(src)) / "config" / "offload.py"
+        try:
+            if offload_py.is_file():
+                return "ple_offload" in offload_py.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            pass
+    return False
+
+
 def build_argv(profile: dict, runtime: dict, port: int, api_key: str | None) -> list[str]:
     p = Profile.model_validate(profile)
     capabilities = runtime.get("capabilities", {})
     bridge = capabilities.get("studio_bridge") or {}
+    flags = capabilities.get("serve_flags")
+    from .vram import model_ple_offload_bytes
+
+    has_ple = model_ple_offload_bytes(p.model_path, p.catalog_id) > 0
+    ple_supported = _runtime_supports_ple_offload(runtime, flags)
+    prompt_details_enabled = bool(
+        capabilities.get(
+            "prompt_token_details",
+            runtime.get("release", {}).get("capabilities", {}).get("prompt_token_details", False),
+        )
+    )
+    extra_args_clean = (
+        [a for a in p.extra_args if a != "--enable-prompt-tokens-details"]
+        if prompt_details_enabled
+        else list(p.extra_args)
+    )
     if p.auto_profile and bridge.get("zero_env_auto_profile"):
         # Zero-config mode: pass only topology/identity/auth and explicit opt-ins,
         # letting 1Cat-vLLM's SM70AutoProfileResolver pick verified KV/MTP/tool/attention defaults.
@@ -578,19 +622,17 @@ def build_argv(profile: dict, runtime: dict, port: int, api_key: str | None) -> 
             command += ["--quantization", p.quantization]
         if p.enforce_eager:
             command.append("--enforce-eager")
+        if ple_supported and (has_ple or p.ple_offload != "auto"):
+            command += ["--ple-offload", p.ple_offload]
         if p.speculative_config:
             command += ["--speculative-config", json.dumps(p.speculative_config)]
-        if capabilities.get(
-            "prompt_token_details",
-            runtime.get("release", {}).get("capabilities", {}).get("prompt_token_details", False),
-        ):
+        if prompt_details_enabled:
             command.append("--enable-prompt-tokens-details")
         if p.tool_calling and p.tool_parser:
             command += ["--enable-auto-tool-choice", "--tool-call-parser", p.tool_parser]
-        flags = capabilities.get("serve_flags")
         if flags and "--disable-uvicorn-access-log" in flags:
             command.append("--disable-uvicorn-access-log")
-        return command + supported_extra_args(p.extra_args, flags)
+        return command + supported_extra_args(extra_args_clean, flags)
     command = [
         runtime["python_path"],
         "-m",
@@ -628,16 +670,14 @@ def build_argv(profile: dict, runtime: dict, port: int, api_key: str | None) -> 
         command += ["--attention-backend", p.attention_backend]
     if p.enforce_eager:
         command.append("--enforce-eager")
+    if ple_supported and (has_ple or p.ple_offload != "auto"):
+        command += ["--ple-offload", p.ple_offload]
     command.append(
         "--enable-prefix-caching" if p.enable_prefix_caching else "--no-enable-prefix-caching"
     )
     if p.speculative_config:
         command += ["--speculative-config", json.dumps(p.speculative_config)]
-    capabilities = runtime.get("capabilities", {})
-    if capabilities.get(
-        "prompt_token_details",
-        runtime.get("release", {}).get("capabilities", {}).get("prompt_token_details", False),
-    ):
+    if prompt_details_enabled:
         command.append("--enable-prompt-tokens-details")
     if p.tool_calling:
         command += ["--enable-auto-tool-choice", "--tool-call-parser", p.tool_parser]
@@ -648,10 +688,9 @@ def build_argv(profile: dict, runtime: dict, port: int, api_key: str | None) -> 
     ]
     if p.vision_enabled and p.vision_processor_kwargs:
         command += ["--mm-processor-kwargs", json.dumps(p.vision_processor_kwargs)]
-    flags = (runtime.get("capabilities") or {}).get("serve_flags")
     if flags and "--disable-uvicorn-access-log" in flags:
         command.append("--disable-uvicorn-access-log")
-    return command + supported_extra_args(p.extra_args, flags)
+    return command + supported_extra_args(extra_args_clean, flags)
 
 
 def command_preview(profile: dict) -> str:

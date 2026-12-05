@@ -8,6 +8,8 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
+import psutil
+
 from . import db, gpu
 
 # Known catalog architecture KV dimensions for models not yet downloaded locally.
@@ -45,6 +47,7 @@ _CATALOG_KV_SPECS: dict[str, tuple[int, int, int, int, float]] = {
     "groxaxo/Qwen3.6-27B-OBLITERATED-GPTQ-Pro-selective-4bit-g128": (16, 48, 4, 256, 72.0),
     # Qwen4-35B-A3B (10 full QSA + 30 GDN linear, 2 KV heads, head_dim 256, fp32 SSM ~120 MB/seq total)
     "RadixArk/Qwen4-35B-A3B-NVFP4": (10, 30, 2, 256, 120.0),
+    "Qwen/Qwen4-35B-A3B-FP8": (10, 30, 2, 256, 120.0),
     # Qwen3.8-Flash-Next
     "Qwen/Qwen3.8-Flash-Next-FP8": (12, 36, 2, 256, 0.0),
     "RadixArk/Qwen3.8-Flash-Next-NVFP4": (16, 0, 2, 256, 0.0),
@@ -66,6 +69,7 @@ _CATALOG_KV_SPECS: dict[str, tuple[int, int, int, int, float]] = {
 _CATALOG_PLE_OFFLOAD_BYTES: dict[str, int] = {
     # 10,000,000 * 2048 FP8 + scales (128 shards, measured 20.523 GB = 19.11 GiB)
     "RadixArk/Qwen4-35B-A3B-NVFP4": 20_523_000_000,
+    "Qwen/Qwen4-35B-A3B-FP8": 20_523_000_000,
     # 12,500,000 * 4096 FP8 PLE N-gram table (~47.69 GiB)
     "Qwen/Qwen3.8-Flash-Next-FP8": 51_201_395_000,
     "RadixArk/Qwen3.8-Flash-Next-NVFP4": 51_201_395_000,
@@ -324,14 +328,107 @@ def _effective_kv_dtype(
     return "auto"
 
 
-def _dflash_draft_bytes(draft_bytes: int | None = None) -> int:
+def model_ple_offload_bytes(
+    model_path: str | None = None,
+    catalog_id: str | None = None,
+) -> int:
+    """Return PLE N-gram table bytes for a local checkpoint or catalog entry (0 if none)."""
+    spec = _local_model_spec(model_path) if model_path else None
+    if spec and int(spec.get("offloaded_weight_bytes") or 0) > 0:
+        return int(spec["offloaded_weight_bytes"])
+    if catalog_id:
+        return catalog_ple_offload_bytes(catalog_id)
+    return 0
+
+
+def _active_engine_reclaimable_ram_bytes() -> int:
+    """Host RAM currently held by Studio's own running inference engine.
+
+    Studio always unloads the active text engine before starting or reloading a
+    profile, so its resident memory (including any pinned PLE N-gram shards)
+    will be freed before the next engine probes ``MemAvailable``.
+    """
+    try:
+        from . import engine
+
+        pids = engine.owned_pids()
+    except Exception:
+        return 0
+    if not pids:
+        return 0
+    reclaimable = 0
+    for pid in pids:
+        try:
+            proc = psutil.Process(pid)
+            try:
+                mem = proc.memory_full_info()
+                pss = getattr(mem, "pss", None)
+                reclaimable += int(pss if pss is not None else mem.rss)
+            except (psutil.Error, AttributeError):
+                reclaimable += int(proc.memory_info().rss)
+        except psutil.Error:
+            continue
+    return reclaimable
+
+
+def _host_ram_gb() -> tuple[float, float]:
+    """Return (total_gb, available_gb) of physical host RAM, respecting cgroup limits.
+
+    Adds back resident RAM held by Studio's own running inference engine so
+    profile estimates while a PLE model is loaded match what ``--ple-offload
+    auto`` will actually observe after unloading the current engine.
+    """
+    try:
+        vm = psutil.virtual_memory()
+        total = int(vm.total)
+        avail = int(vm.available)
+    except Exception:
+        return 0.0, 0.0
+    # Respect container cgroup v2/v1 memory caps if smaller than host RAM.
+    for limit_path, usage_path in (
+        (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory.current")),
+        (
+            Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"),
+            Path("/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+        ),
+    ):
+        try:
+            raw_limit = limit_path.read_text().strip()
+            if not raw_limit or raw_limit == "max":
+                continue
+            lim = int(raw_limit)
+            if 0 < lim < total:
+                total = lim
+                usage = int(usage_path.read_text().strip())
+                avail = min(avail, max(0, lim - usage))
+                break
+        except (OSError, ValueError):
+            continue
+    reclaimable = _active_engine_reclaimable_ram_bytes()
+    if reclaimable > 0:
+        avail = min(total, avail + reclaimable)
+    return round(total / _GIB, 1), round(avail / _GIB, 1)
+
+
+def _dflash_draft_bytes(
+    draft_bytes: int | None = None,
+    draft_repo_id: str | None = None,
+    catalog_id: str | None = None,
+) -> int:
     if draft_bytes and draft_bytes > 0:
         return int(draft_bytes)
     from . import catalog
 
-    draft = catalog.entry("incoai/Qwen3.8-27B-DFlash2") or {}
+    repo = draft_repo_id
+    if not repo and catalog_id:
+        target = catalog.entry(catalog_id) or {}
+        repo = target.get("draft_repo_id")
+    repo = repo or "incoai/Qwen3.8-27B-DFlash2"
+    draft = catalog.entry(repo) or {}
     total = sum(f.get("bytes", 0) for f in draft.get("files", []))
-    return total or int(3.58 * _GIB)
+    if total:
+        return total
+    return int(0.74 * _GIB) if "qwen4" in repo.lower() else int(3.58 * _GIB)
 
 
 def _format_tokens_short(tokens: int) -> str:
@@ -356,6 +453,8 @@ def estimate_vram(
     gpu_memory_utilization: float = 0.80,
     speculative_config: dict | None = None,
     draft_bytes: int | None = None,
+    draft_repo_id: str | None = None,
+    ple_offload: str = "auto",
     auto_profile: bool = False,
 ) -> dict:
     """Compute a per-GPU and total VRAM estimate for a model + launch configuration."""
@@ -424,7 +523,12 @@ def estimate_vram(
 
     spec_method = str((speculative_config or {}).get("method") or "").lower()
     if spec_method == "dflash":
-        draft_total_gb = _dflash_draft_bytes(draft_bytes) / _GIB
+        inferred_draft_repo = draft_repo_id
+        if not inferred_draft_repo and spec.get("model_type") in {"qwen4_moe", "qwen4_moe_text"}:
+            inferred_draft_repo = "RadixArk/Qwen4-35B-A3B-DFlash2"
+        draft_total_gb = _dflash_draft_bytes(
+            draft_bytes, draft_repo_id=inferred_draft_repo, catalog_id=catalog_id
+        ) / _GIB
         draft_per_gpu_gb = draft_total_gb / tp
     else:
         draft_total_gb = 0.0
@@ -549,9 +653,48 @@ def estimate_vram(
             f"~{full_context_slots:.1f}× full context)."
         )
 
+    ple_mode = str(ple_offload or "auto").strip().lower()
+    if ple_mode not in {"auto", "ram", "disk"}:
+        ple_mode = "auto"
+    has_ple_ngram = offloaded_weights_gb >= 0.5
+    host_ram_total_gb, host_ram_avail_gb = _host_ram_gb() if has_ple_ngram else (0.0, 0.0)
+    ple_ram_recommended_gb = (
+        round(offloaded_weights_gb + max(16.0, 3.0 * tp + 6.0), 1)
+        if has_ple_ngram
+        else 0.0
+    )
+    ple_resolved_mode: str | None = None
+    ple_ram_tight = False
+    if has_ple_ngram:
+        if ple_mode == "disk":
+            ple_resolved_mode = "disk"
+        elif ple_mode == "ram":
+            ple_resolved_mode = "ram"
+            if host_ram_avail_gb > 0 and host_ram_avail_gb < offloaded_weights_gb + 12.0:
+                ple_ram_tight = True
+        else:
+            ple_resolved_mode = (
+                "ram"
+                if (host_ram_avail_gb <= 0 or host_ram_avail_gb >= ple_ram_recommended_gb)
+                else "disk"
+            )
+
     if offloaded_weights_gb >= 1.0 and status != "unknown":
-        advice_zh += f"（另 {offloaded_weights_gb:.1f} GB N-gram 权重常驻内存或磁盘，不占用显存）"
-        advice_en += f" ({offloaded_weights_gb:.1f} GB N-gram table stays in host RAM/disk, not GPU VRAM.)"
+        if ple_resolved_mode == "disk":
+            advice_zh += f"（另 {offloaded_weights_gb:.1f} GB N-gram 权重放硬盘直读，仅占 ~1.5 GB 内存缓存，不占显存）"
+            advice_en += f" ({offloaded_weights_gb:.1f} GB N-gram table streams from disk mmap with ~1.5 GB RAM cache, 0 VRAM.)"
+        elif ple_ram_tight:
+            advice_zh += (
+                f"（另 {offloaded_weights_gb:.1f} GB N-gram 权重将常驻内存，但本机可用物理内存仅 {host_ram_avail_gb:.1f} GB，"
+                "建议切换为「自动」或「硬盘」模式以免内存不足）"
+            )
+            advice_en += (
+                f" ({offloaded_weights_gb:.1f} GB N-gram pinned in RAM, but only {host_ram_avail_gb:.1f} GB host RAM available; "
+                "switch to Auto or Disk mode to avoid OOM.)"
+            )
+        else:
+            advice_zh += f"（另 {offloaded_weights_gb:.1f} GB N-gram 权重常驻内存，不占用显存）"
+            advice_en += f" ({offloaded_weights_gb:.1f} GB N-gram table stays in pinned host RAM, not GPU VRAM.)"
 
     return {
         "status": status,
@@ -564,6 +707,13 @@ def estimate_vram(
         "weights_total_gb": round(weights_total_gb, 2),
         "weights_per_gpu_gb": round(weights_per_gpu_gb, 2),
         "offloaded_weights_gb": round(offloaded_weights_gb, 2),
+        "has_ple_ngram": has_ple_ngram,
+        "ple_offload": ple_mode,
+        "ple_resolved_mode": ple_resolved_mode,
+        "ple_ram_tight": ple_ram_tight,
+        "host_ram_total_gb": host_ram_total_gb,
+        "host_ram_available_gb": host_ram_avail_gb,
+        "ple_ram_recommended_gb": ple_ram_recommended_gb,
         "draft_total_gb": round(draft_total_gb, 2),
         "draft_per_gpu_gb": round(draft_per_gpu_gb, 2),
         "runtime_overhead_per_gpu_gb": round(runtime_overhead_gb + mamba_per_gpu_gb, 2),

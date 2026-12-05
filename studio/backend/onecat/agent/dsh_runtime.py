@@ -162,7 +162,6 @@ def prepare(project: dict, task: dict) -> tuple[list[str], dict[str, str], str, 
 
             raw_ctx = (engine.private_state().get("profile") or {}).get("max_model_len")
         context_window = int(raw_ctx or 32768)
-        max_tokens = min(65536, max(4096, context_window // 2))
         base_url = _studio_internal_base_url()
 
         # JSON is valid YAML 1.2 and safely escapes arbitrary model identifiers/URLs.
@@ -185,7 +184,7 @@ def prepare(project: dict, task: dict) -> tuple[list[str], dict[str, str], str, 
                                     "id": model_id,
                                     "name": model_id,
                                     "contextWindow": context_window,
-                                    "maxTokens": max_tokens,
+                                    "maxTokens": context_window,
                                 }
                             ],
                         }

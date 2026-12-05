@@ -1,6 +1,6 @@
 {
   "total_verified": 40,
-  "runnable_count": 39,
+  "runnable_count": 40,
   "families": [
     "Qwen4",
     "Qwen3.8",
@@ -21,6 +21,7 @@
       "repo_id": "RadixArk/Qwen4-35B-A3B-NVFP4",
       "quant": "NVFP4 / FP8",
       "accelerators": [
+        "dflash",
         "mtp"
       ],
       "vision": true,
@@ -28,6 +29,22 @@
       "recommended": true,
       "min_gpus": 4,
       "vram_gb": 15
+    },
+    {
+      "name": "Qwen4-35B-A3B · FP8",
+      "family": "Qwen4",
+      "publisher": "Qwen",
+      "repo_id": "Qwen/Qwen4-35B-A3B-FP8",
+      "quant": "FP8",
+      "accelerators": [
+        "dflash",
+        "mtp"
+      ],
+      "vision": true,
+      "tools": true,
+      "recommended": true,
+      "min_gpus": 4,
+      "vram_gb": 31
     },
     {
       "name": "Qwen3.8-27B · NVFP4",

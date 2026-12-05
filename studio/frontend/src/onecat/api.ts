@@ -295,6 +295,7 @@ export type Profile = {
   attention_backend: string | null;
   enforce_eager: boolean;
   enable_prefix_caching: boolean;
+  ple_offload?: "auto" | "ram" | "disk";
   speculative_config: Record<string, unknown> | null;
   extra_args: string[];
   default_sampling: Record<string, unknown>;

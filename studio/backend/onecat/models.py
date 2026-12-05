@@ -81,7 +81,14 @@ def inspect_model(path: str, source: str = "local", repo_id: str | None = None) 
         "repo_id": repo_id,
         "model_type": config.get("model_type"),
         "architectures": config.get("architectures", []),
-        "role": "draft" if "DFlash2DraftModel" in config.get("architectures", []) else "target",
+        "role": (
+            "draft"
+            if (
+                "DFlash2DraftModel" in (config.get("architectures") or [])
+                or isinstance(config.get("dflash_config"), dict)
+            )
+            else "target"
+        ),
         "quantization": quant.get("quant_method", config.get("torch_dtype", "unknown")),
         "max_context": config.get("max_position_embeddings")
         or config.get("text_config", {}).get("max_position_embeddings"),
@@ -370,6 +377,7 @@ def download(job: Job):
         {
             "catalog_id": approved["id"],
             "name": approved.get("name", record["name"]),
+            "role": approved.get("role", record.get("role", "target")),
             "verified": True,
             "manifest": manifest,
             "revision": revision,

@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "audited_at": "2026-12-03",
+  "audited_at": "2026-12-05",
   "entries": [
     {
       "id": "RadixArk/Qwen4-35B-A3B-NVFP4",
@@ -189,8 +189,8 @@
       "architecture": "Qwen4MoeForConditionalGeneration",
       "quantization": "NVFP4 / FP8",
       "runtime_versions": [
-        "1.5.5",
-        "1.5.6"
+        "1.6.0",
+        "1.6.1"
       ],
       "gpu": {
         "compute_capability": [
@@ -209,14 +209,17 @@
       "vision": true,
       "vision_reason": "",
       "max_images": 4,
-      "draft_repo_id": null,
+      "draft_repo_id": "RadixArk/Qwen4-35B-A3B-DFlash2",
       "accelerators": [
-        "mtp"
+        "mtp",
+        "dflash"
       ],
       "default_speculative_config": {
         "method": "mtp",
         "num_speculative_tokens": 4,
-        "draft_sample_method": "greedy"
+        "draft_sample_method": "greedy",
+        "attention_backend": "FLASH_ATTN_V100",
+        "use_local_argmax_reduction": true
       },
       "recommended": {
         "dtype": "half",
@@ -227,13 +230,13 @@
         "max_num_batched_tokens": 2048,
         "max_num_seqs": 4,
         "gpu_memory_utilization": 0.88,
+        "ple_offload": "auto",
         "extra_args": [
           "--trust-remote-code",
           "--mamba-ssm-cache-dtype",
           "float32",
           "--reasoning-parser",
           "qwen3",
-          "--enable-prompt-tokens-details",
           "--seed",
           "0"
         ],
@@ -242,6 +245,415 @@
         "tool_calling": true,
         "tool_parser": "qwen3_coder"
       }
+    },
+    {
+      "id": "Qwen/Qwen4-35B-A3B-FP8",
+      "repo_id": "Qwen/Qwen4-35B-A3B-FP8",
+      "name": "Qwen4-35B-A3B · FP8",
+      "family": "Qwen4",
+      "role": "target",
+      "revision": "master",
+      "files": [
+        {
+          "path": ".gitattributes",
+          "bytes": 2348,
+          "sha256": "2a471dc78c0d9f689e25f648f05f420e3430d2fcd2fefeb1bdd42cfe53494c79"
+        },
+        {
+          "path": "LICENSE",
+          "bytes": 11343,
+          "sha256": "50cbab8a892c5f2993b8c7351a99182507472def3b1374558308605d99b86b32"
+        },
+        {
+          "path": "README-tokenizer.md",
+          "bytes": 7215,
+          "sha256": "556377c2ae5fc9fc68c211b11297a9faed48f6244857027046831aeb8b7bc3da"
+        },
+        {
+          "path": "README.md",
+          "bytes": 16047,
+          "sha256": "51bdb3a53735574cf4b41fdd82d633d04ee29fdf0453765a8e7846f32ee6ffd8"
+        },
+        {
+          "path": "config.json",
+          "bytes": 62190,
+          "sha256": "fd8c8182b75563f52bec557fabaa54b451dbb2a34ae80e2d641cf1c3ea51e70f"
+        },
+        {
+          "path": "configuration.json",
+          "bytes": 29,
+          "sha256": "8fa209ef18ac53dea0c47cf8d6f4e92c907565a4971bee413c1772e314a251fa"
+        },
+        {
+          "path": "encoding_qwen4.py",
+          "bytes": 31931,
+          "sha256": "eb8360a87317b04d53d219b6fdad84424c97af352f7787ede0148855c4cb439b"
+        },
+        {
+          "path": "generation_config.json",
+          "bytes": 201,
+          "sha256": "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc"
+        },
+        {
+          "path": "model-00001-of-00033.safetensors",
+          "bytes": 1920045114,
+          "sha256": "590b39795890b183ec2611a98426cb940769ab4ed0ec99d37c1483dc93250554"
+        },
+        {
+          "path": "model-00002-of-00033.safetensors",
+          "bytes": 1920044992,
+          "sha256": "1b259768572b67f4d552398fd02d9392c6b97541473bcac720cdfd80357d8a0d"
+        },
+        {
+          "path": "model-00003-of-00033.safetensors",
+          "bytes": 1920044992,
+          "sha256": "7232efe5ad1b509f5395b4161fb53de238432e35c72b0e97ff441ccac0840053"
+        },
+        {
+          "path": "model-00004-of-00033.safetensors",
+          "bytes": 1920044992,
+          "sha256": "4edb8b804706f1c2c079846688cdeb317cbd71517e5f66626a48f4e31899f3ca"
+        },
+        {
+          "path": "model-00005-of-00033.safetensors",
+          "bytes": 1920044992,
+          "sha256": "2f7cf2fbc45bb3a070e7a1fe06d351485a2ce24078a211986a6af3b68989aa1b"
+        },
+        {
+          "path": "model-00006-of-00033.safetensors",
+          "bytes": 1920044992,
+          "sha256": "65b02d642526b9c88498b226e6fe268ad28013e8885ed325847d1e49e758376d"
+        },
+        {
+          "path": "model-00007-of-00033.safetensors",
+          "bytes": 1920044992,
+          "sha256": "14c77631d60cf2bbcf18de77ed508943194b52a5653a3f1777d02fce7002f95f"
+        },
+        {
+          "path": "model-00008-of-00033.safetensors",
+          "bytes": 1920044992,
+          "sha256": "0c1f67f91b7427f3302d025fb83e82e06664c39dec09d894b2ac0014b78611a3"
+        },
+        {
+          "path": "model-00009-of-00033.safetensors",
+          "bytes": 1920045000,
+          "sha256": "f4e6292823969e6255073f9d4512ee1b9730ccf5514c1bbafc4beab2f39dbba6"
+        },
+        {
+          "path": "model-00010-of-00033.safetensors",
+          "bytes": 1920045000,
+          "sha256": "25bca5d4e2298594af8968bea60b4ca6031c2d7f97aafb47b41636114c349d8d"
+        },
+        {
+          "path": "model-00011-of-00033.safetensors",
+          "bytes": 1841239424,
+          "sha256": "dcf8a4a0de7b8ec037346419730efa457c6c9af816e0e1b7793c3e2f3612e3f8"
+        },
+        {
+          "path": "model-00012-of-00033.safetensors",
+          "bytes": 1880020064,
+          "sha256": "0fe1c383327a46b88fb6d5b575b625a9bf25de4186c2944186655846d6c4eef0"
+        },
+        {
+          "path": "model-00013-of-00033.safetensors",
+          "bytes": 1611445048,
+          "sha256": "1ccd75d58b0acbbcd293bf880ff22cd9410a2af8ae8cd0c3d7e506f57b085d8c"
+        },
+        {
+          "path": "model-00014-of-00033.safetensors",
+          "bytes": 1611445048,
+          "sha256": "7fedd361d91743099116970af1618aed011337eab391bc9ea4910cb3a485fee5"
+        },
+        {
+          "path": "model-00015-of-00033.safetensors",
+          "bytes": 1611445048,
+          "sha256": "1f701e139138ea97f8d78224f15a4238906cc8bdff7a636cf98e41159eabe6cb"
+        },
+        {
+          "path": "model-00016-of-00033.safetensors",
+          "bytes": 1611446584,
+          "sha256": "994f5895c63e83e04094fe0d1de00d1952c5d9fcf1ed6a0aa8e2456e54868027"
+        },
+        {
+          "path": "model-00017-of-00033.safetensors",
+          "bytes": 1611513792,
+          "sha256": "e18e5f4039ec4a64fa876679544cddde10a9391a229a42c3f49b73f7e825d5cf"
+        },
+        {
+          "path": "model-00018-of-00033.safetensors",
+          "bytes": 1611448120,
+          "sha256": "c8064280afc7f6f5db62a0b440fab295143bbb733206c70c0fdcc9ba03f34d25"
+        },
+        {
+          "path": "model-00019-of-00033.safetensors",
+          "bytes": 1628225560,
+          "sha256": "2638b74dec33c509cc40747582221690321afc7a137ad73e23e6b603033745da"
+        },
+        {
+          "path": "model-00020-of-00033.safetensors",
+          "bytes": 1613611120,
+          "sha256": "a7a852d73d7f667ec5dc8134e905aefc481bcaf37c59be99cc637cd76f5a1274"
+        },
+        {
+          "path": "model-00021-of-00033.safetensors",
+          "bytes": 1615642608,
+          "sha256": "b274bbd769a5336ae1d0349429d559f5d3856359be3bded0ae24b6801f055fb2"
+        },
+        {
+          "path": "model-00022-of-00033.safetensors",
+          "bytes": 1611448120,
+          "sha256": "4688193b50b7c161d9eec8c54517f7daa780efce5e55b6d91b2943bc430de7f4"
+        },
+        {
+          "path": "model-00023-of-00033.safetensors",
+          "bytes": 1611464648,
+          "sha256": "c0b41f8fdcea2908d02fb919d16251b13c7a8cb8e9ed0b474a5ec5dcf855f596"
+        },
+        {
+          "path": "model-00024-of-00033.safetensors",
+          "bytes": 1611448120,
+          "sha256": "0f751896eeb14d9a1d2b1d5e06d5bcff6286ac2dd9c42c6f19a53184c0d1b1ab"
+        },
+        {
+          "path": "model-00025-of-00033.safetensors",
+          "bytes": 1612496832,
+          "sha256": "1fcc83952a05816836530bce4eb7157a4205b88bb6f98a115b2b92c5ace8c9b9"
+        },
+        {
+          "path": "model-00026-of-00033.safetensors",
+          "bytes": 1611448120,
+          "sha256": "eea002917b42fc5943672758014f188b0367834ae89e05c25703580045292891"
+        },
+        {
+          "path": "model-00027-of-00033.safetensors",
+          "bytes": 1682752024,
+          "sha256": "99c8abd88da7007b948b3f247c7376b1fb57caf6cb2c6a47ccb68589f5820180"
+        },
+        {
+          "path": "model-00028-of-00033.safetensors",
+          "bytes": 1613545432,
+          "sha256": "90df3470c7652c5e9afd5a9b31df9dc249fd0d5e08314d50fde5f8bda69f81f5"
+        },
+        {
+          "path": "model-00029-of-00033.safetensors",
+          "bytes": 1611513808,
+          "sha256": "fb4b395a1b844972323c5d23963643b5a014373f0ed5ebe0f958e6bfdd0900f5"
+        },
+        {
+          "path": "model-00030-of-00033.safetensors",
+          "bytes": 1611464648,
+          "sha256": "056888b2ef57e7e69a7ca0af343189f766272c7984835fb486ba40edae4ffe92"
+        },
+        {
+          "path": "model-00031-of-00033.safetensors",
+          "bytes": 2380878184,
+          "sha256": "6385e3652e9c88b27815a6691cbae6fec1050d811df4241acfd972b3f8a62b13"
+        },
+        {
+          "path": "model-00032-of-00033.safetensors",
+          "bytes": 3983573400,
+          "sha256": "7ad456cde15e2595153a58985c5fc7adc7173f0d848b1b80d83d8cb65d4c82b7"
+        },
+        {
+          "path": "model-00033-of-00033.safetensors",
+          "bytes": 1775814456,
+          "sha256": "bce1b59b7063c104c42f02f646120f041233cf26f05ecaf59ad9e7207a96cc4c"
+        },
+        {
+          "path": "model.safetensors.index.json",
+          "bytes": 7340981,
+          "sha256": "2b2c439ee21216b63d9fb49fe214c37f527077f4b40454a34c6e87ced12c0d28"
+        },
+        {
+          "path": "preprocessor_config.json",
+          "bytes": 476,
+          "sha256": "87f21cf5bc2c54d3932ae6f9c1a7a7bae4fa08f622a78b92242ff291f1aaad3b"
+        },
+        {
+          "path": "processing_qwen4.py",
+          "bytes": 31336,
+          "sha256": "8dc71255f89c3011b1b5ff58fc273b924c758a7cc08b80655a319d41b582bef8"
+        },
+        {
+          "path": "processor_config.json",
+          "bytes": 132,
+          "sha256": "7d9a7834fe6f1b1510142f99002d51cef1654761976925642f08997b4dc276af"
+        },
+        {
+          "path": "qwen4_detector.py",
+          "bytes": 7781,
+          "sha256": "c2d6667ed07497bda43030ad7e5b971d5248dd36a1e95f85fa2d80c8f42c3e05"
+        },
+        {
+          "path": "tiktoken.model",
+          "bytes": 4579414,
+          "sha256": "8dde380a6405e935f5de16a99eb61c824f3f814dd1ed298784c72babb7a03cdd"
+        },
+        {
+          "path": "tokenization_qwen4.py",
+          "bytes": 14415,
+          "sha256": "90acaf772ae289794cd66414b96daf338ec5620443393ff81db9bd74d7da799f"
+        },
+        {
+          "path": "tokenizer-compat/chat_template.jinja",
+          "bytes": 11670,
+          "sha256": "fa5c7fb06ab489f810663114f507c0473460162d89721c3b6b85081a1b65da4f"
+        },
+        {
+          "path": "tokenizer-compat/merges.txt",
+          "bytes": 3600846,
+          "sha256": "c816d8f77053cf52c4e3f7eca130460b3f6cc72c1eac31bb0251db38a86a75dd"
+        },
+        {
+          "path": "tokenizer-compat/tokenizer.json",
+          "bytes": 13305274,
+          "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e"
+        },
+        {
+          "path": "tokenizer-compat/tokenizer_config.json",
+          "bytes": 8292,
+          "sha256": "21cbc1e03ec4c0fe7b5c6d6a575000c6cb30839a0149d5eaf7262a05ad4fbb5c"
+        },
+        {
+          "path": "tokenizer-compat/vocab.json",
+          "bytes": 6970804,
+          "sha256": "af00aa80af1c7596b813f6f4123ffc70791aeafcf903f66dc5506cf8d93b7b42"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "bytes": 7334,
+          "sha256": "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15"
+        },
+        {
+          "path": "video_preprocessor_config.json",
+          "bytes": 471,
+          "sha256": "c84e9c5e79d3d05b7cdd19362a03d9b41cc1cc1af4c41b7ddabe399c1628a85a"
+        }
+      ],
+      "architecture": "Qwen4MoeForConditionalGeneration",
+      "quantization": "FP8",
+      "runtime_versions": [
+        "1.6.0",
+        "1.6.1"
+      ],
+      "gpu": {
+        "compute_capability": [
+          7,
+          0
+        ],
+        "count": 4,
+        "memory_mib": 32000,
+        "tp": 4,
+        "pp": 1
+      },
+      "evidence": [
+        "https://www.modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8",
+        "https://github.com/1CatAI/1Cat-vLLM/pull/1728",
+        "https://github.com/1CatAI/1Cat-vLLM/pull/1729",
+        "https://github.com/1CatAI/1Cat-vLLM/pull/1730"
+      ],
+      "tool_parser": "qwen3_coder",
+      "vision": true,
+      "vision_reason": "",
+      "max_images": 4,
+      "draft_repo_id": "RadixArk/Qwen4-35B-A3B-DFlash2",
+      "accelerators": [
+        "mtp",
+        "dflash"
+      ],
+      "default_speculative_config": {
+        "method": "mtp",
+        "num_speculative_tokens": 4,
+        "draft_sample_method": "greedy",
+        "attention_backend": "FLASH_ATTN_V100",
+        "use_local_argmax_reduction": true
+      },
+      "recommended": {
+        "dtype": "half",
+        "tensor_parallel_size": 4,
+        "kv_cache_dtype": "float16",
+        "attention_backend": "FLASH_ATTN_V100",
+        "max_model_len": 262144,
+        "max_num_batched_tokens": 8192,
+        "max_num_seqs": 8,
+        "gpu_memory_utilization": 0.88,
+        "ple_offload": "auto",
+        "extra_args": [
+          "--trust-remote-code",
+          "--mamba-ssm-cache-dtype",
+          "float32",
+          "--reasoning-parser",
+          "qwen3",
+          "--seed",
+          "0"
+        ],
+        "enable_prefix_caching": true,
+        "served_model_name": "qwen4-35b-a3b-fp8",
+        "tool_calling": true,
+        "tool_parser": "qwen3_coder"
+      }
+    },
+    {
+      "id": "RadixArk/Qwen4-35B-A3B-DFlash2",
+      "repo_id": "RadixArk/Qwen4-35B-A3B-DFlash2",
+      "name": "Qwen4-35B-A3B-DFlash2",
+      "family": "Qwen4",
+      "role": "draft",
+      "revision": "master",
+      "files": [
+        {
+          "path": ".gitattributes",
+          "bytes": 2075,
+          "sha256": "247a3cfc672484dd40bdf07af0f83ee7a4457e9a995dadb47eedc36c630103b6"
+        },
+        {
+          "path": "README.md",
+          "bytes": 3901,
+          "sha256": "dce531bc72d258a325776ff616c6f74fcb790dc8a4f66a6fc18218dabb4c420a"
+        },
+        {
+          "path": "config.json",
+          "bytes": 2072,
+          "sha256": "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f"
+        },
+        {
+          "path": "configuration.json",
+          "bytes": 73,
+          "sha256": "f888421726665e8a84b738eed42a64875aed79de8be7daade851ac8bf4c0cef9"
+        },
+        {
+          "path": "model.safetensors",
+          "bytes": 790326352,
+          "sha256": "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d"
+        }
+      ],
+      "architecture": "DFlash2DraftModel",
+      "quantization": "BF16",
+      "runtime_versions": [
+        "1.6.0",
+        "1.6.1"
+      ],
+      "gpu": {
+        "compute_capability": [
+          7,
+          0
+        ],
+        "count": 4,
+        "memory_mib": 15360,
+        "tp": 4,
+        "pp": 1
+      },
+      "evidence": [
+        "https://www.modelscope.cn/models/RadixArk/Qwen4-35B-A3B-DFlash2",
+        "https://github.com/1CatAI/1Cat-vLLM/pull/1728"
+      ],
+      "tool_parser": null,
+      "vision": false,
+      "vision_reason": "此检查点为 DFlash2 配套草稿模型，不用于独立对话 / Companion DFlash2 draft checkpoint",
+      "max_images": 0,
+      "draft_repo_id": null,
+      "accelerators": [],
+      "recommended": {}
     },
     {
       "id": "unsloth/Qwen3.8-27B-NVFP4",
@@ -13005,14 +13417,39 @@
       "evidence": [
         "https://www.modelscope.cn/models/RadixArk/Qwen4-35B-A3B-NVFP4"
       ],
-      "runtime": "1.5.6",
+      "runtime": "1.6.1",
       "hardware": "4 × V100 16 GB / 32 GB · TP4 / PP1",
       "features": [
         "基础推理 / Base inference",
+        "DFlash2",
         "MTP",
+        "N-gram 卸载",
         "多模态 / Vision"
       ],
-      "note": "千问四 35B-A3B 稀疏混合注意力 MoE（30层 GDN + 10层 QSA + 128分片 FP8 PLE + 原生 MTP），需搭配适配 qwen4_moe 的新版 1Cat-vLLM 运行。"
+      "note": "千问四 35B-A3B NVFP4 稀疏混合注意力 MoE（30层 GDN + 10层 QSA + 19.1 GB FP8 N-gram PLE），支持 DFlash2-7 / 原生 MTP4 双投机加速与 N-gram 内存/硬盘卸载，4×V100 16GB/32GB 均流畅运行。"
+    },
+    {
+      "id": "Qwen/Qwen4-35B-A3B-FP8",
+      "name": "Qwen4-35B-A3B · FP8",
+      "family": "Qwen4",
+      "quantization": "FP8",
+      "level": "validated",
+      "catalog_id": "Qwen/Qwen4-35B-A3B-FP8",
+      "evidence": [
+        "https://www.modelscope.cn/models/Qwen/Qwen4-35B-A3B-FP8",
+        "https://github.com/1CatAI/1Cat-vLLM/pull/1728",
+        "https://github.com/1CatAI/1Cat-vLLM/pull/1729"
+      ],
+      "runtime": "1.6.1",
+      "hardware": "4 × V100 32 GB · TP4 / PP1",
+      "features": [
+        "基础推理 / Base inference",
+        "DFlash2",
+        "MTP",
+        "N-gram 卸载",
+        "多模态 / Vision"
+      ],
+      "note": "通义千问官方 Qwen4-35B-A3B FP8 稀疏混合注意力 MoE（19.1 GB FP8 N-gram PLE 驻内存/硬盘不占显存），支持 DFlash2-7 与原生 MTP4 双投机加速。"
     },
     {
       "id": "unsloth/Qwen3.8-27B-NVFP4",

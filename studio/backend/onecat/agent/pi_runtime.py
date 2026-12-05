@@ -138,7 +138,7 @@ def prepare(project: dict, task: dict, socket_path: Path) -> tuple[list[str], di
             "api": "openai-completions", "apiKey": token,
             "models": [{"id": task["model"], "name": task["model"],
                         "contextWindow": int(task.get("context_window") or 32768),
-                        "maxTokens": min(8192, int(task.get("context_window") or 32768)),
+                        "maxTokens": int(task.get("context_window") or 32768),
                         "compat": {"supportsDeveloperRole": False, "maxTokensField": "max_tokens"}}],
         }}})
         # Mode defaults sit below PI project/explicit config. In particular, no

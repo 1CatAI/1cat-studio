@@ -46,8 +46,9 @@ def family_mtp(runtime, path, repo=None):
         mtp_layers = text.get("mtp_num_hidden_layers") or text.get("num_nextn_predict_layers") or 0
         if not mtp_layers:
             return None
-        flash = model_type in {"qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"}
-        supported_arch = flash or model_type in {
+        flash = model_type in {"qwen4_exp", "qwen4_exp_text"}
+        qwen4_moe = model_type in {"qwen4_moe", "qwen4_moe_text"}
+        supported_arch = flash or qwen4_moe or model_type in {
             "qwen3_5",
             "qwen3_5_text",
             "qwen3_5_moe",
@@ -85,4 +86,12 @@ def family_mtp(runtime, path, repo=None):
     if flash:
         return {"method": "mtp", "num_speculative_tokens": 5, "draft_sample_method": "greedy",
                 "sampling_policy": {"adaptive_mtp": "on", "adaptive_mtp_min_k": 2}}
+    if qwen4_moe:
+        return {
+            "method": "mtp",
+            "num_speculative_tokens": 4,
+            "draft_sample_method": "greedy",
+            "attention_backend": "FLASH_ATTN_V100",
+            "use_local_argmax_reduction": True,
+        }
     return {"method": "mtp", "num_speculative_tokens": 4}
