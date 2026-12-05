@@ -1441,12 +1441,6 @@ export function AgentPage() {
                 ))}
               </motion.div>
             )}
-
-            {task?.files_truncated && !running && (
-              <p className="oc-agent-note">
-                {t("项目超过 2,000 个文件。这里列出已核对的修改。", "This project has more than 2,000 files. The list shows verified changes.")}
-              </p>
-            )}
           </div>
         </div>
 

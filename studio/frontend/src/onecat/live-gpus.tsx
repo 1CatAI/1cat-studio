@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Activity, ChevronDown, Cpu, Layers, Thermometer } from "lucide-react";
+import { Activity, ChevronDown, Cpu, HardDrive, Layers, MemoryStick, Server, Thermometer } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useQuery, type GPU, type DecodeAggregate } from "./api";
-import { ErrorNotice, format, useText } from "./common";
+import { bytes, ErrorNotice, format, useText } from "./common";
 import { SPRING, Segments, SpringNumber, useInterfaceMotion } from "./motion";
 
 type Point = {timestamp: number; board_w: Record<string, number | null>};
@@ -13,6 +13,151 @@ type Live = { available: boolean; stale: boolean; timestamp?: number; error?: st
 export type ModeChange = { at: number; mode: string | null; uuids: string[] };
 type Props = { changes: ModeChange[]; devices: {uuid: string; confirmed_mode?: string | null}[];
   pending?: {mode: string | null; uuids: string[]} };
+
+type SystemLive = {
+  timestamp: number;
+  cpu: {
+    model: string;
+    percent: number;
+    per_core: number[];
+    logical_cores: number;
+    physical_cores: number;
+    freq_mhz: number | null;
+    load_avg: number[] | null;
+  };
+  memory: {
+    total_bytes: number;
+    used_bytes: number;
+    available_bytes: number;
+    percent: number;
+    swap_total_bytes: number;
+    swap_used_bytes: number;
+    swap_percent: number;
+  };
+  disk: {
+    volumes: {
+      id: string;
+      label_zh: string;
+      label_en: string;
+      path: string;
+      total_bytes: number;
+      used_bytes: number;
+      free_bytes: number;
+      percent: number;
+    }[];
+    read_bytes_per_s: number | null;
+    write_bytes_per_s: number | null;
+  };
+};
+
+function SystemTelemetry() {
+  const t = useText();
+  const { data } = useQuery<SystemLive>("/api/system/live", 2000);
+  const cpuPct = data?.cpu.percent ?? 0;
+  const memPct = data?.memory.percent ?? 0;
+  const primaryVol = data?.disk.volumes[0];
+  const secondaryVols = data?.disk.volumes.slice(1) || [];
+  const ioRead = data?.disk.read_bytes_per_s;
+  const ioWrite = data?.disk.write_bytes_per_s;
+  const fmtRate = (bps?: number | null) =>
+    bps == null ? "—" : bps >= 1024 * 1024 ? `${(bps / (1024 * 1024)).toFixed(1)} MB/s` : `${Math.round(bps / 1024)} KB/s`;
+
+  return (
+    <section className="perf-system" aria-label={t("主机系统资源", "Host system telemetry")}>
+      <header className="perf-system-head">
+        <h2><Server size={18} />{t("主机系统资源", "Host system resources")}</h2>
+        <small>{t("CPU · 内存 · 磁盘实时监测", "Live CPU, memory & storage")}</small>
+      </header>
+      <div className="perf-sys-grid">
+        <article className="perf-sys-card">
+          <div className="perf-sys-top">
+            <span className="perf-sys-label"><Cpu size={15} />{t("处理器 (CPU)", "Processor (CPU)")}</span>
+            <strong className="perf-sys-pct">
+              {data ? <SpringNumber value={Math.round(cpuPct)} suffix="%" /> : "—"}
+            </strong>
+          </div>
+          <div className="perf-track perf-sys-track">
+            <i style={{ transform: `scaleX(${Math.max(0, Math.min(1, cpuPct / 100))})` }} />
+          </div>
+          <p className="perf-sys-sub" title={data?.cpu.model || ""}>
+            {data?.cpu.model || t("正在读取…", "Reading…")}
+          </p>
+          <div className="perf-sys-kv">
+            <span>
+              {t("核心", "Cores")}{" "}
+              <b>
+                {data
+                  ? `${data.cpu.physical_cores || data.cpu.logical_cores}C / ${data.cpu.logical_cores}T`
+                  : "—"}
+              </b>
+            </span>
+            {data?.cpu.freq_mhz != null && (
+              <span>{t("主频", "Freq")} <b>{(data.cpu.freq_mhz / 1000).toFixed(2)} GHz</b></span>
+            )}
+            {data?.cpu.load_avg && (
+              <span>{t("负载", "Load")} <b>{data.cpu.load_avg.map((v) => v.toFixed(2)).join(" · ")}</b></span>
+            )}
+          </div>
+        </article>
+
+        <article className="perf-sys-card">
+          <div className="perf-sys-top">
+            <span className="perf-sys-label"><MemoryStick size={15} />{t("系统内存 (RAM)", "System memory (RAM)")}</span>
+            <strong className="perf-sys-pct">
+              {data ? <SpringNumber value={Math.round(memPct)} suffix="%" /> : "—"}
+            </strong>
+          </div>
+          <div className={`perf-track perf-sys-track${memPct >= 88 ? " is-warn" : ""}`}>
+            <i style={{ transform: `scaleX(${Math.max(0, Math.min(1, memPct / 100))})` }} />
+          </div>
+          <p className="perf-sys-sub">
+            {data
+              ? `${bytes(data.memory.used_bytes)} / ${bytes(data.memory.total_bytes)}`
+              : t("正在读取…", "Reading…")}
+          </p>
+          <div className="perf-sys-kv">
+            <span>
+              {t("可用", "Available")}{" "}
+              <b>{data ? bytes(data.memory.available_bytes) : "—"}</b>
+            </span>
+            {data && data.memory.swap_total_bytes > 0 && (
+              <span>
+                Swap{" "}
+                <b>{bytes(data.memory.swap_used_bytes)} / {bytes(data.memory.swap_total_bytes)}</b>
+              </span>
+            )}
+          </div>
+        </article>
+
+        <article className="perf-sys-card">
+          <div className="perf-sys-top">
+            <span className="perf-sys-label"><HardDrive size={15} />{primaryVol ? t(primaryVol.label_zh, primaryVol.label_en) : t("磁盘存储", "Storage")}</span>
+            <strong className="perf-sys-pct">
+              {primaryVol ? <SpringNumber value={Math.round(primaryVol.percent)} suffix="%" /> : "—"}
+            </strong>
+          </div>
+          <div className={`perf-track perf-sys-track${(primaryVol?.percent || 0) >= 88 ? " is-warn" : ""}`}>
+            <i style={{ transform: `scaleX(${Math.max(0, Math.min(1, (primaryVol?.percent || 0) / 100))})` }} />
+          </div>
+          <p className="perf-sys-sub" title={primaryVol?.path || ""}>
+            {primaryVol
+              ? `${bytes(primaryVol.used_bytes)} / ${bytes(primaryVol.total_bytes)} · ${t("剩余", "Free")} ${bytes(primaryVol.free_bytes)}`
+              : t("正在读取…", "Reading…")}
+          </p>
+          <div className="perf-sys-kv">
+            <span>{t("读取", "Read")} <b>{fmtRate(ioRead)}</b></span>
+            <span>{t("写入", "Write")} <b>{fmtRate(ioWrite)}</b></span>
+            {secondaryVols.map((vol) => (
+              <span key={vol.id} title={vol.path}>
+                {t(vol.label_zh, vol.label_en)} <b>{bytes(vol.free_bytes)} {t("可用", "free")}</b>
+              </span>
+            ))}
+          </div>
+        </article>
+      </div>
+    </section>
+  );
+}
 
 export function LiveGPUs({changes, devices, pending}: Props) {
   const t = useText();
@@ -269,5 +414,6 @@ export function LiveGPUs({changes, devices, pending}: Props) {
         <summary>{t("其他设备","Other devices")} ({other.length})</summary>{other.map(board)}
       </details>}
     </section>
+    <SystemTelemetry />
   </>;
 }

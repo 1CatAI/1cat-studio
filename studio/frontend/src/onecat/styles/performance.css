@@ -192,3 +192,87 @@
 }
 @keyframes perf-wave { from { transform: scaleY(.48); } to { transform: scaleY(1.16); } }
 @keyframes perf-sweep { from { transform: translateX(-100%); } to { transform: translateX(266%); } }
+
+/* Host system resources (CPU / RAM / Disk) */
+.perf-system {
+  min-width: 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  box-shadow: var(--oc-shadow-card), var(--oc-surface-specular);
+  overflow: hidden;
+}
+.perf-system-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px 14px;
+}
+.perf-system-head svg { color: var(--oc-accent-text); }
+.perf-system-head small { color: var(--muted-foreground); font-size: 12px; }
+.perf-sys-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 0 22px 20px;
+}
+.perf-sys-card {
+  display: grid;
+  gap: 10px;
+  padding: 15px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--secondary) 55%, var(--card));
+  min-width: 0;
+}
+.perf-sys-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.perf-sys-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--muted-foreground);
+}
+.perf-sys-label svg { color: var(--oc-accent-text); flex-shrink: 0; }
+.perf-sys-pct {
+  font-family: 'Space Grotesk Variable', Inter, sans-serif;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -.03em;
+  line-height: 1;
+}
+.perf-sys-track { height: 6px; }
+.perf-sys-track.is-warn i {
+  background: linear-gradient(90deg, #f59e0b, #ef4444);
+}
+.perf-sys-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.perf-sys-kv {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.perf-sys-kv b {
+  color: var(--foreground);
+  font-weight: 560;
+}
+@container (max-width: 780px) {
+  .perf-sys-grid { grid-template-columns: 1fr; }
+}

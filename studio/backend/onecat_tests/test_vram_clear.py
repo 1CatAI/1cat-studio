@@ -217,3 +217,17 @@ def test_request_cancel_immediately_cancels_queued_download_without_pid(monkeypa
     assert rec["state"] == "cancelled"
     assert rec["cancel_requested"] is True
     assert rec["finished_at"] is not None
+
+
+def test_system_live_returns_cpu_memory_and_disk(monkeypatch, tmp_path):
+    from onecat import telemetry
+
+    monkeypatch.setenv("ONECAT_STUDIO_HOME", str(tmp_path))
+    config.initialize_paths()
+    data = telemetry.system_live()
+    assert data["cpu"]["logical_cores"] >= 1
+    assert isinstance(data["cpu"]["percent"], float)
+    assert data["memory"]["total_bytes"] > 0
+    assert 0.0 <= data["memory"]["percent"] <= 100.0
+    assert len(data["disk"]["volumes"]) >= 1
+    assert data["disk"]["volumes"][0]["total_bytes"] > 0

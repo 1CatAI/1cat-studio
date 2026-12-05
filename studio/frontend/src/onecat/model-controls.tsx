@@ -132,6 +132,9 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
   const submitting = useRef(false);
   const { data: engine, error: engineError } = useQuery<Engine>("/api/inference/status");
   const { data, error: loadError, refresh: refreshChoices } = useQuery<{ items: Choice[] }>(open ? `/api/inference/models?agent=${agent}` : null);
+  const { data: prefetchedProfiles } = useQuery<{ items: Profile[] }>(open ? "/api/profiles" : null);
+  const { data: prefetchedModels } = useQuery<{ items: Model[] }>(open ? "/api/models/list" : null);
+  const { data: prefetchedRuntimes } = useQuery<{ items: Runtime[] }>(open ? "/api/runtimes" : null);
   const { data: jobs, error: jobError } = useQuery<{ items: Job[] }>(open && jobId ? "/api/jobs" : null, 1000);
   useEffect(() => {
     if (open && !engineError) refreshChoices();
@@ -171,8 +174,9 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
     submitting.current = true; setPending(true); setError("");
     try {
       const [saved, models, runtimes] = await Promise.all([
-        api<{ items: Profile[] }>("/api/profiles"), api<{ items: Model[] }>("/api/models/list"),
-        api<{ items: Runtime[] }>("/api/runtimes"),
+        prefetchedProfiles ? Promise.resolve(prefetchedProfiles) : api<{ items: Profile[] }>("/api/profiles"),
+        prefetchedModels ? Promise.resolve(prefetchedModels) : api<{ items: Model[] }>("/api/models/list"),
+        prefetchedRuntimes ? Promise.resolve(prefetchedRuntimes) : api<{ items: Runtime[] }>("/api/runtimes"),
       ]);
       const profiles = choice.profiles.map(item => saved.items.find(profile => profile.id === item.id)).filter((p): p is Profile => !!p);
       let initial = profiles[0];

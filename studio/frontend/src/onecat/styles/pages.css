@@ -655,6 +655,9 @@
 }
 .oc-support-footer-cta {
   display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
   min-width: 0;
 }
 .oc-support-footer-cta > a,
@@ -6352,5 +6355,310 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   .oc-active-download-row {
     flex-direction: column;
     align-items: stretch;
+  }
+}
+
+/* Downloaded tab unified header, running accent & loading skeletons */
+.oc-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--primary) 14%, var(--secondary));
+  color: var(--oc-accent-text);
+  font-variant-numeric: tabular-nums;
+}
+.oc-downloaded-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 14px 0 18px;
+}
+.oc-downloaded-header h2 {
+  margin: 0 0 4px;
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+.oc-downloaded-header p {
+  margin: 0;
+  font-size: 13px;
+}
+.oc-downloaded-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: min(320px, 100%);
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+}
+.oc-downloaded-search input {
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding-inline: 0;
+}
+.oc-downloaded-card.is-running {
+  border-color: color-mix(in srgb, var(--oc-success) 48%, var(--border));
+  background:
+    radial-gradient(ellipse 85% 42% at 50% -10%, color-mix(in srgb, var(--oc-success) 13%, transparent), transparent 72%),
+    var(--card);
+}
+.oc-downloaded-card.is-draft {
+  opacity: 0.9;
+}
+.oc-live-pulse {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--oc-success);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--oc-success) 55%, transparent);
+  animation: oc-live-ping 2.2s ease-out infinite;
+}
+@keyframes oc-live-ping {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--oc-success) 55%, transparent); }
+  70% { box-shadow: 0 0 0 6px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.oc-model-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 260px;
+}
+.oc-skel-line {
+  border-radius: 8px;
+  background: linear-gradient(
+    90deg,
+    var(--secondary) 0%,
+    color-mix(in srgb, var(--foreground) 7%, var(--secondary)) 50%,
+    var(--secondary) 100%
+  );
+  background-size: 200% 100%;
+  animation: oc-skel-wave 1.5s ease-in-out infinite;
+}
+@keyframes oc-skel-wave {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+/* Model Launch Ready & Download Completion Celebration */
+.oc-launch-banner.is-ready-celebrate {
+  position: absolute;
+  overflow: hidden;
+  border-color: color-mix(in srgb, var(--oc-success) 48%, var(--border));
+  background:
+    radial-gradient(ellipse 75% 120% at 12% 50%, color-mix(in srgb, var(--oc-success) 16%, transparent), transparent 68%),
+    var(--card);
+  box-shadow: 0 12px 32px -12px color-mix(in srgb, var(--oc-success) 38%, transparent), var(--oc-shadow-float);
+  padding-inline: 12px 10px;
+  gap: 10px;
+}
+.oc-launch-progress.is-ready-celebrate {
+  border-color: color-mix(in srgb, var(--oc-success) 45%, var(--border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--oc-success) 18%, transparent), 0 14px 36px -14px color-mix(in srgb, var(--oc-success) 32%, transparent);
+}
+.oc-launch-ready-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--oc-success) 34%, var(--border));
+  background: color-mix(in srgb, var(--oc-success) 9%, var(--secondary));
+}
+.oc-launch-ready-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.oc-launch-ready-copy svg {
+  color: var(--oc-success);
+}
+.oc-ready-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    108deg,
+    transparent 24%,
+    color-mix(in srgb, var(--oc-success) 18%, #ffffff) 48%,
+    transparent 72%
+  );
+  opacity: 0.22;
+  transform: translateX(-110%);
+  animation: oc-ready-sheen-sweep 1.25s cubic-bezier(0.22, 1, 0.36, 1) 120ms forwards;
+}
+.oc-ready-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  color: var(--oc-success);
+}
+.oc-ready-ripple {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--oc-success);
+  opacity: 0;
+  animation: oc-ready-ripple-out 900ms cubic-bezier(0.16, 1, 0.3, 1) 80ms forwards;
+}
+.oc-ready-check-svg {
+  width: 24px;
+  height: 24px;
+}
+.oc-ready-check-path {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  animation: oc-check-draw 460ms cubic-bezier(0.22, 1, 0.36, 1) 120ms forwards;
+}
+@keyframes oc-check-draw {
+  to { stroke-dashoffset: 0; }
+}
+@keyframes oc-ready-ripple-out {
+  0% { transform: scale(0.7); opacity: 0.7; }
+  100% { transform: scale(1.75); opacity: 0; }
+}
+@keyframes oc-ready-sheen-sweep {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(130%); }
+}
+
+/* Luminous fluid download progress bar & completion banner */
+.oc-dl-track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 9%, var(--secondary));
+  overflow: hidden;
+}
+.oc-dl-fill {
+  position: relative;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--primary), color-mix(in srgb, var(--primary) 72%, #ffb347));
+  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+}
+.oc-dl-fill.is-verify {
+  background: linear-gradient(90deg, #10b981, #34d399, #22d3ee);
+}
+.oc-dl-fill.is-indeterminate {
+  width: 38%;
+  animation: oc-dl-indeterminate 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.oc-dl-shimmer {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.38) 50%,
+    transparent 100%
+  );
+  transform: translateX(-100%);
+  animation: oc-dl-shimmer-run 1.8s linear infinite;
+}
+.oc-dl-bead {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  transform: translate(30%, -50%);
+  background: #ffffff;
+  box-shadow: 0 0 10px 2px color-mix(in srgb, var(--primary) 80%, #ffffff);
+  opacity: 0.9;
+}
+@keyframes oc-dl-shimmer-run {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+@keyframes oc-dl-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(280%); }
+}
+.oc-download-complete-list {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.oc-download-complete-banner {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--oc-success) 42%, var(--border));
+  background:
+    radial-gradient(ellipse 65% 120% at 8% 50%, color-mix(in srgb, var(--oc-success) 15%, transparent), transparent 68%),
+    var(--card);
+}
+.oc-download-complete-copy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.oc-download-complete-copy strong {
+  font-size: 13.5px;
+}
+.oc-download-complete-copy small {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.oc-support-card.is-just-downloaded {
+  border-color: color-mix(in srgb, var(--oc-success) 55%, var(--border));
+  animation: oc-card-glow-pop 2.4s ease-out;
+}
+@keyframes oc-card-glow-pop {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--oc-success) 45%, transparent);
+    transform: scale(0.985);
+  }
+  30% {
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--oc-success) 18%, transparent);
+    transform: scale(1.006);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oc-live-pulse,
+  .oc-skel-line,
+  .oc-ready-sheen,
+  .oc-ready-ripple,
+  .oc-ready-check-path,
+  .oc-dl-shimmer,
+  .oc-dl-fill.is-indeterminate,
+  .oc-support-card.is-just-downloaded {
+    animation: none !important;
+  }
+  .oc-ready-check-path {
+    stroke-dashoffset: 0 !important;
   }
 }

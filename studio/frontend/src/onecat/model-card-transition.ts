@@ -9,19 +9,27 @@ function animateModelDialog(panel: HTMLElement, trigger: HTMLElement | null, clo
   const bounds = panel.getBoundingClientRect();
   const source = (card ?? trigger)?.getBoundingClientRect();
   const centered = "translate(-50%, -50%)";
-  let offsetX = 0, offsetY = 12, scale = .96;
-  if (source && source.bottom > 0 && source.top < window.innerHeight) {
+  let offsetX = 0, offsetY = 10, scale = .96;
+  if (origin === "button") {
+    // Nested settings modals resize as async capabilities arrive; a calm GPU-composited
+    // lift+scale avoids the jarring mid-flight jerk of scaling from a tiny 32px icon.
+    offsetX = 0;
+    offsetY = 10;
+    scale = 0.965;
+  } else if (source && source.bottom > 0 && source.top < window.innerHeight) {
     // Use the visible part of a long card, including on a scrolled phone.
     const midY = (Math.max(0, source.top) + Math.min(window.innerHeight, source.bottom)) / 2;
-    const travel = origin === "button" ? 1 : .42;
+    const travel = .36;
     offsetX = (source.left + source.width / 2 - bounds.left - bounds.width / 2) * travel;
     offsetY = (midY - bounds.top - bounds.height / 2) * travel;
-    const minimumScale = origin === "button" ? .18 : card ? .78 : .87;
-    scale = Math.max(minimumScale, Math.min(.96, source.width / bounds.width));
+    const minimumScale = card ? .82 : .9;
+    scale = Math.max(minimumScale, Math.min(.97, source.width / bounds.width));
   }
-  const timing = { duration: closing ? 215 : 330,
-    easing: closing ? "cubic-bezier(.4,0,.65,1)" : "cubic-bezier(.2,.78,.22,1)",
-    fill: "both" as const };
+  const timing = {
+    duration: origin === "button" ? (closing ? 150 : 210) : (closing ? 190 : 270),
+    easing: closing ? "cubic-bezier(.4,0,.65,1)" : "cubic-bezier(.22,1,.36,1)",
+    fill: "both" as const,
+  };
   const animations: Animation[] = [];
   function play(node: Element, frames: Keyframe[]) {
     animations.push(node.animate(closing ? frames.reverse() : frames, timing));

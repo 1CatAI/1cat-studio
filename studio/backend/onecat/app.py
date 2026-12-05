@@ -525,6 +525,10 @@ def create_app() -> FastAPI:
         )
         return telemetry.live(uuids, since)
 
+    @admin.get("/system/live")
+    def live_system():
+        return telemetry.system_live()
+
     @admin.get("/inference/power-modes")
     def get_power_modes():
         from .gpu_control import status
@@ -864,13 +868,18 @@ def create_app() -> FastAPI:
             raise ValueError("Runtime not found")
         from .catalog import capabilities, validate_features
 
-        omitted = {"kv_cache_dtype", "speculative_config"} - payload.model_fields_set
+        omitted = {"kv_cache_dtype", "speculative_config", "vision_enabled"} - payload.model_fields_set
         previous = db.get("profiles", data["id"], {})
         if omitted:
             same = previous.get("runtime_id") == data["runtime_id"] and previous.get("model_path") == data["model_path"]
             defaults = {} if same and omitted <= previous.keys() else capabilities(data["model_path"], data["runtime_id"])
             for field in omitted:
-                data[field] = previous[field] if same and field in previous else defaults.get("default_" + field)
+                if same and field in previous:
+                    data[field] = previous[field]
+                elif field == "vision_enabled":
+                    data[field] = bool(defaults.get("vision"))
+                else:
+                    data[field] = defaults.get("default_" + field)
 
         # If a user edits auto-managed launch parameters on an auto_profile preset,
         # switch to custom mode so build_argv honors their explicit overrides instead

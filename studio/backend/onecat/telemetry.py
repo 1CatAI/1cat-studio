@@ -4,13 +4,143 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import shutil
 import time
 from collections import deque
+from pathlib import Path
 
-from . import gpu
+import psutil
+
+from . import db, gpu
 
 INTERVAL = 0.5
 samples: deque[dict] = deque(maxlen=1200)
+_last_disk_io: tuple[float, int, int] | None = None
+_cpu_model_cache: str | None = None
+
+
+def _cpu_model_name() -> str:
+    global _cpu_model_cache
+    if _cpu_model_cache is not None:
+        return _cpu_model_cache
+    name = ""
+    try:
+        for line in Path("/proc/cpuinfo").read_text(errors="ignore").splitlines():
+            if line.lower().startswith("model name") and ":" in line:
+                name = line.split(":", 1)[1].strip()
+                break
+    except OSError:
+        pass
+    _cpu_model_cache = name or "CPU"
+    return _cpu_model_cache
+
+
+def latest_gpus(max_age_s: float = 4.0) -> list[dict] | None:
+    """Return the latest sampled GPU list when fresh, avoiding redundant NVML calls."""
+    if not samples:
+        return None
+    current = samples[-1]
+    if not current.get("available"):
+        return None
+    if time.time() - current.get("timestamp", 0) > max_age_s:
+        return None
+    return list(current.get("gpus") or [])
+
+
+def system_live() -> dict:
+    """Lightweight host CPU, RAM, and disk telemetry for the Performance page."""
+    global _last_disk_io
+    now = time.time()
+    cpu_pct = psutil.cpu_percent(interval=None)
+    per_cpu = psutil.cpu_percent(interval=None, percpu=True)
+    freq = None
+    try:
+        f = psutil.cpu_freq()
+        if f and f.current:
+            freq = round(f.current)
+    except Exception:
+        freq = None
+    load_avg = None
+    try:
+        load_avg = [round(v, 2) for v in os.getloadavg()]
+    except OSError:
+        load_avg = None
+
+    vm = psutil.virtual_memory()
+    swap = psutil.swap_memory()
+
+    model_dir = Path(db.settings().get("model_directory") or Path.home()).expanduser()
+    check_path = model_dir if model_dir.exists() else model_dir.parent if model_dir.parent.exists() else Path("/")
+    disks = []
+    seen_devs: set[int] = set()
+
+    def _add_disk(label_zh: str, label_en: str, target: Path, mount_hint: str):
+        try:
+            st = target.stat()
+            if st.st_dev in seen_devs:
+                return
+            seen_devs.add(st.st_dev)
+            usage = shutil.disk_usage(target)
+            disks.append(
+                {
+                    "id": mount_hint,
+                    "label_zh": label_zh,
+                    "label_en": label_en,
+                    "path": str(target),
+                    "total_bytes": usage.total,
+                    "used_bytes": usage.used,
+                    "free_bytes": usage.free,
+                    "percent": round(usage.used / max(1, usage.total) * 100, 1),
+                }
+            )
+        except OSError:
+            pass
+
+    _add_disk("模型存储盘", "Model storage", check_path, "models")
+    _add_disk("系统根分区", "System root", Path("/"), "root")
+
+    read_bps = None
+    write_bps = None
+    try:
+        io = psutil.disk_io_counters()
+        if io is not None:
+            if _last_disk_io is not None:
+                prev_t, prev_r, prev_w = _last_disk_io
+                dt = now - prev_t
+                if 0.2 <= dt <= 30.0:
+                    read_bps = max(0, round((io.read_bytes - prev_r) / dt))
+                    write_bps = max(0, round((io.write_bytes - prev_w) / dt))
+            _last_disk_io = (now, io.read_bytes, io.write_bytes)
+    except Exception:
+        pass
+
+    return {
+        "timestamp": now,
+        "cpu": {
+            "model": _cpu_model_name(),
+            "percent": round(cpu_pct, 1),
+            "per_core": [round(v, 1) for v in per_cpu] if per_cpu else [],
+            "logical_cores": psutil.cpu_count(logical=True) or 0,
+            "physical_cores": psutil.cpu_count(logical=False) or 0,
+            "freq_mhz": freq,
+            "load_avg": load_avg,
+        },
+        "memory": {
+            "total_bytes": vm.total,
+            "used_bytes": vm.total - vm.available,
+            "available_bytes": vm.available,
+            "percent": round((vm.total - vm.available) / max(1, vm.total) * 100, 1),
+            "swap_total_bytes": swap.total,
+            "swap_used_bytes": swap.used,
+            "swap_percent": round(swap.percent, 1) if swap.total else 0.0,
+        },
+        "disk": {
+            "volumes": disks,
+            "read_bytes_per_s": read_bps,
+            "write_bytes_per_s": write_bps,
+        },
+    }
 
 
 async def monitor():

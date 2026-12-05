@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -341,13 +342,22 @@ def model_ple_offload_bytes(
     return 0
 
 
+_RECLAIMABLE_CACHE: tuple[float, frozenset[int], int] = (0.0, frozenset(), 0)
+_RECLAIMABLE_TTL_S = 5.0
+
+
 def _active_engine_reclaimable_ram_bytes() -> int:
     """Host RAM currently held by Studio's own running inference engine.
 
     Studio always unloads the active text engine before starting or reloading a
     profile, so its resident memory (including any pinned PLE N-gram shards)
     will be freed before the next engine probes ``MemAvailable``.
+
+    Uses fast ``/proc/<pid>/statm`` (``memory_info``) with a short TTL cache
+    instead of ``smaps_rollup`` so listing 40+ catalog models never stalls for
+    seconds walking CUDA-mapped page tables.
     """
+    global _RECLAIMABLE_CACHE
     try:
         from . import engine
 
@@ -356,18 +366,25 @@ def _active_engine_reclaimable_ram_bytes() -> int:
         return 0
     if not pids:
         return 0
-    reclaimable = 0
+    pid_key = frozenset(pids)
+    now = time.monotonic()
+    cached_at, cached_pids, cached_val = _RECLAIMABLE_CACHE
+    if cached_pids == pid_key and now - cached_at < _RECLAIMABLE_TTL_S:
+        return cached_val
+    private_total = 0
+    max_shared = 0
     for pid in pids:
         try:
-            proc = psutil.Process(pid)
-            try:
-                mem = proc.memory_full_info()
-                pss = getattr(mem, "pss", None)
-                reclaimable += int(pss if pss is not None else mem.rss)
-            except (psutil.Error, AttributeError):
-                reclaimable += int(proc.memory_info().rss)
+            info = psutil.Process(pid).memory_info()
+            rss = int(getattr(info, "rss", 0) or 0)
+            shared = int(getattr(info, "shared", 0) or 0)
+            private_total += max(0, rss - shared)
+            if shared > max_shared:
+                max_shared = shared
         except psutil.Error:
             continue
+    reclaimable = private_total + max_shared
+    _RECLAIMABLE_CACHE = (now, pid_key, reclaimable)
     return reclaimable
 
 

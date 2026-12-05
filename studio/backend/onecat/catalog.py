@@ -249,9 +249,12 @@ def search(query="", runtime_id=None, all_verified=False):
 
 def supported():
     """Downloading weights does not require a compatible inference installation."""
+    from . import telemetry
     from .sm70_profiles import MODEL_IDS
 
-    devices = gpu.snapshot()["gpus"]
+    devices = telemetry.latest_gpus(max_age_s=4.0)
+    if devices is None:
+        devices = gpu.snapshot()["gpus"]
     downloads = sorted(
         (j for j in db.all_records("jobs") if j["kind"] == "download_model"),
         key=lambda j: j.get("created_at", 0),

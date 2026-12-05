@@ -65,7 +65,7 @@ export function newProfile(model: Model, runtimeId: string): Profile {
     catalog_id: model.catalog_id || null,
     tool_calling: false,
     tool_parser: null,
-    vision_enabled: false,
+    vision_enabled: true,
     max_images: 4,
     vision_processor_kwargs: {},
     model_path: model.path,
@@ -219,6 +219,9 @@ export function ProfileEditor({
         if (active) {
           setCaps(value);
           setCapError("");
+          if (value?.vision && !initial.id && initial.vision_enabled == null) {
+            setP((prev) => ({ ...prev, vision_enabled: true }));
+          }
         }
       })
       .catch((error) => {
@@ -397,14 +400,15 @@ export function ProfileEditor({
   const activeProfile = activeEngine?.profile_id === p.id ? activeEngine?.profile : undefined;
   const matchedModel = localModels?.items.find((m) => m.path === p.model_path);
   const modelMaxContext = caps?.max_context || matchedModel?.max_context || 262144;
-  const contextPresets = [
-    32768,
-    65536,
-    131072,
-    262144,
-    ...(modelMaxContext >= 524288 || p.max_model_len >= 524288 ? [524288] : []),
-    ...(modelMaxContext >= 1048576 || p.max_model_len >= 1048576 ? [1048576] : []),
-  ];
+  const contextPresets = (
+    modelMaxContext >= 262144
+      ? [
+          262144,
+          ...(modelMaxContext >= 524288 || p.max_model_len >= 524288 ? [524288] : []),
+          ...(modelMaxContext >= 1048576 || p.max_model_len >= 1048576 ? [1048576] : []),
+        ]
+      : [32768, 65536, 131072].filter((ctx) => ctx <= modelMaxContext || ctx === p.max_model_len)
+  );
   const effectiveKv = p.kv_cache_dtype || caps?.default_kv_cache_dtype || "auto";
   const suggestInt8ForLongCtx =
     p.max_model_len >= 524288 &&
@@ -953,6 +957,22 @@ export function ProfileEditor({
   );
 }
 
+function localModelFamily(m: Model): string {
+  const n = m.name || "";
+  const match = n.match(/^(Qwen4|Qwen3\.8|Qwen3\.6|Qwen3\.5|Qwen3-Coder|Qwen3|Gemma-?4|GLM-?[\d.]+|Inkling-?2|DeepSeek)/i);
+  if (match) return match[1].replace(/^Gemma-?4$/i, "Gemma4");
+  return (m.model_type || "MODEL").replace(/_moe$/i, "").toUpperCase();
+}
+
+function localModelQuant(m: Model): string {
+  const nameMatch = (m.name || "").match(/(?:[-_·\s])(NVFP4|MXFP4|AWQ|GPTQ|FP8|FP16|BF16|W8A16|W4A16|INT8|INT4)(?:[-_\s]|$)/i);
+  if (nameMatch) return nameMatch[1].toUpperCase();
+  const q = String(m.quantization || "").toUpperCase();
+  if (q === "BFLOAT16") return "BF16";
+  if (q === "FLOAT16") return "FP16";
+  return q || "FP16";
+}
+
 export function ModelsPage() {
   const t = useText();
   const { runWithVramCheck, vramModal } = useVramGuardedLaunch();
@@ -969,8 +989,32 @@ export function ModelsPage() {
     [editor, setEditor] = useState<Profile | null>(null),
     [command, setCommand] = useState(""),
     [deleteTarget, setDeleteTarget] = useState<DeleteModelTarget | null>(null),
-    [launchCtx, setLaunchCtx] = useState<Record<string, number>>({});
+    [launchCtx, setLaunchCtx] = useState<Record<string, number>>({}),
+    [downloadedQuery, setDownloadedQuery] = useBrowserState("onecat:models-downloaded-search", "");
   const [tab, setTab] = useBrowserState("onecat:models-tab", "supported");
+  const allDownloaded = models?.items || [];
+  const localOnlyModels = allDownloaded.filter((m) => !m.catalog_id || m.role === "draft");
+  const filteredLocalModels = localOnlyModels
+    .filter((m) =>
+      !downloadedQuery.trim() ||
+      [m.name, m.path, localModelFamily(m), localModelQuant(m), m.role || ""]
+        .join(" ")
+        .toLowerCase()
+        .includes(downloadedQuery.trim().toLowerCase()),
+    )
+    .sort((a, b) => {
+      const aRun = engine?.state === "ready" && engine?.profile?.model_path === a.path ? 1 : 0;
+      const bRun = engine?.state === "ready" && engine?.profile?.model_path === b.path ? 1 : 0;
+      if (bRun !== aRun) return bRun - aRun;
+      const aDraft = a.role === "draft" ? 1 : 0;
+      const bDraft = b.role === "draft" ? 1 : 0;
+      if (aDraft !== bDraft) return aDraft - bDraft;
+      return (b.bytes || 0) - (a.bytes || 0);
+    });
+  const totalDownloadedBytes = allDownloaded.reduce((acc, m) => acc + (m.bytes || 0), 0);
+  const runningDownloadedCount = allDownloaded.filter(
+    (m) => engine?.state === "ready" && engine?.profile?.model_path === m.path,
+  ).length;
   return (
     <Page
       title={t("模型库", "Model library")}
@@ -989,6 +1033,7 @@ export function ModelsPage() {
           </TabsTrigger>
           <TabsTrigger value="local">
             {t("已下载", "Downloaded")}
+            {allDownloaded.length > 0 && <span className="oc-tab-count">{allDownloaded.length}</span>}
           </TabsTrigger>
           <TabsTrigger value="profiles">
             {t("启动预设", "Launch profiles")}
@@ -998,96 +1043,181 @@ export function ModelsPage() {
           <SupportedModels onConfigure={setEditor} />
         </TabsContent>
         <TabsContent value="local">
-          <SupportedModels onConfigure={setEditor} downloadedOnly hasLocalModels={!!models?.items.some(m => !m.catalog_id || m.role === "draft")} />
-          {!models?.items.length ? (
+          <div className="oc-downloaded-header">
+            <div>
+              <h2>{t("已下载 · 随时启动", "Downloaded · Ready to launch")}</h2>
+              <p className="oc-muted">
+                {allDownloaded.length > 0
+                  ? t(
+                      `共 ${allDownloaded.length} 个本地就绪模型${runningDownloadedCount ? ` · ${runningDownloadedCount} 个运行中` : ""}${totalDownloadedBytes > 0 ? ` · 占用 ${bytes(totalDownloadedBytes)}` : ""}`,
+                      `${allDownloaded.length} models ready${runningDownloadedCount ? ` · ${runningDownloadedCount} running` : ""}${totalDownloadedBytes > 0 ? ` · ${bytes(totalDownloadedBytes)} on disk` : ""}`,
+                    )
+                  : t(
+                      "从「全部模型」下载，或点击右上角导入本地权重目录。",
+                      "Download from All models or import a local checkpoint directory.",
+                    )}
+              </p>
+            </div>
+            {allDownloaded.length > 0 && (
+              <div className="oc-downloaded-search">
+                <Search size={16} />
+                <Input
+                  value={downloadedQuery}
+                  onChange={(e) => setDownloadedQuery(e.target.value)}
+                  placeholder={t("筛选已下载模型或量化…", "Filter downloaded models…")}
+                />
+              </div>
+            )}
+          </div>
+          <SupportedModels
+            onConfigure={setEditor}
+            downloadedOnly
+            hasLocalModels={localOnlyModels.length > 0}
+            externalQuery={downloadedQuery}
+          />
+          {!allDownloaded.length ? (
             <Empty
               title={t("添加第一个模型", "Add your first model")}
               description={t(
-                "导入服务器上的模型目录，或者从 ModelScope 下载。",
-                "Import a model directory on the server or download from ModelScope.",
+                "切换到「全部模型」从 ModelScope 下载，或导入服务器上的本地模型目录。",
+                "Switch to All models to download from ModelScope, or import a local directory.",
               )}
             />
           ) : (
-            <div className="oc-model-grid">
-              {models.items.filter(m => !m.catalog_id || m.role === "draft").map((m) => {
+            <div className="oc-model-grid oc-support-grid">
+              {filteredLocalModels.map((m) => {
                 const isRunning = engine?.state === "ready" && engine?.profile?.model_path === m.path;
                 const isStarting = engine?.state === "loading" && engine?.profile?.model_path === m.path;
                 const hasValidatedRuntime = !!runtimes?.items.some((r) => r.validated);
+                const familyTag = localModelFamily(m);
+                const quantTag = localModelQuant(m);
                 return (
-                <article className="oc-model-card" key={m.id}>
+                <article
+                  className={`oc-model-card oc-support-card oc-downloaded-card${isRunning ? " is-running" : ""}${m.role === "draft" ? " is-draft" : ""}`}
+                  key={m.id}
+                >
                   <div className="oc-row">
-                    <span className="oc-kicker">
-                      {m.model_type || "MODEL"} ·{" "}
-                      {String(m.quantization).toUpperCase()}
-                    </span>
-                    {isRunning && (
-                      <span className="oc-status-good">
-                        <Check size={14} />
+                    <div className="oc-card-kicker-group">
+                      <span className="oc-kicker">{familyTag}</span>
+                      <span className="oc-quant-badge">{quantTag}</span>
+                    </div>
+                    {isRunning ? (
+                      <span className="oc-library-status" data-state="running">
+                        <span className="oc-live-pulse" aria-hidden="true" />
                         {t("运行中", "Running")}
                       </span>
-                    )}
-                    {isStarting && (
-                      <span className="oc-status-warn">
+                    ) : isStarting ? (
+                      <span className="oc-library-status" data-state="starting">
                         {t("启动中", "Starting")}
+                      </span>
+                    ) : m.role === "draft" ? (
+                      <span className="oc-library-status" data-state="available">
+                        {t("配套草稿", "Draft")}
+                      </span>
+                    ) : (
+                      <span className="oc-library-status" data-state="downloaded">
+                        <Check size={14} />
+                        {t("已就绪", "Ready")}
                       </span>
                     )}
                   </div>
                   <h2>{modelLabel(m.name)}</h2>
-                  <p className="oc-muted oc-path">{m.path}</p>
-                  <div className="oc-card-meta">
+                  <p className="oc-muted oc-path" title={m.path}>{m.path}</p>
+                  <div className="oc-support-features">
                     <span>{bytes(m.bytes)}</span>
                     {m.role !== "draft" && (m.max_context || 0) >= 524288 && (
-                      <span>{formatContextLen(m.max_context)} {t("上下文", "context")}</span>
+                      <span>{formatContextLen(m.max_context)} {t("上下文", "Context")}</span>
                     )}
                     <span>
                       {m.role === "draft"
-                        ? t("配套草稿", "Companion draft")
+                        ? t("DFlash2 草稿加速权重", "DFlash2 draft weights")
                         : m.verified
-                          ? t("已验证", "Verified")
+                          ? t("官方已验证", "Verified")
                           : m.local_verified
                             ? t("本机已验证", "Validated locally")
-                            : isRunning
-                              ? t("本地导入 · 运行就绪", "Local import · Ready")
-                              : t(
-                                  "本地导入",
-                                  "Local import",
-                                )}
+                            : t("本地导入", "Local import")}
                     </span>
                   </div>
-                  {!isRunning && !isStarting && m.role !== "draft" && (m.max_context || 0) >= 524288 && (
-                    <div className="oc-launch-ctx" role="group" aria-label={t("启动上下文长度", "Launch context length")}>
-                      <span className="oc-muted">{t("启动上下文", "Context")}</span>
-                      <div className="oc-ctx-pills">
-                        {[262144, 524288, ...((m.max_context || 0) >= 1048576 ? [1048576] : [])].map((ctx) => {
-                          const chosen = launchCtx[m.id] ?? 262144;
-                          return (
-                            <button
-                              key={ctx}
-                              type="button"
-                              className="oc-ctx-pill"
-                              aria-pressed={chosen === ctx}
-                              onClick={() => setLaunchCtx((prev) => ({ ...prev, [m.id]: ctx }))}
-                            >
-                              {formatContextLen(ctx)}
-                            </button>
-                          );
-                        })}
+                  <div className="oc-support-footer">
+                    <div className="oc-support-footer-meta">
+                      <span className="oc-muted oc-support-size">
+                        {m.role === "draft"
+                          ? t("在主模型预设中自动启用", "Auto-enabled in main profile")
+                          : bytes(m.bytes)}
+                      </span>
+                      <div className="oc-support-footer-secondary">
+                        <Button
+                          variant="ghost"
+                          className="oc-support-delete-btn"
+                          disabled={isRunning || isStarting}
+                          title={
+                            isRunning || isStarting
+                              ? t("请先停止运行中的模型后再删除", "Stop the running model before deleting")
+                              : m.can_delete_files
+                                ? t("删除模型并释放磁盘空间", "Delete model and free disk space")
+                                : t("从模型库移除条目", "Remove entry from library")
+                          }
+                          onClick={() =>
+                            setDeleteTarget({
+                              id: m.id,
+                              name: modelLabel(m.name),
+                              path: m.path,
+                              bytes: m.bytes,
+                              canDeleteFiles: Boolean(m.can_delete_files),
+                            })
+                          }
+                        >
+                          <Trash2 size={14} />
+                          {m.can_delete_files ? t("删除", "Delete") : t("移除", "Remove")}
+                        </Button>
+                        {m.role !== "draft" && (
+                          <Action
+                            variant="ghost"
+                            disabled={!m.catalog_id && !runtimes?.items.length}
+                            run={async () => {
+                              if (m.catalog_id) {
+                                const defaults = await modelDefaults(m.catalog_id, m.id);
+                                if (!defaults.profile) throw Error(defaults.reasons.join(" · "));
+                                setEditor(defaults.profile);
+                              } else setEditor(newProfile(m, runtimes!.items[0].id));
+                            }}
+                          >
+                            <Settings2 size={14} />
+                            {t("自定义预设", "Configure")}
+                          </Action>
+                        )}
                       </div>
                     </div>
-                  )}
-                  <div className="oc-actions">
-                    {m.role === "draft" ? (
-                      <span className="oc-draft-hint">
-                        {t(
-                          "在主模型预设中作为草稿加速启用",
-                          "Enabled as speculative draft in a main model profile",
+                    {m.role !== "draft" && (
+                      <div className="oc-support-footer-cta">
+                        {!isRunning && !isStarting && (m.max_context || 0) >= 524288 && (
+                          <div className="oc-launch-ctx" role="group" aria-label={t("启动上下文长度", "Launch context length")}>
+                            <span className="oc-muted">{t("启动上下文", "Context")}</span>
+                            <div className="oc-ctx-pills">
+                              {[262144, 524288, ...((m.max_context || 0) >= 1048576 ? [1048576] : [])].map((ctx) => {
+                                const chosen = launchCtx[m.id] ?? 262144;
+                                return (
+                                  <button
+                                    key={ctx}
+                                    type="button"
+                                    className="oc-ctx-pill"
+                                    aria-pressed={chosen === ctx}
+                                    onClick={() => setLaunchCtx((prev) => ({ ...prev, [m.id]: ctx }))}
+                                  >
+                                    {formatContextLen(ctx)}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
                         )}
-                      </span>
-                    ) : (
-                      <>
                         {isRunning ? (
                           <Button asChild>
                             <Link to="/chat">{t("开始聊天", "Chat now")}</Link>
+                          </Button>
+                        ) : isStarting ? (
+                          <Button asChild variant="outline">
+                            <Link to="/service">{t("查看启动进度", "View startup")}</Link>
                           </Button>
                         ) : (
                           <Action
@@ -1106,61 +1236,12 @@ export function ModelsPage() {
                           >
                             <Play />
                             {launchCtx[m.id] && launchCtx[m.id] !== 262144
-                              ? t(`以 ${formatContextLen(launchCtx[m.id])} 启动`, `Launch (${formatContextLen(launchCtx[m.id])})`)
+                              ? t(`以 ${formatContextLen(launchCtx[m.id])} 上下文启动`, `Launch (${formatContextLen(launchCtx[m.id])} ctx)`)
                               : t("一键自动启动", "Auto-launch")}
                           </Action>
                         )}
-                        <Action
-                          variant="outline"
-                          disabled={!m.catalog_id && !runtimes?.items.length}
-                          run={async () => {
-                            if (m.catalog_id) {
-                              const defaults = await modelDefaults(
-                                m.catalog_id,
-                                m.id,
-                              );
-                              if (!defaults.profile)
-                                throw Error(defaults.reasons.join(" · "));
-                              setEditor(defaults.profile);
-                            } else setEditor(newProfile(m, runtimes!.items[0].id));
-                          }}
-                        >
-                          <Settings2 />
-                          {t("自定义预设", "Custom profile")}
-                        </Action>
-                      </>
+                      </div>
                     )}
-                    <Button
-                      variant="ghost"
-                      disabled={isRunning || isStarting}
-                      title={
-                        isRunning || isStarting
-                          ? t(
-                              "请先停止运行中的模型后再删除",
-                              "Stop the running model before deleting",
-                            )
-                          : m.can_delete_files
-                            ? t(
-                                "删除模型并释放磁盘空间",
-                                "Delete model and free disk space",
-                              )
-                            : t("从模型库移除条目", "Remove entry from library")
-                      }
-                      onClick={() =>
-                        setDeleteTarget({
-                          id: m.id,
-                          name: modelLabel(m.name),
-                          path: m.path,
-                          bytes: m.bytes,
-                          canDeleteFiles: Boolean(m.can_delete_files),
-                        })
-                      }
-                    >
-                      <Trash2 />
-                      {m.can_delete_files
-                        ? t("删除模型", "Delete")
-                        : t("移除条目", "Remove entry")}
-                    </Button>
                   </div>
                 </article>
                 );

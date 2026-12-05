@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
+import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { LoaderCircle, Check, ChevronRight, CircleStop, Clock3, Eraser, Layers3, Radio, RotateCcw, Square } from "lucide-react";
-import { Progress } from "@/onecat/ui";
+import { AnimatePresence, motion } from "motion/react";
+import { ArrowRight, LoaderCircle, Check, ChevronRight, CircleStop, Clock3, Eraser, Layers3, Radio, RotateCcw, Sparkles, Square, X } from "lucide-react";
+import { Button, Progress } from "@/onecat/ui";
 import { Action, ErrorNotice, useText, jobLabel } from "./common";
 import { mutation, useQuery, type Engine } from "./api";
+import { formatContextLen, modelLabel } from "./model-label";
+import { SPRING, useInterfaceMotion } from "./motion";
 import { formatMib, useVramGuardedLaunch, type VramOccupancy } from "./vram-clear";
 
 const phases = [
@@ -16,16 +20,52 @@ const phases = [
 ];
 export function LaunchProgress({ compact = false }: { compact?: boolean }) {
   const t = useText();
+  const { enabled } = useInterfaceMotion();
   const { data: e, error } = useQuery<Engine>("/api/inference/status");
   const { runWithVramCheck, vramModal } = useVramGuardedLaunch();
   const { data: vram } = useQuery<VramOccupancy>(
     !compact && e?.state === "failed" ? "/api/gpu/vram" : null,
     5000,
   );
+  const prevStateRef = useRef<string | undefined>(undefined);
+  const lastElapsedRef = useRef<number>(0);
+  const [justReady, setJustReady] = useState<{
+    name: string;
+    context?: string;
+    elapsed: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const prev = prevStateRef.current;
+    const cur = e?.state;
+    if (cur === "loading" && (e?.elapsed_s || 0) > 0) {
+      lastElapsedRef.current = e!.elapsed_s!;
+    }
+    if ((prev === "loading" || prev === "unavailable") && cur === "ready") {
+      const secs = Math.max(0, Math.floor(lastElapsedRef.current || e?.elapsed_s || 0));
+      const elapsedStr = secs > 0 ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}` : "";
+      setJustReady({
+        name: modelLabel(e?.profile?.name || e?.profile?.served_model_name || ""),
+        context: formatContextLen(e?.profile?.max_model_len),
+        elapsed: elapsedStr,
+      });
+    } else if (cur && cur !== "ready") {
+      setJustReady(null);
+    }
+    prevStateRef.current = cur;
+  }, [e?.state, e?.elapsed_s, e?.profile?.name, e?.profile?.served_model_name, e?.profile?.max_model_len]);
+
+  useEffect(() => {
+    if (!justReady) return;
+    const timer = window.setTimeout(() => setJustReady(null), 7500);
+    return () => window.clearTimeout(timer);
+  }, [justReady]);
+
   if (
     !e ||
     (compact &&
       !error &&
+      !justReady &&
       !["loading", "unavailable"].includes(e.state))
   )
     return vramModal;
@@ -74,6 +114,69 @@ export function LaunchProgress({ compact = false }: { compact?: boolean }) {
     )}
   </>;
   if (compact) {
+    if (justReady && e.state === "ready" && !error) {
+      return (
+        <>
+          <AnimatePresence>
+            <motion.div
+              key="ready-celebrate"
+              className="oc-launch-banner is-ready-celebrate"
+              role="status"
+              aria-live="polite"
+              initial={enabled ? { opacity: 0, y: -8, scale: 0.96 } : false}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={enabled ? { opacity: 0, y: -6, scale: 0.97 } : undefined}
+              transition={enabled ? SPRING.snappy : { duration: 0 }}
+            >
+              <span className="oc-ready-sheen" aria-hidden="true" />
+              <span className="oc-ready-mark" aria-hidden="true">
+                <span className="oc-ready-ripple" />
+                <svg className="oc-ready-check-svg" viewBox="0 0 24 24" fill="none">
+                  <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.8" opacity="0.28" />
+                  <path
+                    className="oc-ready-check-path"
+                    d="M7.5 12.4L10.6 15.5L16.8 9"
+                    stroke="currentColor"
+                    strokeWidth="2.3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </span>
+              <span className="oc-launch-summary-text">
+                <strong>
+                  {justReady.name} {t("已就绪", "is ready")}
+                </strong>
+                <small>
+                  <Sparkles size={11} aria-hidden="true" />
+                  {justReady.context ? `${justReady.context} · ` : ""}
+                  {justReady.elapsed
+                    ? t(`启动耗时 ${justReady.elapsed}`, `Ready in ${justReady.elapsed}`)
+                    : t("随时可对话", "Ready to chat")}
+                </small>
+              </span>
+              <div className="oc-launch-tools">
+                <Button size="sm" asChild onClick={() => setJustReady(null)}>
+                  <Link to="/chat">
+                    {t("开始聊天", "Chat")}
+                    <ArrowRight size={13} />
+                  </Link>
+                </Button>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={t("关闭就绪提示", "Dismiss ready banner")}
+                  onClick={() => setJustReady(null)}
+                >
+                  <X size={13} />
+                </Button>
+              </div>
+            </motion.div>
+          </AnimatePresence>
+          {vramModal}
+        </>
+      );
+    }
     const loading = e.state === "loading" && !error;
     const progress = loading && !waiting && e.phase_progress && e.phase_progress.total > 0 ? e.phase_progress : null;
     const percent = progress ? Math.max(0, Math.min(100, progress.percent)) : null;
@@ -102,7 +205,7 @@ export function LaunchProgress({ compact = false }: { compact?: boolean }) {
   }
   return (
     <div
-      className="oc-panel oc-launch-progress"
+      className={`oc-panel oc-launch-progress${e.state === "ready" ? " is-ready" : ""}${justReady ? " is-ready-celebrate" : ""}`}
       aria-live="polite"
     >
       <div className="oc-row">
@@ -170,6 +273,25 @@ export function LaunchProgress({ compact = false }: { compact?: boolean }) {
       )}
       {e.detail && e.state === "loading" && (
         <p className="oc-code oc-launch-detail">{e.detail}</p>
+      )}
+      {e.state === "ready" && justReady && (
+        <div className="oc-launch-ready-footer">
+          <span className="oc-launch-ready-copy">
+            <Sparkles size={15} aria-hidden="true" />
+            <strong>
+              {justReady.name} {t("已完成加载并就绪", "loaded and ready")}
+            </strong>
+            {justReady.elapsed && (
+              <span className="oc-muted">· {t(`耗时 ${justReady.elapsed}`, `${justReady.elapsed}`)}</span>
+            )}
+          </span>
+          <Button size="sm" asChild>
+            <Link to="/chat">
+              {t("立即开始聊天", "Start chatting")}
+              <ArrowRight size={14} />
+            </Link>
+          </Button>
+        </div>
       )}
       <ErrorNotice error={error || e.error} />
       {e.state === "failed" && vram?.has_external_usage && (

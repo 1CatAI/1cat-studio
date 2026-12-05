@@ -239,10 +239,12 @@ export function SupportedModels({
   onConfigure,
   downloadedOnly = false,
   hasLocalModels = false,
+  externalQuery,
 }: {
   onConfigure: (profile: Profile) => void;
   downloadedOnly?: boolean;
   hasLocalModels?: boolean;
+  externalQuery?: string;
 }) {
   const t = useText();
   const { runWithVramCheck, vramModal } = useVramGuardedLaunch();
@@ -266,6 +268,8 @@ export function SupportedModels({
   const [selected, setSelected] = useState<Support | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteModelTarget | null>(null);
   const [launchCtx, setLaunchCtx] = useState<Record<string, number>>({});
+  const [justCompleted, setJustCompleted] = useState<{ id: string; name: string; modelId: string }[]>([]);
+  const prevDownloadingIds = useRef<Set<string>>(new Set());
   const detailTrigger = useRef<HTMLElement | null>(null);
   function openDetails(item: Support, button: HTMLButtonElement) {
     detailTrigger.current = button;
@@ -293,6 +297,30 @@ export function SupportedModels({
       return liveJob ? { item, job: liveJob } : null;
     })
     .filter((entry): entry is { item: Support; job: Job & { state: string; cancel_requested?: boolean } } => !!entry);
+
+  useEffect(() => {
+    const activeIds = new Set(activeDownloads.map((d) => d.item.id));
+    const finishedNow: { id: string; name: string; modelId: string }[] = [];
+    for (const prevId of prevDownloadingIds.current) {
+      if (!activeIds.has(prevId)) {
+        const match = all.find((it) => it.id === prevId);
+        if (match?.model_id) {
+          finishedNow.push({ id: match.id, name: match.name, modelId: match.model_id });
+        }
+      }
+    }
+    prevDownloadingIds.current = activeIds;
+    if (finishedNow.length > 0) {
+      setJustCompleted((prev) => [
+        ...finishedNow,
+        ...prev.filter((p) => !finishedNow.some((f) => f.id === p.id)),
+      ]);
+      const ids = new Set(finishedNow.map((f) => f.id));
+      window.setTimeout(() => {
+        setJustCompleted((prev) => prev.filter((p) => !ids.has(p.id)));
+      }, 9000);
+    }
+  }, [activeDownloads.map((d) => d.item.id).join(","), all.filter((i) => !!i.model_id).length]);
 
   const familyCounts = new Map<string, number>();
   for (const item of scopedBase) {
@@ -327,6 +355,7 @@ export function SupportedModels({
   const effectiveQuant = quantFilter && quantCounts.has(quantFilter) ? quantFilter : "";
 
   const downloadedCatalogCount = all.filter(item => !!item.model_id).length;
+  const activeQuery = downloadedOnly && externalQuery !== undefined ? externalQuery : query;
   const filtered = kindItems.filter(
     (item) =>
       (!effectiveQuant || primaryQuantLabel(item.quantization) === effectiveQuant) &&
@@ -334,7 +363,7 @@ export function SupportedModels({
       [item.name, item.catalog_id, item.family, item.quantization, ...item.features]
         .join(" ")
         .toLowerCase()
-        .includes(query.toLowerCase()),
+        .includes(activeQuery.toLowerCase()),
   );
   const downloadable = filtered.sort((a, b) =>
     Number(b.compatible) - Number(a.compatible) || Number(!!b.model_id) - Number(!!a.model_id));
@@ -362,24 +391,78 @@ export function SupportedModels({
       throw Error(defaults.reasons.map(reasonText).join(" · "));
     onConfigure(defaults.profile);
   }
+  if (downloadedOnly && data && downloadedCatalogCount === 0 && hasLocalModels) {
+    return null;
+  }
   return (
     <section className="oc-supported-models">
-      <div className="oc-row oc-spaced">
-        <div>
-          <h2>{downloadedOnly ? t("已下载 · 随时启动", "Downloaded · Ready to launch") : t("全部模型", "All models")}</h2>
-          <p className="oc-muted">
-            {downloadedOnly
-              ? t(
-                  `已下载 ${downloadedCatalogCount} 个模型库模型${hasLocalModels ? " · 下方显示本地导入模型" : ""}`,
-                  `${downloadedCatalogCount} catalog downloads${hasLocalModels ? " · local imports below" : ""}`,
-                )
-              : t(
-                  `共 ${all.length} 个模型版本 · ${families.length} 个模型分类 · 按分类与量化快速筛选`,
-                  `${all.length} model builds · ${families.length} categories · filter by model type and quantization`,
-                )}
-          </p>
+      {!downloadedOnly && (
+        <div className="oc-row oc-spaced">
+          <div>
+            <h2>{t("全部模型", "All models")}</h2>
+            <p className="oc-muted">
+              {data
+                ? t(
+                    `共 ${all.length} 个模型版本 · ${families.length} 个模型分类 · 按分类与量化快速筛选`,
+                    `${all.length} model builds · ${families.length} categories · filter by model type and quantization`,
+                  )
+                : t("正在读取模型目录…", "Loading model catalog…")}
+            </p>
+          </div>
         </div>
-      </div>
+      )}
+
+      {!downloadedOnly && justCompleted.length > 0 && (
+        <div className="oc-download-complete-list" role="status" aria-live="polite">
+          {justCompleted.map((done) => (
+            <div className="oc-download-complete-banner" key={done.id}>
+              <span className="oc-ready-sheen" aria-hidden="true" />
+              <span className="oc-ready-mark" aria-hidden="true">
+                <span className="oc-ready-ripple" />
+                <svg className="oc-ready-check-svg" viewBox="0 0 24 24" fill="none">
+                  <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.8" opacity="0.28" />
+                  <path
+                    className="oc-ready-check-path"
+                    d="M7.5 12.4L10.6 15.5L16.8 9"
+                    stroke="currentColor"
+                    strokeWidth="2.3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </span>
+              <div className="oc-download-complete-copy">
+                <strong>{done.name} {t("下载并校验完成", "downloaded & verified")}</strong>
+                <small>{t("权重已就绪，现在可以一键启动模型", "Weights are ready — launch anytime")}</small>
+              </div>
+              <div className="oc-actions">
+                <Action
+                  size="sm"
+                  run={async () => {
+                    const profile = await mutation<Profile>(`/api/models/${done.modelId}/default-profile`);
+                    return runWithVramCheck(
+                      () => mutation("/api/inference/load", { profile_id: profile.id }),
+                      { gpuUuids: profile.gpu_uuids },
+                    );
+                  }}
+                  success={t("模型正在启动", "Model is starting")}
+                >
+                  <Play size={13} />
+                  {t("立即启动", "Launch now")}
+                </Action>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={t("关闭完成提示", "Dismiss")}
+                  onClick={() => setJustCompleted((prev) => prev.filter((p) => p.id !== done.id))}
+                >
+                  <X size={13} />
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {!downloadedOnly && activeDownloads.length > 0 && (
         <div className="oc-active-downloads" role="status" aria-label={t("正在下载的模型", "Active model downloads")}>
@@ -517,22 +600,37 @@ export function SupportedModels({
         </div>
       )}
 
-      <div className="oc-support-search">
-        <Search size={18} />
-        <Input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={t(
-            "搜索模型、发布者或量化…",
-            "Search models, publishers or quantization…",
-          )}
-        />
-        <select aria-label={t("模型发布者", "Model publisher")} value={publisher} onChange={event => setPublisher(event.target.value)}>
-          <option value="">{t("全部发布者", "All publishers")}</option>
-          {[...new Set(kindItems.flatMap(item => item.catalog_id ? [item.catalog_id.split("/")[0]] : []))].sort().map(owner => <option key={owner}>{owner}</option>)}
-        </select>
-      </div>
+      {!downloadedOnly && (
+        <div className="oc-support-search">
+          <Search size={18} />
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t(
+              "搜索模型、发布者或量化…",
+              "Search models, publishers or quantization…",
+            )}
+          />
+          <select aria-label={t("模型发布者", "Model publisher")} value={publisher} onChange={event => setPublisher(event.target.value)}>
+            <option value="">{t("全部发布者", "All publishers")}</option>
+            {[...new Set(kindItems.flatMap(item => item.catalog_id ? [item.catalog_id.split("/")[0]] : []))].sort().map(owner => <option key={owner}>{owner}</option>)}
+          </select>
+        </div>
+      )}
       <ErrorNotice error={error} />
+      {!data && !error && !downloadedOnly && (
+        <div className="oc-model-grid oc-support-grid" aria-busy="true" aria-label={t("加载模型列表", "Loading models")}>
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div className="oc-model-card oc-support-card oc-model-skeleton" key={idx}>
+              <div className="oc-skel-line" style={{ width: "38%", height: 18 }} />
+              <div className="oc-skel-line" style={{ width: "68%", height: 24 }} />
+              <div className="oc-skel-line" style={{ width: "90%", height: 14 }} />
+              <div className="oc-skel-line" style={{ width: "78%", height: 14 }} />
+              <div className="oc-skel-line" style={{ width: "100%", height: 38, marginTop: "auto" }} />
+            </div>
+          ))}
+        </div>
+      )}
       <div className="oc-model-grid oc-support-grid">
         {downloadable.map((item) => {
           const job =
@@ -551,7 +649,7 @@ export function SupportedModels({
           const needsRuntime = item.reasons.length > 0 && item.reasons.every(reason => reason.startsWith("需要运行环境 / Requires runtime:"));
           return (
             <article
-              className="oc-model-card oc-support-card"
+              className={`oc-model-card oc-support-card${justCompleted.some((c) => c.id === item.id) ? " is-just-downloaded" : ""}`}
               data-model-id={item.id}
               key={item.id}
             >
