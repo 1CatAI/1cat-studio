@@ -288,11 +288,12 @@ export function App() {
           <>
             <motion.div
               className="oc-workspace-reveal"
-              initial={ceremony ? { scale: 0.945, opacity: 0.25 } : false}
+              data-ceremony-entering={ceremony ? "true" : "false"}
+              initial={ceremony ? { scale: 0.955, opacity: 0.15 } : false}
               animate={{ scale: 1, opacity: 1 }}
               transition={
                 ceremony
-                  ? { type: "spring", stiffness: 250, damping: 28, mass: 0.95, delay: 0.22 }
+                  ? { type: "spring", stiffness: 220, damping: 26, mass: 0.96, delay: 0.44 }
                   : { duration: 0 }
               }
             >

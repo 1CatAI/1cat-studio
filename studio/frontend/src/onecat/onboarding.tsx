@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowLeft,
@@ -17,6 +24,8 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
+  Volume2,
+  VolumeX,
   X,
   Zap,
 } from "lucide-react";
@@ -28,6 +37,13 @@ import { SPRING, SpringNumber, useInterfaceMotion } from "./motion";
 import { applyTheme } from "./settings-page";
 
 export type OnboardingDestination = "/models" | "/chat";
+
+type ProbeGpu = {
+  index: number;
+  name: string;
+  memory_total_mib: number | null;
+  driver_version?: string | null;
+};
 
 type ProbeModel = {
   id: string;
@@ -45,12 +61,7 @@ type OnboardingProbe = {
   disk_free_bytes: number;
   disk_total_bytes: number;
   gpu: {
-    gpus: {
-      index: number;
-      name: string;
-      memory_total_mib: number | null;
-      driver_version?: string | null;
-    }[];
+    gpus: ProbeGpu[];
     driver?: string | null;
     control_available: boolean;
   };
@@ -61,9 +72,9 @@ type OnboardingProbe = {
 };
 
 const GREETINGS = [
-  { text: "你好", sub: "1Cat Studio · 本地旗舰 AI 工作台" },
+  { text: "你好", sub: "1Cat Studio · 本地旗舰 AI 推理工作台" },
   { text: "Hello", sub: "1Cat Studio · Flagship Local AI Workspace" },
-  { text: "欢迎启程", sub: "算力全开 · 丝滑直达" },
+  { text: "算力觉醒", sub: "零参数加速 · 原生高刷流体体验" },
 ] as const;
 
 type ThemeChoice = "light" | "dark" | "system";
@@ -71,20 +82,129 @@ type ThemeChoice = "light" | "dark" | "system";
 function resolveIsDark(choice: ThemeChoice): boolean {
   if (choice === "dark") return true;
   if (choice === "light") return false;
-  return typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  return (
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches
+  );
 }
 
-/**
- * Retina optical aurora canvas running at native display refresh rate (120Hz/240Hz).
- * Automatically freezes on prefers-reduced-motion.
- */
-function AuroraCanvas({ dark, intensity = 1 }: { dark: boolean; intensity?: number }) {
+/* -------------------------------------------------------------------------- */
+/* Procedural Crystalline Micro-Audio Engine (Zero external assets)           */
+/* -------------------------------------------------------------------------- */
+let sharedAudioCtx: AudioContext | null = null;
+
+function getAudioContext(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  const Ctor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctor) return null;
+  if (!sharedAudioCtx) {
+    try {
+      sharedAudioCtx = new Ctor();
+    } catch {
+      return null;
+    }
+  }
+  if (sharedAudioCtx.state === "suspended") {
+    void sharedAudioCtx.resume().catch(() => {});
+  }
+  return sharedAudioCtx;
+}
+
+function playTone(
+  ctx: AudioContext,
+  freq: number,
+  startOffset: number,
+  duration: number,
+  peakGain: number,
+  type: OscillatorType = "sine",
+) {
+  const now = ctx.currentTime + startOffset;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, now);
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(peakGain, now + 0.018);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + duration + 0.02);
+}
+
+function playChime(kind: "step" | "select" | "ignite" | "launch", muted: boolean, index = 0) {
+  if (muted) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    if (kind === "select") {
+      playTone(ctx, 698.46, 0, 0.11, 0.024, "sine");
+      playTone(ctx, 1046.5, 0.02, 0.14, 0.014, "triangle");
+    } else if (kind === "step") {
+      playTone(ctx, 523.25, 0, 0.18, 0.028, "sine");
+      playTone(ctx, 783.99, 0.045, 0.24, 0.02, "sine");
+    } else if (kind === "ignite") {
+      const pentatonic = [523.25, 587.33, 659.25, 783.99, 880, 1046.5];
+      const f = pentatonic[index % pentatonic.length];
+      playTone(ctx, f, 0, 0.22, 0.022, "sine");
+      playTone(ctx, f * 2, 0.015, 0.16, 0.009, "triangle");
+    } else if (kind === "launch") {
+      // Flagship airy Cmaj9 shimmer chord
+      const chord = [261.63, 392.0, 493.88, 587.33, 659.25, 1046.5];
+      chord.forEach((f, i) => {
+        playTone(ctx, f, i * 0.042, 1.15 - i * 0.06, i === 0 ? 0.032 : 0.022, "sine");
+      });
+    }
+  } catch {
+    /* Audio is purely decorative */
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Pointer-tracking Specular Glass Helper                                     */
+/* -------------------------------------------------------------------------- */
+function handleGlassPointerMove(e: ReactMouseEvent<HTMLElement>) {
+  const el = e.currentTarget;
+  const rect = el.getBoundingClientRect();
+  const x = ((e.clientX - rect.left) / Math.max(rect.width, 1)) * 100;
+  const y = ((e.clientY - rect.top) / Math.max(rect.height, 1)) * 100;
+  el.style.setProperty("--mx", `${x.toFixed(1)}%`);
+  el.style.setProperty("--my", `${y.toFixed(1)}%`);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Multi-Layered Luminous Optical Engine Canvas (120Hz/240Hz Native)          */
+/* -------------------------------------------------------------------------- */
+type Particle = {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  alpha: number;
+  hueShift: number;
+  phase: number;
+};
+
+function LuminousEngineCanvas({
+  dark,
+  step,
+  launching,
+}: {
+  dark: boolean;
+  step: number;
+  launching: boolean;
+}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const { enabled } = useInterfaceMotion();
   const darkRef = useRef(dark);
-  const intensityRef = useRef(intensity);
+  const stepRef = useRef(step);
+  const launchRef = useRef(launching);
   darkRef.current = dark;
-  intensityRef.current = intensity;
+  stepRef.current = step;
+  launchRef.current = launching;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -97,10 +217,23 @@ function AuroraCanvas({ dark, intensity = 1 }: { dark: boolean; intensity?: numb
     let height = 0;
     let dpr = 1;
     let darkMix = darkRef.current ? 1 : 0;
+    let warpMix = 0;
     let ptrX = 0.5;
     let ptrY = 0.45;
     let targetX = 0.5;
     let targetY = 0.45;
+    let lastTs = performance.now();
+
+    const particles: Particle[] = Array.from({ length: 68 }, (_, i) => ({
+      x: Math.random(),
+      y: Math.random(),
+      vx: (Math.random() - 0.5) * 0.00018,
+      vy: -0.00008 - Math.random() * 0.00018,
+      size: 1.1 + (i % 5) * 0.65,
+      alpha: 0.18 + Math.random() * 0.52,
+      hueShift: i % 3,
+      phase: Math.random() * Math.PI * 2,
+    }));
 
     const resize = () => {
       dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -125,67 +258,186 @@ function AuroraCanvas({ dark, intensity = 1 }: { dark: boolean; intensity?: numb
     const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
 
     const draw = (ts: number) => {
-      const t = ts * 0.00042;
-      darkMix = lerp(darkMix, darkRef.current ? 1 : 0, 0.08);
-      ptrX = lerp(ptrX, targetX, 0.045);
-      ptrY = lerp(ptrY, targetY, 0.045);
+      const dt = Math.min(40, Math.max(4, ts - lastTs));
+      lastTs = ts;
+      const t = ts * 0.00046;
+      const dtFactor = dt / 16.667;
 
-      // Base surface interpolation (Light pearl -> Dark obsidian)
-      const br = Math.round(lerp(245, 9, darkMix));
-      const bg = Math.round(lerp(246, 10, darkMix));
-      const bb = Math.round(lerp(250, 14, darkMix));
+      darkMix = lerp(darkMix, darkRef.current ? 1 : 0, Math.min(1, 0.1 * dtFactor));
+      warpMix = lerp(warpMix, launchRef.current ? 1 : 0, Math.min(1, 0.14 * dtFactor));
+      ptrX = lerp(ptrX, targetX, Math.min(1, 0.055 * dtFactor));
+      ptrY = lerp(ptrY, targetY, Math.min(1, 0.055 * dtFactor));
+
+      // Background base surface
+      const br = Math.round(lerp(246, 8, darkMix));
+      const bg = Math.round(lerp(247, 9, darkMix));
+      const bb = Math.round(lerp(251, 13, darkMix));
       ctx.fillStyle = `rgb(${br},${bg},${bb})`;
       ctx.fillRect(0, 0, width, height);
 
       const minDim = Math.min(width, height);
-      const boost = intensityRef.current;
+      const stepPhase = stepRef.current * 0.55;
+      const boost = 1 + warpMix * 0.65;
 
+      // Layer 1: Volumetric optical aurora spheres
       const orbs = [
         {
-          // Luminous coral-orange primary orb
-          x: width * (0.28 + 0.14 * Math.sin(t * 1.1) + (ptrX - 0.5) * 0.09),
-          y: height * (0.28 + 0.12 * Math.cos(t * 0.9) + (ptrY - 0.5) * 0.09),
-          r: minDim * 0.62,
-          light: [255, 118, 72, 0.24 * boost],
-          dark: [255, 91, 46, 0.24 * boost],
+          x: width * (0.24 + 0.14 * Math.sin(t * 1.05 + stepPhase) + (ptrX - 0.5) * 0.09),
+          y: height * (0.26 + 0.12 * Math.cos(t * 0.88 + stepPhase) + (ptrY - 0.5) * 0.09),
+          r: minDim * (0.62 - warpMix * 0.14),
+          light: [255, 112, 67, 0.25 * boost],
+          dark: [255, 88, 42, 0.27 * boost],
         },
         {
-          // Optical sapphire-cyan orb
-          x: width * (0.74 + 0.12 * Math.cos(t * 0.85) - (ptrX - 0.5) * 0.07),
-          y: height * (0.34 + 0.14 * Math.sin(t * 0.72) - (ptrY - 0.5) * 0.07),
-          r: minDim * 0.58,
-          light: [56, 178, 255, 0.2 * boost],
-          dark: [46, 128, 255, 0.2 * boost],
+          x: width * (0.78 + 0.12 * Math.cos(t * 0.8 + stepPhase * 0.7) - (ptrX - 0.5) * 0.07),
+          y: height * (0.32 + 0.14 * Math.sin(t * 0.74) - (ptrY - 0.5) * 0.07),
+          r: minDim * (0.6 - warpMix * 0.12),
+          light: [52, 168, 255, 0.22 * boost],
+          dark: [42, 128, 255, 0.23 * boost],
         },
         {
-          // Soft amber-rose warmth
-          x: width * (0.56 + 0.16 * Math.sin(t * 0.65 + 1.9)),
-          y: height * (0.76 + 0.1 * Math.cos(t * 0.78 + 1.1)),
-          r: minDim * 0.55,
-          light: [251, 168, 120, 0.2 * boost],
-          dark: [188, 76, 240, 0.14 * boost],
+          x: width * (0.52 + 0.18 * Math.sin(t * 0.62 + 1.8 - stepPhase)),
+          y: height * (0.8 + 0.1 * Math.cos(t * 0.72 + 1.1)),
+          r: minDim * 0.56,
+          light: [252, 165, 118, 0.21 * boost],
+          dark: [176, 74, 245, 0.16 * boost],
         },
         {
-          // Subtle luminous specular core
-          x: width * (0.5 + (ptrX - 0.5) * 0.16),
-          y: height * (0.48 + (ptrY - 0.5) * 0.14),
-          r: minDim * 0.42,
-          light: [255, 255, 255, 0.34 * boost],
-          dark: [255, 138, 92, 0.09 * boost],
+          // Cursor-following specular mist
+          x: width * ptrX,
+          y: height * ptrY,
+          r: minDim * 0.36,
+          light: [255, 255, 255, 0.32],
+          dark: [255, 134, 86, 0.1],
         },
       ];
 
       for (const orb of orbs) {
+        const cx = lerp(orb.x, width * 0.5, warpMix * 0.55);
+        const cy = lerp(orb.y, height * 0.5, warpMix * 0.55);
         const cr = Math.round(lerp(orb.light[0], orb.dark[0], darkMix));
         const cg = Math.round(lerp(orb.light[1], orb.dark[1], darkMix));
         const cb = Math.round(lerp(orb.light[2], orb.dark[2], darkMix));
         const ca = lerp(orb.light[3], orb.dark[3], darkMix);
-        const grad = ctx.createRadialGradient(orb.x, orb.y, 0, orb.x, orb.y, orb.r);
+        const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, orb.r);
         grad.addColorStop(0, `rgba(${cr},${cg},${cb},${ca.toFixed(4)})`);
-        grad.addColorStop(0.55, `rgba(${cr},${cg},${cb},${(ca * 0.35).toFixed(4)})`);
+        grad.addColorStop(0.52, `rgba(${cr},${cg},${cb},${(ca * 0.34).toFixed(4)})`);
         grad.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, width, height);
+      }
+
+      // Layer 2: Flowing ColorOS-style translucent silk optical light ribbons
+      ctx.save();
+      ctx.globalCompositeOperation = darkMix > 0.5 ? "screen" : "source-over";
+      for (let r = 0; r < 3; r++) {
+        const yBase = height * (0.28 + r * 0.22);
+        const amp = height * (0.08 + r * 0.025);
+        const speed = t * (0.9 + r * 0.28) + r * 2.1 + stepPhase * 0.6;
+        ctx.beginPath();
+        ctx.moveTo(-40, yBase);
+        const steps = 6;
+        for (let s = 1; s <= steps; s++) {
+          const px = ((width + 80) * s) / steps - 40;
+          const py =
+            yBase +
+            Math.sin(speed + s * 0.95) * amp +
+            Math.cos(speed * 0.7 - s * 0.6) * (amp * 0.45) +
+            (ptrY - 0.5) * (34 - r * 8);
+          const cpx = px - (width + 80) / (steps * 2);
+          ctx.quadraticCurveTo(cpx, py + Math.sin(speed + s) * 26, px, py);
+        }
+        const ribbonGrad = ctx.createLinearGradient(0, yBase - amp, width, yBase + amp);
+        const alphaBase = lerp(0.11, 0.14, darkMix) * (1 - warpMix * 0.4);
+        if (r === 0) {
+          ribbonGrad.addColorStop(0, `rgba(255, 107, 66, 0)`);
+          ribbonGrad.addColorStop(0.35, `rgba(255, 107, 66, ${alphaBase.toFixed(3)})`);
+          ribbonGrad.addColorStop(0.68, `rgba(255, 179, 102, ${(alphaBase * 0.85).toFixed(3)})`);
+          ribbonGrad.addColorStop(1, `rgba(255, 107, 66, 0)`);
+        } else if (r === 1) {
+          ribbonGrad.addColorStop(0, `rgba(56, 189, 248, 0)`);
+          ribbonGrad.addColorStop(0.42, `rgba(56, 189, 248, ${(alphaBase * 0.9).toFixed(3)})`);
+          ribbonGrad.addColorStop(0.75, `rgba(168, 85, 247, ${(alphaBase * 0.7).toFixed(3)})`);
+          ribbonGrad.addColorStop(1, `rgba(56, 189, 248, 0)`);
+        } else {
+          ribbonGrad.addColorStop(0, `rgba(255, 255, 255, 0)`);
+          ribbonGrad.addColorStop(0.5, `rgba(255, 255, 255, ${(alphaBase * 0.9).toFixed(3)})`);
+          ribbonGrad.addColorStop(1, `rgba(255, 255, 255, 0)`);
+        }
+        ctx.strokeStyle = ribbonGrad;
+        ctx.lineWidth = 1.6 + r * 0.7;
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Layer 3: Depth-layered compute dust / bokeh particles (warp inward on launch!)
+      for (const p of particles) {
+        if (warpMix > 0.04) {
+          const dx = 0.5 - p.x;
+          const dy = 0.5 - p.y;
+          const pull = (0.045 + warpMix * 0.11) * dtFactor;
+          p.x += dx * pull;
+          p.y += dy * pull;
+          if (dx * dx + dy * dy < 0.0008) {
+            const angle = Math.random() * Math.PI * 2;
+            p.x = 0.5 + Math.cos(angle) * 0.55;
+            p.y = 0.5 + Math.sin(angle) * 0.55;
+          }
+        } else {
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          // Gentle pointer breeze
+          const mdx = p.x - ptrX;
+          const mdy = p.y - ptrY;
+          const d2 = mdx * mdx + mdy * mdy;
+          if (d2 < 0.032 && d2 > 0.0001) {
+            const push = (0.00028 * dtFactor) / Math.sqrt(d2);
+            p.x += mdx * push;
+            p.y += mdy * push;
+          }
+          if (p.y < -0.04) {
+            p.y = 1.04;
+            p.x = Math.random();
+          }
+          if (p.x < -0.04) p.x = 1.04;
+          if (p.x > 1.04) p.x = -0.04;
+        }
+
+        const px = p.x * width;
+        const py = p.y * height;
+        const twinkle = 0.55 + 0.45 * Math.sin(t * 4.2 + p.phase);
+        const a = p.alpha * twinkle * lerp(0.55, 0.85, darkMix);
+
+        const col =
+          p.hueShift === 0
+            ? [255, 115, 72]
+            : p.hueShift === 1
+              ? darkMix > 0.5
+                ? [110, 198, 255]
+                : [38, 132, 255]
+              : darkMix > 0.5
+                ? [245, 245, 255]
+                : [255, 168, 92];
+
+        if (warpMix > 0.12) {
+          // Draw luminous inward streak toward center
+          const cx = width * 0.5;
+          const cy = height * 0.5;
+          const streak = 14 + warpMix * 56;
+          const ang = Math.atan2(cy - py, cx - px);
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(px + Math.cos(ang) * streak, py + Math.sin(ang) * streak);
+          ctx.strokeStyle = `rgba(${col[0]},${col[1]},${col[2]},${Math.min(0.95, a * 1.4).toFixed(3)})`;
+          ctx.lineWidth = p.size * 0.85;
+          ctx.lineCap = "round";
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(px, py, p.size, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(${col[0]},${col[1]},${col[2]},${a.toFixed(3)})`;
+          ctx.fill();
+        }
       }
 
       if (enabled) {
@@ -204,36 +456,221 @@ function AuroraCanvas({ dark, intensity = 1 }: { dark: boolean; intensity?: numb
   return <canvas ref={canvasRef} className="oc-oobe-canvas" aria-hidden="true" />;
 }
 
+/* -------------------------------------------------------------------------- */
+/* Kinetic Luminous Ribbon Calligraphy Accent (Step 0)                        */
+/* -------------------------------------------------------------------------- */
+function LuminousRibbonTrace() {
+  const { enabled } = useInterfaceMotion();
+  return (
+    <svg
+      className="oc-oobe-ribbon-svg"
+      viewBox="0 0 340 48"
+      fill="none"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id="oc-oobe-ribbon-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stopColor="var(--primary)" stopOpacity="0" />
+          <stop offset="28%" stopColor="var(--primary)" stopOpacity="0.95" />
+          <stop offset="56%" stopColor="#ff9b54" stopOpacity="1" />
+          <stop offset="82%" stopColor="var(--oc-input-color)" stopOpacity="0.85" />
+          <stop offset="100%" stopColor="var(--oc-input-color)" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <motion.path
+        d="M 14 28 C 56 6, 98 44, 146 24 C 176 11, 198 38, 234 22 C 266 8, 294 34, 326 20"
+        stroke="url(#oc-oobe-ribbon-grad)"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        initial={enabled ? { pathLength: 0, opacity: 0.2 } : { pathLength: 1, opacity: 1 }}
+        animate={{ pathLength: 1, opacity: 1 }}
+        transition={enabled ? { duration: 1.35, ease: [0.22, 1, 0.36, 1] } : { duration: 0 }}
+      />
+    </svg>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Interactive GPU Silicon Topology Matrix (Step 2)                           */
+/* -------------------------------------------------------------------------- */
+function GpuTopologyMatrix({
+  gpus,
+  driver,
+  controlAvailable,
+  muted,
+}: {
+  gpus: ProbeGpu[];
+  driver?: string | null;
+  controlAvailable: boolean;
+  muted: boolean;
+}) {
+  const t = useText();
+  const { enabled } = useInterfaceMotion();
+  const [ignited, setIgnited] = useState(0);
+
+  useEffect(() => {
+    if (!gpus.length) {
+      setIgnited(0);
+      return;
+    }
+    if (!enabled) {
+      setIgnited(gpus.length);
+      return;
+    }
+    setIgnited(0);
+    const timers: number[] = [];
+    gpus.forEach((_, idx) => {
+      const timer = window.setTimeout(() => {
+        setIgnited((prev) => Math.max(prev, idx + 1));
+        playChime("ignite", muted, idx);
+      }, 220 + idx * 125);
+      timers.push(timer);
+    });
+    return () => timers.forEach((id) => window.clearTimeout(id));
+  }, [gpus.length, enabled, muted]);
+
+  const totalVramGb = useMemo(
+    () =>
+      Math.round(
+        gpus
+          .slice(0, ignited || gpus.length)
+          .reduce((sum, g) => sum + (g.memory_total_mib || 0), 0) / 1024,
+      ),
+    [gpus, ignited],
+  );
+
+  if (!gpus.length) {
+    return (
+      <div className="oc-oobe-gpu-matrix oc-oobe-gpu-empty">
+        <Cpu size={20} />
+        <div>
+          <strong>{t("未检测到 NVIDIA GPU", "No NVIDIA GPU detected")}</strong>
+          <small>
+            {t("您仍可先完成界面配置并准备模型与运行环境。", "You can still finish setup and prepare runtimes and models.")}
+          </small>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="oc-oobe-gpu-matrix" onMouseMove={handleGlassPointerMove}>
+      {enabled && <div className="oc-oobe-scan-beam" aria-hidden="true" />}
+
+      <div className="oc-oobe-gpu-matrix-head">
+        <div className="oc-oobe-gpu-matrix-title">
+          <span className="oc-oobe-live-dot" />
+          <strong>
+            {gpus.length}× {gpus[0].name}
+          </strong>
+        </div>
+        <div className="oc-oobe-gpu-vram-total">
+          <SpringNumber value={totalVramGb} />
+          <span>GB VRAM</span>
+        </div>
+      </div>
+
+      <div className="oc-oobe-gpu-dies" data-count={Math.min(gpus.length, 4)}>
+        {gpus.slice(0, 8).map((g, idx) => {
+          const isLit = idx < ignited;
+          const gb = g.memory_total_mib ? Math.round(g.memory_total_mib / 1024) : null;
+          return (
+            <motion.div
+              key={g.index ?? idx}
+              className="oc-oobe-gpu-die"
+              data-lit={isLit}
+              initial={enabled ? { opacity: 0, y: 14, scale: 0.92 } : false}
+              animate={
+                isLit
+                  ? { opacity: 1, y: 0, scale: 1 }
+                  : { opacity: 0.35, y: 8, scale: 0.96 }
+              }
+              transition={SPRING.fluid}
+              onMouseMove={handleGlassPointerMove}
+            >
+              <div className="oc-oobe-die-top">
+                <span className="oc-oobe-die-id">GPU {g.index}</span>
+                <span className="oc-oobe-die-led" data-lit={isLit} />
+              </div>
+              <div className="oc-oobe-die-vram">
+                {gb != null ? `${gb} GB` : "READY"}
+              </div>
+              <div className="oc-oobe-die-bar">
+                <span style={{ width: isLit ? "100%" : "0%" }} />
+              </div>
+            </motion.div>
+          );
+        })}
+      </div>
+
+      {gpus.length >= 2 && (
+        <div className="oc-oobe-interconnect" aria-hidden="true">
+          <div className="oc-oobe-bus-line">
+            <span className="oc-oobe-bus-pulse" />
+            <span className="oc-oobe-bus-pulse oc-oobe-bus-pulse-b" />
+          </div>
+          <span className="oc-oobe-bus-label">
+            {t(`TP${gpus.length} 多卡张量互联就绪`, `TP${gpus.length} Multi-GPU Interconnect Ready`)}
+          </span>
+        </div>
+      )}
+
+      <div className="oc-oobe-hw-badges">
+        {driver && (
+          <span>
+            NVIDIA {driver}
+          </span>
+        )}
+        <span className={controlAvailable ? "good" : ""}>
+          {controlAvailable
+            ? t("功耗与频控已免密授权", "GPU Power Control Ready")
+            : t("进入后支持一键功耗授权", "One-click Power Auth Inside")}
+        </span>
+        <span className="good">DeepSeek Harness Agent</span>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Step Transitions & Password Strength                                       */
+/* -------------------------------------------------------------------------- */
 const STEP_VARIANTS = {
   enter: (dir: number) => ({
     opacity: 0,
-    x: dir >= 0 ? 44 : -44,
-    scale: 0.975,
+    x: dir >= 0 ? 52 : -52,
+    scale: 0.968,
+    filter: "blur(6px)",
   }),
   center: {
     opacity: 1,
     x: 0,
     scale: 1,
+    filter: "blur(0px)",
   },
   exit: (dir: number) => ({
     opacity: 0,
-    x: dir >= 0 ? -44 : 44,
-    scale: 0.975,
+    x: dir >= 0 ? -52 : 52,
+    scale: 0.968,
+    filter: "blur(6px)",
   }),
 };
 
 function passwordStrength(pw: string) {
-  if (!pw) return { score: 0, labelZh: "至少 8 个字符", labelEn: "At least 8 characters" };
+  if (!pw) return { score: 0, pct: 0, labelZh: "至少 8 个字符", labelEn: "At least 8 characters" };
   let score = 0;
   if (pw.length >= 8) score += 1;
   if (pw.length >= 12) score += 1;
   if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score += 1;
   if (/\d/.test(pw) || /[^A-Za-z0-9]/.test(pw)) score += 1;
-  if (score <= 1) return { score: 1, labelZh: "基础强度", labelEn: "Basic" };
-  if (score <= 2) return { score: 2, labelZh: "良好", labelEn: "Good" };
-  return { score: 3, labelZh: "强保护", labelEn: "Strong" };
+  if (score <= 1) return { score: 1, pct: 34, labelZh: "基础强度", labelEn: "Basic" };
+  if (score <= 2) return { score: 2, pct: 68, labelZh: "良好", labelEn: "Good" };
+  return { score: 3, pct: 100, labelZh: "强保护", labelEn: "Strong" };
 }
 
+/* -------------------------------------------------------------------------- */
+/* Main Onboarding Experience                                                 */
+/* -------------------------------------------------------------------------- */
 export function OnboardingExperience({
   replay = false,
   onComplete,
@@ -250,6 +687,7 @@ export function OnboardingExperience({
   const [step, setStep] = useState(0);
   const [dir, setDir] = useState(1);
   const [greetingIndex, setGreetingIndex] = useState(0);
+  const [muted, setMuted] = useState(false);
   const [theme, setTheme] = useState<ThemeChoice>(() => {
     const saved = localStorage.getItem("onecat_theme");
     return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
@@ -262,6 +700,9 @@ export function OnboardingExperience({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [launching, setLaunching] = useState(false);
+  const [ripple, setRipple] = useState<{ x: number; y: number; dark: boolean; id: number } | null>(
+    null,
+  );
 
   const { data: probe } = useQuery<OnboardingProbe>("/api/onboarding/probe");
 
@@ -280,41 +721,104 @@ export function OnboardingExperience({
   }, [step, motionEnabled]);
 
   const isDark = resolveIsDark(theme);
-
   const gpus = probe?.gpu.gpus || [];
-  const totalVramGb = useMemo(() => {
-    const mib = gpus.reduce((sum, g) => sum + (g.memory_total_mib || 0), 0);
-    return Math.round(mib / 1024);
-  }, [gpus]);
+  const totalVramGb = useMemo(
+    () => Math.round(gpus.reduce((sum, g) => sum + (g.memory_total_mib || 0), 0) / 1024),
+    [gpus],
+  );
 
-  const gpuHeadline = useMemo(() => {
-    if (!gpus.length) return t("未检测到 NVIDIA GPU", "No NVIDIA GPU detected");
-    const names = [...new Set(gpus.map((g) => g.name))];
-    if (names.length === 1) {
-      return `${gpus.length}× ${names[0]}`;
-    }
-    return `${gpus.length}× GPU · ${names[0]}`;
-  }, [gpus, t]);
+  const stepLabels = useMemo(
+    () => [
+      t("欢迎", "Welcome"),
+      t("光影", "Look"),
+      t("算力", "Compute"),
+      t("安全", "Security"),
+      t("启程", "Launch"),
+    ],
+    [t],
+  );
+  const totalSteps = stepLabels.length;
 
-  const totalSteps = 5;
+  const go = useCallback(
+    (next: number) => {
+      setError("");
+      setDir(next >= step ? 1 : -1);
+      setStep(Math.max(0, Math.min(totalSteps - 1, next)));
+      playChime("step", muted);
+    },
+    [step, totalSteps, muted],
+  );
 
-  function go(next: number) {
-    setError("");
-    setDir(next >= step ? 1 : -1);
-    setStep(Math.max(0, Math.min(totalSteps - 1, next)));
-  }
+  // Keyboard navigation (ArrowLeft / ArrowRight / Escape)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key === "Escape" && replay && onCancelReplay) {
+        onCancelReplay();
+      } else if (e.key === "ArrowRight" && step < 3) {
+        go(step + 1);
+      } else if (e.key === "ArrowLeft" && step > 0) {
+        go(step - 1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [step, replay, onCancelReplay, go]);
 
-  function pickTheme(next: ThemeChoice) {
-    setTheme(next);
-    applyTheme(next);
-    try {
-      localStorage.setItem("onecat_theme", next);
-    } catch {
-      /* ignore */
+  function pickTheme(next: ThemeChoice, event: ReactMouseEvent<HTMLButtonElement>) {
+    playChime("select", muted);
+    const x = event.clientX || window.innerWidth / 2;
+    const y = event.clientY || window.innerHeight / 2;
+    const targetDark = resolveIsDark(next);
+
+    const commitTheme = () => {
+      setTheme(next);
+      applyTheme(next);
+      try {
+        localStorage.setItem("onecat_theme", next);
+      } catch {
+        /* ignore */
+      }
+    };
+
+    // Flagship circular iris theme wipe via View Transitions API when available
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { ready: Promise<void> };
+    };
+    if (motionEnabled && typeof doc.startViewTransition === "function") {
+      const endRadius = Math.hypot(
+        Math.max(x, window.innerWidth - x),
+        Math.max(y, window.innerHeight - y),
+      );
+      const transition = doc.startViewTransition(commitTheme);
+      void transition.ready
+        .then(() => {
+          document.documentElement.animate(
+            {
+              clipPath: [
+                `circle(0px at ${x}px ${y}px)`,
+                `circle(${Math.ceil(endRadius)}px at ${x}px ${y}px)`,
+              ],
+            },
+            {
+              duration: 560,
+              easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+              pseudoElement: "::view-transition-new(root)",
+            },
+          );
+        })
+        .catch(() => {});
+    } else {
+      commitTheme();
+      if (motionEnabled) {
+        setRipple({ x, y, dark: targetDark, id: Date.now() });
+      }
     }
   }
 
   function pickLocale(next: "zh-CN" | "en") {
+    playChime("select", muted);
     void setLocale(next);
   }
 
@@ -355,8 +859,9 @@ export function OnboardingExperience({
           restore_model_on_boot: restoreOnBoot,
         });
       }
+      playChime("launch", muted);
       setLaunching(true);
-      const delay = motionEnabled ? 340 : 40;
+      const delay = motionEnabled ? 460 : 50;
       window.setTimeout(() => {
         onComplete(destination);
       }, delay);
@@ -367,12 +872,31 @@ export function OnboardingExperience({
   }
 
   const strength = passwordStrength(password);
+  const passwordMatched = !replay && password.length >= 8 && password === confirmPassword;
+  const vaultPct = replay ? 100 : passwordMatched ? 100 : strength.pct;
 
   return (
     <div className="oc-oobe-root" data-launching={launching ? "true" : "false"}>
-      <AuroraCanvas dark={isDark} intensity={launching ? 1.45 : 1} />
+      <LuminousEngineCanvas dark={isDark} step={step} launching={launching} />
 
-      <div className="oc-oobe-topbar">
+      <AnimatePresence>
+        {ripple && (
+          <motion.div
+            key={ripple.id}
+            className="oc-oobe-theme-ripple"
+            style={{ left: ripple.x, top: ripple.y }}
+            data-dark={ripple.dark}
+            initial={{ scale: 0, opacity: 0.48 }}
+            animate={{ scale: 28, opacity: 0 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
+            onAnimationComplete={() => setRipple(null)}
+            aria-hidden="true"
+          />
+        )}
+      </AnimatePresence>
+
+      <header className="oc-oobe-topbar">
         <div className="oc-oobe-brand">
           <img
             className="oc-oobe-mini-logo"
@@ -384,49 +908,72 @@ export function OnboardingExperience({
           {probe?.version && <small>v{probe.version}</small>}
         </div>
 
-        <div className="oc-oobe-dots" role="tablist" aria-label={t("配置进度", "Setup progress")}>
-          {Array.from({ length: totalSteps }, (_, idx) => (
-            <button
-              key={idx}
-              type="button"
-              className="oc-oobe-dot"
-              data-state={idx === step ? "active" : idx < step ? "done" : "upcoming"}
-              disabled={idx > step && !(replay && idx <= 4)}
-              aria-label={`${idx + 1} / ${totalSteps}`}
-              onClick={() => {
-                if (idx < step || replay) go(idx);
-              }}
-            />
-          ))}
-        </div>
+        <nav className="oc-oobe-stepper" role="tablist" aria-label={t("配置进度", "Setup progress")}>
+          {stepLabels.map((label, idx) => {
+            const active = idx === step;
+            const done = idx < step;
+            const clickable = done || replay;
+            return (
+              <button
+                key={label}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className="oc-oobe-step-pill"
+                data-state={active ? "active" : done ? "done" : "upcoming"}
+                disabled={!clickable && !active}
+                onClick={() => {
+                  if (clickable && idx !== step) go(idx);
+                }}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="oobe-active-pill"
+                    className="oc-oobe-step-bg"
+                    transition={SPRING.snappy}
+                  />
+                )}
+                <span className="oc-oobe-step-inner">
+                  {done ? <Check size={11} strokeWidth={2.8} /> : <i>{idx + 1}</i>}
+                  <em>{label}</em>
+                </span>
+              </button>
+            );
+          })}
+        </nav>
 
         <div className="oc-oobe-topbar-right">
-          {replay && onCancelReplay ? (
+          <button
+            type="button"
+            className="oc-oobe-icon-pill"
+            onClick={() => setMuted((m) => !m)}
+            aria-label={muted ? t("开启交互音效", "Unmute chimes") : t("静音交互音效", "Mute chimes")}
+            title={muted ? t("开启交互音效", "Unmute chimes") : t("静音交互音效", "Mute chimes")}
+          >
+            {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+          </button>
+          {replay && onCancelReplay && (
             <button
               type="button"
               className="oc-oobe-close"
               onClick={onCancelReplay}
               aria-label={t("退出引导预览", "Exit preview")}
             >
-              <X size={16} />
-              <span>{t("返回", "Exit")}</span>
+              <X size={15} />
+              <span>{t("退出", "Exit")}</span>
             </button>
-          ) : (
-            <span className="oc-oobe-step-count">
-              {step + 1} / {totalSteps}
-            </span>
           )}
         </div>
-      </div>
+      </header>
 
       <motion.main
         className="oc-oobe-stage"
         animate={
           launching
-            ? { opacity: 0, scale: 0.94, y: -16 }
-            : { opacity: 1, scale: 1, y: 0 }
+            ? { opacity: 0, scale: 0.88, y: -12, filter: "blur(10px)" }
+            : { opacity: 1, scale: 1, y: 0, filter: "blur(0px)" }
         }
-        transition={SPRING.sheet}
+        transition={{ duration: 0.44, ease: [0.22, 1, 0.36, 1] }}
       >
         <AnimatePresence mode="wait" custom={dir}>
           {step === 0 && (
@@ -439,29 +986,38 @@ export function OnboardingExperience({
               exit="exit"
               transition={SPRING.fluid}
               className="oc-oobe-card oc-oobe-welcome"
+              onMouseMove={handleGlassPointerMove}
             >
               <div className="oc-oobe-halo-wrap">
                 <div className="oc-oobe-halo-ring" aria-hidden="true" />
                 <div className="oc-oobe-halo-ring oc-oobe-halo-ring-b" aria-hidden="true" />
-                <motion.img
-                  className="oc-oobe-hero-logo"
-                  src="/onecat.jpg?v=20260907b"
-                  alt="1Cat Studio"
-                  draggable={false}
-                  initial={{ scale: 0.86, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
+                <motion.div
+                  className="oc-oobe-hero-frame"
+                  initial={{ scale: 0.82, opacity: 0, rotate: -4 }}
+                  animate={{ scale: 1, opacity: 1, rotate: 0 }}
                   transition={SPRING.fluid}
-                />
+                  whileHover={motionEnabled ? { scale: 1.05, rotate: 1.5 } : undefined}
+                >
+                  <img
+                    className="oc-oobe-hero-logo"
+                    src="/onecat.jpg?v=20260907b"
+                    alt="1Cat Studio"
+                    draggable={false}
+                  />
+                  <span className="oc-oobe-hero-sheen" aria-hidden="true" />
+                </motion.div>
               </div>
+
+              <LuminousRibbonTrace />
 
               <div className="oc-oobe-greeting-slot">
                 <AnimatePresence mode="wait">
                   <motion.div
                     key={greetingIndex}
-                    initial={{ opacity: 0, y: 14, filter: "blur(6px)" }}
+                    initial={{ opacity: 0, y: 16, filter: "blur(8px)" }}
                     animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-                    exit={{ opacity: 0, y: -14, filter: "blur(6px)" }}
-                    transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+                    exit={{ opacity: 0, y: -16, filter: "blur(8px)" }}
+                    transition={{ duration: 0.48, ease: [0.22, 1, 0.36, 1] }}
                   >
                     <h1 className="oc-oobe-hello">{GREETINGS[greetingIndex].text}</h1>
                     <p className="oc-oobe-subtitle">{GREETINGS[greetingIndex].sub}</p>
@@ -469,34 +1025,47 @@ export function OnboardingExperience({
                 </AnimatePresence>
               </div>
 
-              <div className="oc-oobe-lang-picker" role="radiogroup" aria-label={t("选择语言", "Choose language")}>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={locale === "zh-CN"}
-                  onClick={() => pickLocale("zh-CN")}
-                >
-                  简体中文
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={locale === "en"}
-                  onClick={() => pickLocale("en")}
-                >
-                  English
-                </button>
+              <div
+                className="oc-oobe-lang-picker"
+                role="radiogroup"
+                aria-label={t("选择语言", "Choose language")}
+              >
+                {(
+                  [
+                    ["zh-CN", "简体中文"],
+                    ["en", "English"],
+                  ] as const
+                ).map(([code, label]) => (
+                  <button
+                    key={code}
+                    type="button"
+                    role="radio"
+                    aria-checked={locale === code}
+                    onClick={() => pickLocale(code)}
+                  >
+                    {locale === code && (
+                      <motion.span
+                        layoutId="oobe-lang-bg"
+                        className="oc-oobe-lang-bg"
+                        transition={SPRING.snappy}
+                      />
+                    )}
+                    <span>{label}</span>
+                  </button>
+                ))}
               </div>
 
               <div className="oc-oobe-welcome-cta">
-                <Button
-                  type="button"
-                  className="oc-oobe-primary-btn"
-                  onClick={() => go(1)}
-                >
-                  {t("开始配置", "Get Started")}
-                  <ArrowRight size={17} />
-                </Button>
+                <motion.div whileTap={motionEnabled ? { scale: 0.96 } : undefined}>
+                  <Button
+                    type="button"
+                    className="oc-oobe-primary-btn oc-oobe-btn-lg"
+                    onClick={() => go(1)}
+                  >
+                    {t("开始配置", "Get Started")}
+                    <ArrowRight size={17} />
+                  </Button>
+                </motion.div>
               </div>
             </motion.section>
           )}
@@ -511,17 +1080,27 @@ export function OnboardingExperience({
               exit="exit"
               transition={SPRING.fluid}
               className="oc-oobe-card"
+              onMouseMove={handleGlassPointerMove}
             >
               <header className="oc-oobe-head">
                 <span className="oc-oobe-kicker">
                   <Sparkles size={13} />
-                  {t("外观与光影", "Appearance")}
+                  {t("光影与质感", "Atmosphere")}
                 </span>
-                <h2>{t("选择你钟爱的工作台质感", "Choose your workspace atmosphere")}</h2>
-                <p>{t("点选即可实时预览光影与琉璃质感，后续可随时在设置中切换。", "Preview light and obsidian glass live — switch anytime in Settings.")}</p>
+                <h2>{t("选择你钟爱的工作台光影", "Choose your workspace atmosphere")}</h2>
+                <p>
+                  {t(
+                    "点选任意主题，从指尖绽放实时光学切换；随时可在设置中自由调整。",
+                    "Tap any look for a live optical ripple transition — change anytime in Settings.",
+                  )}
+                </p>
               </header>
 
-              <div className="oc-oobe-theme-grid" role="radiogroup" aria-label={t("外观主题", "Appearance")}>
+              <div
+                className="oc-oobe-theme-grid"
+                role="radiogroup"
+                aria-label={t("外观主题", "Appearance")}
+              >
                 {(
                   [
                     {
@@ -550,16 +1129,21 @@ export function OnboardingExperience({
                   const Icon = item.icon;
                   const active = theme === item.id;
                   return (
-                    <button
+                    <motion.button
                       key={item.id}
                       type="button"
                       role="radio"
                       aria-checked={active}
                       className="oc-oobe-theme-tile"
                       data-active={active}
-                      onClick={() => pickTheme(item.id)}
+                      onMouseMove={handleGlassPointerMove}
+                      whileTap={motionEnabled ? { scale: 0.97 } : undefined}
+                      onClick={(e) => pickTheme(item.id, e)}
                     >
-                      <div className={`oc-oobe-mini-ui oc-oobe-mini-${item.preview}`} aria-hidden="true">
+                      <div
+                        className={`oc-oobe-mini-ui oc-oobe-mini-${item.preview}`}
+                        aria-hidden="true"
+                      >
                         <div className="oc-mini-rail">
                           <span className="oc-mini-dot" />
                           <span className="oc-mini-pill" />
@@ -582,14 +1166,18 @@ export function OnboardingExperience({
                           <Icon size={15} />
                           <strong>{item.title}</strong>
                           {active && (
-                            <span className="oc-oobe-check">
-                              <Check size={12} />
-                            </span>
+                            <motion.span
+                              layoutId="oobe-theme-check"
+                              className="oc-oobe-check"
+                              transition={SPRING.snappy}
+                            >
+                              <Check size={12} strokeWidth={2.8} />
+                            </motion.span>
                           )}
                         </div>
                         <small>{item.desc}</small>
                       </div>
-                    </button>
+                    </motion.button>
                   );
                 })}
               </div>
@@ -599,10 +1187,12 @@ export function OnboardingExperience({
                   <ArrowLeft size={16} />
                   {t("上一步", "Back")}
                 </Button>
-                <Button type="button" className="oc-oobe-primary-btn" onClick={() => go(2)}>
-                  {t("下一步", "Continue")}
-                  <ArrowRight size={16} />
-                </Button>
+                <motion.div whileTap={motionEnabled ? { scale: 0.96 } : undefined}>
+                  <Button type="button" className="oc-oobe-primary-btn" onClick={() => go(2)}>
+                    {t("唤醒本地算力", "Discover Compute")}
+                    <ArrowRight size={16} />
+                  </Button>
+                </motion.div>
               </footer>
             </motion.section>
           )}
@@ -617,98 +1207,72 @@ export function OnboardingExperience({
               exit="exit"
               transition={SPRING.fluid}
               className="oc-oobe-card"
+              onMouseMove={handleGlassPointerMove}
             >
               <header className="oc-oobe-head">
                 <span className="oc-oobe-kicker">
                   <Zap size={13} />
-                  {t("算力唤醒", "Hardware discovery")}
+                  {t("算力唤醒", "Compute Ignition")}
                 </span>
-                <h2>{t("已识别你的本地算力阵列", "Your local compute is ready")}</h2>
+                <h2>{t("本机算力阵列已逐卡点燃", "Local compute array ignited")}</h2>
                 <p>
                   {t(
-                    "Studio 已自动完成 GPU、显存与运行环境探测，为你匹配最佳零参数加速预设。",
-                    "Studio inspected your GPUs, VRAM, and runtime to match zero-config acceleration presets.",
+                    "已实时探测显卡拓扑、显存余量与 1Cat-vLLM 加速链路，自动匹配黄金预设。",
+                    "Live GPU topology, VRAM headroom, and 1Cat-vLLM acceleration calibrated.",
                   )}
                 </p>
               </header>
 
+              <GpuTopologyMatrix
+                gpus={gpus}
+                driver={probe?.gpu.driver}
+                controlAvailable={Boolean(probe?.gpu.control_available)}
+                muted={muted}
+              />
+
               <div className="oc-oobe-hw-grid">
                 <motion.div
-                  className="oc-oobe-hw-tile oc-oobe-hw-primary"
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ ...SPRING.fluid, delay: 0.05 }}
-                >
-                  <div className="oc-oobe-hw-icon">
-                    <Cpu size={20} />
-                  </div>
-                  <div className="oc-oobe-hw-copy">
-                    <span className="oc-oobe-hw-label">{t("图形处理器", "GPU Array")}</span>
-                    <strong>{gpuHeadline}</strong>
-                    <div className="oc-oobe-hw-badges">
-                      {totalVramGb > 0 && (
-                        <span>
-                          <SpringNumber value={totalVramGb} /> GB VRAM
-                        </span>
-                      )}
-                      {probe?.gpu.driver && (
-                        <span>
-                          {t("驱动", "Driver")} {probe.gpu.driver}
-                        </span>
-                      )}
-                      {probe?.gpu.control_available && (
-                        <span className="good">{t("功耗调优已授权", "Power control ready")}</span>
-                      )}
-                    </div>
-                  </div>
-                </motion.div>
-
-                <motion.div
                   className="oc-oobe-hw-tile"
-                  initial={{ opacity: 0, y: 12 }}
+                  initial={motionEnabled ? { opacity: 0, y: 10 } : false}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ ...SPRING.fluid, delay: 0.11 }}
+                  transition={{ ...SPRING.fluid, delay: 0.16 }}
                 >
                   <div className="oc-oobe-hw-icon">
-                    <HardDrive size={19} />
+                    <HardDrive size={18} />
                   </div>
                   <div className="oc-oobe-hw-copy">
-                    <span className="oc-oobe-hw-label">{t("可用存储空间", "Available Storage")}</span>
-                    <strong>
-                      {probe ? bytes(probe.disk_free_bytes) : "—"}
-                    </strong>
+                    <span className="oc-oobe-hw-label">{t("可用存储空间", "Storage Headroom")}</span>
+                    <strong>{probe ? bytes(probe.disk_free_bytes) : "—"}</strong>
                     <small>
                       {probe?.has_runtime
-                        ? t("1Cat-vLLM 推理环境已就绪", "1Cat-vLLM runtime validated")
-                        : t("进入后支持一键安装 1Cat-vLLM", "One-click 1Cat-vLLM setup inside")}
+                        ? t("1Cat-vLLM 运行环境已验证", "1Cat-vLLM validated")
+                        : t("进入后支持一键安装运行环境", "One-click runtime setup")}
                     </small>
                   </div>
                 </motion.div>
 
                 <motion.div
                   className="oc-oobe-hw-tile"
-                  initial={{ opacity: 0, y: 12 }}
+                  initial={motionEnabled ? { opacity: 0, y: 10 } : false}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ ...SPRING.fluid, delay: 0.17 }}
+                  transition={{ ...SPRING.fluid, delay: 0.22 }}
                 >
                   <div className="oc-oobe-hw-icon">
-                    <Boxes size={19} />
+                    <Boxes size={18} />
                   </div>
                   <div className="oc-oobe-hw-copy">
-                    <span className="oc-oobe-hw-label">{t("适配精选模型", "Verified Matches")}</span>
+                    <span className="oc-oobe-hw-label">{t("本机黄金适配", "Verified Matches")}</span>
                     <strong>
                       {probe ? (
                         <>
                           <SpringNumber value={probe.matched_models_count} />{" "}
-                          {t("款本机推荐", "models")}
+                          {t("款验证模型", "models")}
                         </>
                       ) : (
                         "—"
                       )}
                     </strong>
-                    <small>
-                      {t("内置 DeepSeek Harness Agent · 即开即用", "Bundled DeepSeek Harness Agent")}
-                    </small>
+                    <small>{t("含 Qwen4 / Inkling-2 / Flash-Next", "Qwen4 · Inkling-2 · Flash-Next")}</small>
                   </div>
                 </motion.div>
               </div>
@@ -716,12 +1280,12 @@ export function OnboardingExperience({
               {!!probe?.recommended_models.length && (
                 <motion.div
                   className="oc-oobe-rec-strip"
-                  initial={{ opacity: 0, y: 10 }}
+                  initial={motionEnabled ? { opacity: 0, y: 10 } : false}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ ...SPRING.fluid, delay: 0.22 }}
+                  transition={{ ...SPRING.fluid, delay: 0.28 }}
                 >
                   <span className="oc-oobe-rec-label">
-                    {t("为本机甄选的旗舰模型", "Top picks for this machine")}
+                    {t("为这台机器甄选的旗舰推荐", "Curated flagship models for this rig")}
                   </span>
                   <div className="oc-oobe-rec-chips">
                     {probe.recommended_models.map((m) => (
@@ -742,10 +1306,12 @@ export function OnboardingExperience({
                   <ArrowLeft size={16} />
                   {t("上一步", "Back")}
                 </Button>
-                <Button type="button" className="oc-oobe-primary-btn" onClick={() => go(3)}>
-                  {t("下一步", "Continue")}
-                  <ArrowRight size={16} />
-                </Button>
+                <motion.div whileTap={motionEnabled ? { scale: 0.96 } : undefined}>
+                  <Button type="button" className="oc-oobe-primary-btn" onClick={() => go(3)}>
+                    {t("下一步", "Continue")}
+                    <ArrowRight size={16} />
+                  </Button>
+                </motion.div>
               </footer>
             </motion.section>
           )}
@@ -760,29 +1326,52 @@ export function OnboardingExperience({
               exit="exit"
               transition={SPRING.fluid}
               className="oc-oobe-card"
+              onMouseMove={handleGlassPointerMove}
             >
-              <header className="oc-oobe-head">
-                <span className="oc-oobe-kicker">
-                  <ShieldCheck size={13} />
-                  {t("安全与守护", "Security & Policy")}
-                </span>
-                <h2>
-                  {replay
-                    ? t("安全密钥已保护就绪", "Administrator security active")
-                    : t("创建你的管理员密码", "Create your administrator password")}
-                </h2>
-                <p>
-                  {replay
-                    ? t(
-                        "你正在重温引导流程，原有管理员密码保持不变，可在此调整启动偏好。",
-                        "Replaying setup preview — your existing password stays intact.",
-                      )
-                    : t(
-                        "用于保护模型管理、API 密钥与本机算力控制，全程保存在本地。",
-                        "Protects model management, API keys, and GPU controls locally.",
-                      )}
-                </p>
-              </header>
+              <div className="oc-oobe-sec-header">
+                <header className="oc-oobe-head">
+                  <span className="oc-oobe-kicker">
+                    <ShieldCheck size={13} />
+                    {t("安全与守护", "Security Vault")}
+                  </span>
+                  <h2>
+                    {replay
+                      ? t("本地安全守护已就绪", "Local vault active")
+                      : t("设定你的管理员密钥", "Set your administrator key")}
+                  </h2>
+                  <p>
+                    {replay
+                      ? t(
+                          "预览模式不会更改现有密码，你可以直接调整开机自动加载策略。",
+                          "Preview keeps your current password intact.",
+                        )
+                      : t(
+                          "所有密码与凭据仅保存在本机，保护模型控制、功耗调优与 API 访问。",
+                          "Stored strictly on this machine to protect models, GPUs, and APIs.",
+                        )}
+                  </p>
+                </header>
+
+                <div
+                  className="oc-oobe-vault-ring"
+                  data-locked={vaultPct >= 100}
+                  aria-hidden="true"
+                >
+                  <svg viewBox="0 0 64 64">
+                    <circle className="track" cx="32" cy="32" r="26" />
+                    <motion.circle
+                      className="arc"
+                      cx="32"
+                      cy="32"
+                      r="26"
+                      strokeDasharray={163.36}
+                      animate={{ strokeDashoffset: 163.36 * (1 - vaultPct / 100) }}
+                      transition={SPRING.fluid}
+                    />
+                  </svg>
+                  <ShieldCheck size={22} />
+                </div>
+              </div>
 
               <form
                 className="oc-oobe-security-form"
@@ -795,8 +1384,13 @@ export function OnboardingExperience({
                   <div className="oc-oobe-security-ok">
                     <ShieldCheck size={20} />
                     <div>
-                      <strong>{t("管理员账户已配置", "Administrator configured")}</strong>
-                      <small>{t("如需更改密码，可在「设置 → 服务策略」中随时修改。", "You can update your password anytime in Settings → Service policy.")}</small>
+                      <strong>{t("管理员账户已保护", "Administrator protected")}</strong>
+                      <small>
+                        {t(
+                          "如需修改密码，可随时前往「设置 → 服务策略」更新。",
+                          "Change your password anytime in Settings → Service policy.",
+                        )}
+                      </small>
                     </div>
                   </div>
                 ) : (
@@ -821,7 +1415,11 @@ export function OnboardingExperience({
                         <button
                           type="button"
                           className="oc-oobe-eye"
-                          aria-label={showPassword ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
+                          aria-label={
+                            showPassword
+                              ? t("隐藏密码", "Hide password")
+                              : t("显示密码", "Show password")
+                          }
                           onClick={() => setShowPassword((v) => !v)}
                         >
                           {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -857,9 +1455,20 @@ export function OnboardingExperience({
                 <label className="oc-oobe-toggle">
                   <div>
                     <strong>{t("开机自动恢复上次使用的模型", "Restore last model on boot")}</strong>
-                    <small>{t("系统重启后自动拉起模型服务，保持本地 API 随时在线", "Automatically warm up your last active model after reboot")}</small>
+                    <small>
+                      {t(
+                        "重启后自动拉起模型服务，让本地推理与 Agent 始终在线",
+                        "Automatically reload your active model after reboot",
+                      )}
+                    </small>
                   </div>
-                  <Switch checked={restoreOnBoot} onCheckedChange={setRestoreOnBoot} />
+                  <Switch
+                    checked={restoreOnBoot}
+                    onCheckedChange={(v) => {
+                      playChime("select", muted);
+                      setRestoreOnBoot(v);
+                    }}
+                  />
                 </label>
 
                 <ErrorNotice error={error} />
@@ -869,10 +1478,12 @@ export function OnboardingExperience({
                     <ArrowLeft size={16} />
                     {t("上一步", "Back")}
                   </Button>
-                  <Button type="submit" className="oc-oobe-primary-btn">
-                    {t("下一步", "Continue")}
-                    <ArrowRight size={16} />
-                  </Button>
+                  <motion.div whileTap={motionEnabled ? { scale: 0.96 } : undefined}>
+                    <Button type="submit" className="oc-oobe-primary-btn">
+                      {t("最后一步", "Final Step")}
+                      <ArrowRight size={16} />
+                    </Button>
+                  </motion.div>
                 </footer>
               </form>
             </motion.section>
@@ -888,21 +1499,25 @@ export function OnboardingExperience({
               exit="exit"
               transition={SPRING.fluid}
               className="oc-oobe-card oc-oobe-ready"
+              onMouseMove={handleGlassPointerMove}
             >
-              <motion.div
-                className="oc-oobe-ready-orb"
-                initial={{ scale: 0.72, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                transition={SPRING.fluid}
-              >
-                <Sparkles size={26} />
-              </motion.div>
+              <div className="oc-oobe-ready-halo">
+                <span className="oc-oobe-ready-pulse" aria-hidden="true" />
+                <motion.div
+                  className="oc-oobe-ready-orb"
+                  initial={{ scale: 0.68, opacity: 0, rotate: -12 }}
+                  animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                  transition={SPRING.fluid}
+                >
+                  <Sparkles size={28} />
+                </motion.div>
+              </div>
 
-              <h2>{t("一切就绪，欢迎来到 1Cat Studio", "All set. Welcome to 1Cat Studio")}</h2>
+              <h2>{t("一切就绪，准备启程", "Everything is ready")}</h2>
               <p className="oc-oobe-ready-sub">
                 {t(
-                  "已为你完成偏好与算力就绪校验，随时开启高速本地推理与 Agent 体验。",
-                  "Preferences and hardware are calibrated. Step into high-speed local inference and Agent.",
+                  "光影质感、多卡算力与安全守护均已校准完成，点击下方按钮解锁你的 1Cat Studio。",
+                  "Atmosphere, multi-GPU compute, and vault protection are calibrated. Step inside.",
                 )}
               </p>
 
@@ -913,45 +1528,59 @@ export function OnboardingExperience({
                     ? t("深邃曜石", "Obsidian")
                     : theme === "light"
                       ? t("晴朗琉璃", "Luminous Light")
-                      : t("跟随系统", "Auto Theme")}
+                      : t("跟随系统", "Auto")}
                 </span>
                 {gpus.length > 0 && (
                   <span>
                     {gpus.length}× GPU · {totalVramGb} GB
                   </span>
                 )}
-                <span>{t("管理员保护已就绪", "Protected")}</span>
+                <span>{t("安全守护就绪", "Vault Protected")}</span>
               </div>
 
-              <div className="oc-oobe-dest-grid" role="radiogroup" aria-label={t("首屏入口", "Starting destination")}>
-                <button
+              <div
+                className="oc-oobe-dest-grid"
+                role="radiogroup"
+                aria-label={t("首屏入口", "Starting destination")}
+              >
+                <motion.button
                   type="button"
                   role="radio"
                   aria-checked={destination === "/models"}
                   className="oc-oobe-dest-tile"
                   data-active={destination === "/models"}
-                  onClick={() => setDestination("/models")}
+                  onMouseMove={handleGlassPointerMove}
+                  whileTap={motionEnabled ? { scale: 0.97 } : undefined}
+                  onClick={() => {
+                    playChime("select", muted);
+                    setDestination("/models");
+                  }}
                 >
                   <Boxes size={18} />
                   <div>
                     <strong>{t("前往模型库", "Explore Model Library")}</strong>
-                    <small>{t("一键下载并启动推荐模型", "Download & launch verified models")}</small>
+                    <small>{t("一键下载并启动本机推荐模型", "Download & launch verified models")}</small>
                   </div>
-                </button>
-                <button
+                </motion.button>
+                <motion.button
                   type="button"
                   role="radio"
                   aria-checked={destination === "/chat"}
                   className="oc-oobe-dest-tile"
                   data-active={destination === "/chat"}
-                  onClick={() => setDestination("/chat")}
+                  onMouseMove={handleGlassPointerMove}
+                  whileTap={motionEnabled ? { scale: 0.97 } : undefined}
+                  onClick={() => {
+                    playChime("select", muted);
+                    setDestination("/chat");
+                  }}
                 >
                   <MessageSquare size={18} />
                   <div>
                     <strong>{t("直接进入工作台", "Open Workspace")}</strong>
-                    <small>{t("开始对话与 DeepSeek Harness Agent", "Jump into Chat & Agent")}</small>
+                    <small>{t("立即开始对话与 DeepSeek Harness Agent", "Jump into Chat & Agent")}</small>
                   </div>
-                </button>
+                </motion.button>
               </div>
 
               <ErrorNotice error={error} />
@@ -961,19 +1590,25 @@ export function OnboardingExperience({
                   <ArrowLeft size={16} />
                   {t("上一步", "Back")}
                 </Button>
-                <Button
-                  type="button"
-                  className="oc-oobe-launch-btn"
-                  disabled={submitting}
-                  onClick={() => void launchWorkspace()}
+                <motion.div
+                  whileHover={motionEnabled ? { scale: 1.025 } : undefined}
+                  whileTap={motionEnabled ? { scale: 0.96 } : undefined}
                 >
-                  {submitting ? (
-                    <LoaderCircle size={17} className="animate-spin" />
-                  ) : (
-                    <Sparkles size={17} />
-                  )}
-                  {t("开启 1Cat Studio", "Enter 1Cat Studio")}
-                </Button>
+                  <Button
+                    type="button"
+                    className="oc-oobe-launch-btn"
+                    disabled={submitting}
+                    onClick={() => void launchWorkspace()}
+                  >
+                    <span className="oc-oobe-launch-sheen" aria-hidden="true" />
+                    {submitting ? (
+                      <LoaderCircle size={17} className="animate-spin" />
+                    ) : (
+                      <Sparkles size={17} />
+                    )}
+                    <span>{t("开启 1Cat Studio", "Enter 1Cat Studio")}</span>
+                  </Button>
+                </motion.div>
               </footer>
             </motion.section>
           )}
@@ -983,10 +1618,9 @@ export function OnboardingExperience({
   );
 }
 
-/**
- * Ceremonial fluid iris & luminous bloom veil that seamlessly unveils the live Studio workspace.
- * Pure GPU-composited transforms/opacity for buttery 120Hz/240Hz playback.
- */
+/* -------------------------------------------------------------------------- */
+/* Act 2 & Act 3: Ceremonial Optical Aperture Curtain (120Hz/240Hz GPU)       */
+/* -------------------------------------------------------------------------- */
 export function CeremonialLaunchCurtain({
   active,
   onDone,
@@ -999,7 +1633,7 @@ export function CeremonialLaunchCurtain({
 
   useEffect(() => {
     if (!active) return;
-    const total = enabled ? 1050 : 120;
+    const total = enabled ? 1420 : 120;
     const timer = window.setTimeout(onDone, total);
     return () => window.clearTimeout(timer);
   }, [active, enabled, onDone]);
@@ -1015,42 +1649,67 @@ export function CeremonialLaunchCurtain({
           exit={{ opacity: 0 }}
           transition={
             enabled
-              ? { duration: 0.62, delay: 0.42, ease: [0.22, 1, 0.36, 1] }
+              ? { duration: 0.68, delay: 0.52, ease: [0.22, 1, 0.36, 1] }
               : { duration: 0.1 }
           }
         >
+          {/* Radial luminous solar-aurora burst */}
           <motion.div
             className="oc-ceremony-bloom"
-            initial={{ scale: 0.35, opacity: 0.9 }}
-            animate={{ scale: 3.1, opacity: 0 }}
+            initial={{ scale: 0.22, opacity: 0.95 }}
+            animate={{ scale: 3.8, opacity: 0 }}
             transition={
               enabled
-                ? { duration: 0.96, ease: [0.16, 1, 0.3, 1] }
+                ? { duration: 1.12, ease: [0.16, 1, 0.3, 1] }
                 : { duration: 0.1 }
             }
           />
+          {/* Dual harmonic optical shockwave rings */}
           <motion.div
             className="oc-ceremony-ring"
-            initial={{ scale: 0.62, opacity: 0.85 }}
-            animate={{ scale: 2.35, opacity: 0 }}
+            initial={{ scale: 0.48, opacity: 0.9 }}
+            animate={{ scale: 3.0, opacity: 0 }}
             transition={
               enabled
-                ? { duration: 0.88, delay: 0.08, ease: [0.22, 1, 0.36, 1] }
+                ? { duration: 1.0, delay: 0.06, ease: [0.16, 1, 0.3, 1] }
                 : { duration: 0.1 }
             }
           />
           <motion.div
-            className="oc-ceremony-emblem"
-            initial={{ scale: 0.78, opacity: 0 }}
-            animate={{ scale: [0.78, 1.06, 1.18], opacity: [0, 1, 0] }}
+            className="oc-ceremony-ring oc-ceremony-ring-outer"
+            initial={{ scale: 0.36, opacity: 0.7 }}
+            animate={{ scale: 3.6, opacity: 0 }}
             transition={
               enabled
-                ? { duration: 0.85, times: [0, 0.42, 1], ease: [0.22, 1, 0.36, 1] }
+                ? { duration: 1.15, delay: 0.16, ease: [0.16, 1, 0.3, 1] }
+                : { duration: 0.1 }
+            }
+          />
+          {/* Emblem lock-in + crystal sheen + effortless ascend */}
+          <motion.div
+            className="oc-ceremony-emblem"
+            initial={{ scale: 0.72, opacity: 0, y: 12 }}
+            animate={{
+              scale: [0.72, 1.04, 1.0, 1.16],
+              opacity: [0, 1, 1, 0],
+              y: [12, 0, 0, -14],
+            }}
+            transition={
+              enabled
+                ? {
+                    duration: 1.05,
+                    times: [0, 0.28, 0.62, 1],
+                    ease: [0.22, 1, 0.36, 1],
+                  }
                 : { duration: 0.1 }
             }
           >
-            <img src="/onecat.jpg?v=20260907b" alt="" draggable={false} />
-            <span>{t("欢迎来到 1Cat Studio", "Welcome to 1Cat Studio")}</span>
+            <div className="oc-ceremony-logo-box">
+              <img src="/onecat.jpg?v=20260907b" alt="" draggable={false} />
+              <span className="oc-ceremony-sheen" />
+            </div>
+            <strong>1Cat Studio</strong>
+            <span>{t("算力全开 · 欢迎回来", "Compute Ready · Welcome")}</span>
           </motion.div>
         </motion.div>
       )}
