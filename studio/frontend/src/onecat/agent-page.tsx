@@ -562,6 +562,16 @@ export function AgentPage() {
 
   const [panel, setPanel] = useState<"files" | "diff" | null>(null);
   const [filePath, setFilePath] = useState("");
+  const [diffExpanded, setDiffExpanded] = useState(false);
+  const [fileFilter, setFileFilter] = useState("");
+  const [fileLimit, setFileLimit] = useState(200);
+  useEffect(() => {
+    setDiffExpanded(false);
+  }, [taskId]);
+  useEffect(() => {
+    setFileFilter("");
+    setFileLimit(200);
+  }, [projectId]);
   const [preview, setPreview] = useState<Artifact>();
   const previewOrigin = useRef<{ item?: string; index?: number; path?: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -586,6 +596,16 @@ export function AgentPage() {
     projectId && panel === "files" ? `/api/agent/projects/${projectId}/files` : null,
     running ? 3000 : 0,
   );
+  const filteredFiles = useMemo(() => {
+    const items = files?.items || [];
+    const q = fileFilter.trim().toLowerCase();
+    return q ? items.filter((f) => f.path.toLowerCase().includes(q)) : items;
+  }, [files?.items, fileFilter]);
+  const visibleFiles = useMemo(() => filteredFiles.slice(0, fileLimit), [filteredFiles, fileLimit]);
+  const rawDiff = task?.diff || "";
+  const DIFF_PREVIEW_LIMIT = 80_000;
+  const diffOverLimit = rawDiff.length > DIFF_PREVIEW_LIMIT;
+  const displayedDiff = diffOverLimit && !diffExpanded ? rawDiff.slice(0, DIFF_PREVIEW_LIMIT) : rawDiff;
   const { data: file, error: fileError } = useQuery<{ path: string; text?: string; binary: boolean }>(
     projectId && filePath ? `/api/agent/projects/${projectId}/file?path=${encodeURIComponent(filePath)}` : null,
     running ? 2000 : 0,
@@ -1768,7 +1788,27 @@ export function AgentPage() {
               </div>
             </header>
             {panel === "diff" ? (
-              <pre className="oc-agent-diff">{task?.diff || t("本轮没有可展示的文件修改。", "No file changes to display for this turn.")}</pre>
+              <div className="oc-agent-diff-wrap">
+                {diffOverLimit && (
+                  <div className="oc-agent-diff-banner" role="status">
+                    <span>
+                      {diffExpanded
+                        ? t(
+                            `已展开完整对比（${Math.round(rawDiff.length / 1024)} KB）`,
+                            `Showing full diff (${Math.round(rawDiff.length / 1024)} KB)`,
+                          )
+                        : t(
+                            `内容较大，当前仅预览前 80 KB（共 ${Math.round(rawDiff.length / 1024)} KB）`,
+                            `Large diff — previewing first 80 KB of ${Math.round(rawDiff.length / 1024)} KB`,
+                          )}
+                    </span>
+                    <Button size="sm" variant="outline" onClick={() => setDiffExpanded((v) => !v)}>
+                      {diffExpanded ? t("收起", "Collapse") : t("展开完整对比", "Show full diff")}
+                    </Button>
+                  </div>
+                )}
+                <pre className="oc-agent-diff">{displayedDiff || t("本轮没有可展示的文件修改。", "No file changes to display for this turn.")}</pre>
+              </div>
             ) : (
               <>
                 <div className="oc-agent-file-tools">
@@ -1778,6 +1818,20 @@ export function AgentPage() {
                   </Button>
                   <small>{t("单文件 10 MiB · 项目 256 MiB", "10 MiB/file · 256 MiB/project")}</small>
                 </div>
+                {(files?.items.length || 0) > 30 && (
+                  <div className="oc-agent-file-filter">
+                    <Search size={13} aria-hidden="true" />
+                    <Input
+                      value={fileFilter}
+                      onChange={(e) => {
+                        setFileFilter(e.target.value);
+                        setFileLimit(200);
+                      }}
+                      placeholder={t(`筛选文件（共 ${files?.items.length} 个）…`, `Filter ${files?.items.length} files…`)}
+                      aria-label={t("筛选项目文件", "Filter project files")}
+                    />
+                  </div>
+                )}
                 <ErrorNotice error={filesError} />
                 {uploadNotice && (
                   <p className="oc-agent-note" role="status">
@@ -1785,14 +1839,29 @@ export function AgentPage() {
                   </p>
                 )}
                 <div className="oc-agent-file-list">
-                  {files?.items.map((f) => (
+                  {visibleFiles.map((f) => (
                     <button key={f.path} className={filePath === f.path ? "is-active" : ""} onClick={() => setFilePath(f.path)}>
                       <FileCode size={14} />
                       <span>{f.path}</span>
                     </button>
                   ))}
+                  {filteredFiles.length > visibleFiles.length && (
+                    <button
+                      type="button"
+                      className="oc-agent-file-more"
+                      onClick={() => setFileLimit((n) => n + 200)}
+                    >
+                      {t(
+                        `显示更多（已显示 ${visibleFiles.length} / ${filteredFiles.length}）`,
+                        `Show more (${visibleFiles.length} of ${filteredFiles.length})`,
+                      )}
+                    </button>
+                  )}
                   {files && !files.items.length && (
                     <p>{t("上传文件，或让 Agent 创建项目。", "Upload files or let the agent create them.")}</p>
+                  )}
+                  {fileFilter.trim() && !filteredFiles.length && (
+                    <p>{t("没有匹配的文件。", "No matching files.")}</p>
                   )}
                   {files?.truncated && <p>{t("仅显示前 2,000 个文件", "Showing the first 2,000 files")}</p>}
                 </div>

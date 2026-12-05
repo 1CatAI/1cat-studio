@@ -38,8 +38,9 @@ def build_entry(
     with wheel_path.open("rb") as stream:
         sha = hashlib.file_digest(stream, "sha256").hexdigest()
     size = wheel_path.stat().st_size
-    tag = "v" + version.removeprefix("v")
     clean_version = version.removeprefix("v")
+    tag_version = clean_version.split("+", 1)[0]
+    tag = "v" + tag_version
     official_url = f"https://github.com/1CatAI/1Cat-vLLM/releases/download/{tag}/{name}"
     mirror_url = mirror_base_url.rstrip("/") + "/" + name
     extra_mirrors = [

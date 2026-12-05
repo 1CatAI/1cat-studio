@@ -1024,7 +1024,7 @@ export function ModelsPage() {
                   <p className="oc-muted oc-path">{m.path}</p>
                   <div className="oc-card-meta">
                     <span>{bytes(m.bytes)}</span>
-                    {(m.max_context || 0) >= 524288 && (
+                    {m.role !== "draft" && (m.max_context || 0) >= 524288 && (
                       <span>{formatContextLen(m.max_context)} {t("上下文", "context")}</span>
                     )}
                     <span>
@@ -1064,50 +1064,58 @@ export function ModelsPage() {
                     </div>
                   )}
                   <div className="oc-actions">
-                    {isRunning ? (
-                      <Button asChild>
-                        <Link to="/chat">{t("开始聊天", "Chat now")}</Link>
-                      </Button>
+                    {m.role === "draft" ? (
+                      <span className="oc-draft-hint">
+                        {t(
+                          "在主模型预设中作为草稿加速启用",
+                          "Enabled as speculative draft in a main model profile",
+                        )}
+                      </span>
                     ) : (
-                      <Action
-                        disabled={!hasValidatedRuntime || m.role === "draft" || !!engine?.maintenance}
-                        run={() => {
-                          const selectedCtx = launchCtx[m.id];
-                          return mutation("/api/profiles/quick-launch", {
-                            model_id: m.id,
-                            ...(selectedCtx ? { max_model_len: selectedCtx } : {}),
-                            start: true,
-                          });
-                        }}
-                        success={t("正在按本机硬件自动配置并启动模型", "Auto-configuring and starting model")}
-                      >
-                        <Play />
-                        {launchCtx[m.id] && launchCtx[m.id] !== 262144
-                          ? t(`以 ${formatContextLen(launchCtx[m.id])} 启动`, `Launch (${formatContextLen(launchCtx[m.id])})`)
-                          : t("一键自动启动", "Auto-launch")}
-                      </Action>
+                      <>
+                        {isRunning ? (
+                          <Button asChild>
+                            <Link to="/chat">{t("开始聊天", "Chat now")}</Link>
+                          </Button>
+                        ) : (
+                          <Action
+                            disabled={!hasValidatedRuntime || !!engine?.maintenance}
+                            run={() => {
+                              const selectedCtx = launchCtx[m.id];
+                              return mutation("/api/profiles/quick-launch", {
+                                model_id: m.id,
+                                ...(selectedCtx ? { max_model_len: selectedCtx } : {}),
+                                start: true,
+                              });
+                            }}
+                            success={t("正在按本机硬件自动配置并启动模型", "Auto-configuring and starting model")}
+                          >
+                            <Play />
+                            {launchCtx[m.id] && launchCtx[m.id] !== 262144
+                              ? t(`以 ${formatContextLen(launchCtx[m.id])} 启动`, `Launch (${formatContextLen(launchCtx[m.id])})`)
+                              : t("一键自动启动", "Auto-launch")}
+                          </Action>
+                        )}
+                        <Action
+                          variant="outline"
+                          disabled={!m.catalog_id && !runtimes?.items.length}
+                          run={async () => {
+                            if (m.catalog_id) {
+                              const defaults = await modelDefaults(
+                                m.catalog_id,
+                                m.id,
+                              );
+                              if (!defaults.profile)
+                                throw Error(defaults.reasons.join(" · "));
+                              setEditor(defaults.profile);
+                            } else setEditor(newProfile(m, runtimes!.items[0].id));
+                          }}
+                        >
+                          <Settings2 />
+                          {t("自定义预设", "Custom profile")}
+                        </Action>
+                      </>
                     )}
-                    <Action
-                      variant="outline"
-                      disabled={
-                        (!m.catalog_id && !runtimes?.items.length) ||
-                        m.role === "draft"
-                      }
-                      run={async () => {
-                        if (m.catalog_id) {
-                          const defaults = await modelDefaults(
-                            m.catalog_id,
-                            m.id,
-                          );
-                          if (!defaults.profile)
-                            throw Error(defaults.reasons.join(" · "));
-                          setEditor(defaults.profile);
-                        } else setEditor(newProfile(m, runtimes!.items[0].id));
-                      }}
-                    >
-                      <Settings2 />
-                      {t("自定义预设", "Custom profile")}
-                    </Action>
                     <Button
                       variant="ghost"
                       disabled={isRunning || isStarting}

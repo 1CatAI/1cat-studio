@@ -486,3 +486,19 @@ def test_runtime_mirror_catalog_uses_hk_primary_and_de_fallback(monkeypatch):
     dl_urls = runtime_releases.wheel_download_urls(items[0]["assets"][0])
     assert dl_urls[0] == f"http://45.192.107.73:8089/onecat/runtimes/{name}"
     assert dl_urls[1] == f"http://156.226.174.161:8089/onecat/runtimes/{name}"
+
+
+def test_publish_runtime_catalog_strips_local_build_tag_from_github_tag(tmp_path):
+    mod = _load_script("publish-runtime-catalog.py")
+    wheel = tmp_path / "1cat_vllm-1.6.1+cu128-cp312-cp312-linux_x86_64.whl"
+    wheel.write_bytes(b"fake-wheel-bytes")
+    entry = mod.build_entry(
+        version="1.6.1+cu128",
+        wheel_path=wheel,
+        mirror_base_url="http://45.192.107.73:8089/onecat/runtimes",
+        mirror_fallback_urls=["http://156.226.174.161:8089/onecat/runtimes"],
+    )
+    assert entry["version"] == "1.6.1+cu128"
+    assert entry["tag"] == "v1.6.1"
+    assert entry["evidence"] == "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.6.1"
+    assert entry["url"].endswith("/releases/download/v1.6.1/" + wheel.name)

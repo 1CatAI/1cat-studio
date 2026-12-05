@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { useEffect, useRef, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle,
@@ -513,6 +514,22 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                   </span>
                 </div>
               )}
+              {!release?.runtime_restart_pending &&
+                release?.runtime_update?.needs_upgrade && (
+                  <div className="oc-ota-runtime-pill oc-ota-runtime-action" role="note">
+                    <Cpu size={14} aria-hidden="true" />
+                    <span>
+                      {t(
+                        `发现新版推理引擎 ${release.runtime_update.name}${release.runtime_update.current_version ? `（v${release.runtime_update.current_version} → v${release.runtime_update.version}）` : ""}`,
+                        `Runtime update available: ${release.runtime_update.name}${release.runtime_update.current_version ? ` (v${release.runtime_update.current_version} → v${release.runtime_update.version})` : ""}`,
+                      )}
+                    </span>
+                    <Link to="/setup" className="oc-ota-runtime-link">
+                      {t("前往升级", "Upgrade")}
+                      <ChevronRight size={13} aria-hidden="true" />
+                    </Link>
+                  </div>
+                )}
               <div className="oc-ota-dual-actions">
                 <motion.button
                   type="button"

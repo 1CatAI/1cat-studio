@@ -2708,6 +2708,50 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   tab-size: 2;
   flex: 1;
 }
+.oc-agent-diff-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.oc-agent-diff-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--secondary);
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.oc-agent-file-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.oc-agent-file-filter input {
+  height: 30px;
+  font-size: 12.5px;
+}
+.oc-agent-file-list button.oc-agent-file-more {
+  justify-content: center;
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+  border: 1px dashed var(--border);
+}
+.oc-draft-hint {
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+  margin-right: auto;
+  line-height: 1.45;
+}
 .oc-agent-note,
 .oc-agent-file-list p {
   color: var(--muted-foreground);
@@ -3694,6 +3738,30 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 }
 .oc-ota-runtime-pill strong {
   font-weight: 600;
+}
+.oc-ota-runtime-action {
+  justify-content: space-between;
+}
+.oc-ota-runtime-action > span {
+  flex: 1;
+  min-width: 0;
+}
+.oc-ota-runtime-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--oc-accent-text);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.oc-ota-runtime-link:hover {
+  background: color-mix(in srgb, var(--primary) 20%, transparent);
 }
 
 /* Calm inline changelog preview inside available state */

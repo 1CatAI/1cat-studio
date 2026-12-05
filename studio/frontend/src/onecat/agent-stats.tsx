@@ -133,6 +133,7 @@ export const AgentStats = memo(function AgentStats({
           }
         >
           <Layers size={11} />
+          {!(task.usage.missing_calls > 0 && !live?.output_tokens) && <em>{t("输出", "Out")}</em>}
           <strong>
             {task.usage.missing_calls > 0 && !live?.output_tokens
               ? t("详情", "Details")

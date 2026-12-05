@@ -23,7 +23,7 @@ import { toast } from "sonner";
 import { mutation, useQuery, type Profile, type Thread } from "./api";
 import { useText } from "./common";
 import { applyTheme } from "./settings-page";
-import { formatContextLen, modelLabel } from "./model-label";
+import { accelerationLabel, formatContextLen, modelLabel } from "./model-label";
 
 type CommandItem = {
   id: string;
@@ -215,17 +215,32 @@ export function CommandPalette({
     ];
 
     for (const prof of (profiles?.items || []).slice(0, 6)) {
+      const accel = accelerationLabel(prof);
+      const pleLabel =
+        prof.ple_offload === "disk"
+          ? t("PLE 硬盘", "PLE disk")
+          : prof.ple_offload === "ram"
+            ? t("PLE 内存", "PLE RAM")
+            : "";
+      const displayTitle = prof.name || modelLabel(prof);
       base.push({
         id: `profile-${prof.id}`,
         group: modelGroup,
-        title: modelLabel(prof),
-        subtitle: `TP${prof.tensor_parallel_size} · ${formatContextLen(prof.max_model_len || 32768)}`,
-        keywords: `${prof.name} ${prof.served_model_name || ""} model load 切换模型`,
+        title: displayTitle,
+        subtitle: [
+          `TP${prof.tensor_parallel_size}`,
+          formatContextLen(prof.max_model_len || 32768),
+          accel,
+          pleLabel,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        keywords: `${prof.name} ${prof.served_model_name || ""} ${accel} ${pleLabel} model load 切换模型`,
         icon: <Boxes size={16} />,
         run: async () => {
           try {
             await mutation("/api/inference/load", { profile_id: prof.id });
-            toast.success(t(`正在加载 ${modelLabel(prof)}`, `Loading ${modelLabel(prof)}`));
+            toast.success(t(`正在加载 ${displayTitle}`, `Loading ${displayTitle}`));
             void navigate({ to: "/service" });
           } catch (err) {
             toast.error(String((err as Error).message || err));
