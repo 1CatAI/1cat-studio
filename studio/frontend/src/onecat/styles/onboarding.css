@@ -95,21 +95,78 @@
 /* Persistent Morphing Visual Theater */
 .oc-ob-theater {
   position: relative;
-  width: min(440px, 100%);
-  height: clamp(220px, 32vh, 272px);
+  width: min(448px, 100%);
+  height: clamp(228px, 33vh, 278px);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
 
-.oc-ob-guide-ring {
+/* Living calm orbital rings (Step 0, 1, 8) */
+.oc-ob-orbit-ring {
+  position: absolute;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 9%, transparent);
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.oc-ob-orbit-outer {
+  width: 214px;
+  height: 214px;
+  animation: oc-ob-spin 32s linear infinite;
+}
+
+.oc-ob-orbit-inner {
+  width: 156px;
+  height: 156px;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--foreground) 10%, transparent);
+  animation: oc-ob-spin 24s linear infinite reverse;
+}
+
+.oc-ob-orbit-bead {
+  position: absolute;
+  top: -3.5px;
+  left: 50%;
+  margin-left: -3.5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--primary) 55%, transparent);
+}
+
+.oc-ob-orbit-bead-b {
+  top: auto;
+  bottom: -3px;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  background: var(--oc-input-color);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--oc-input-color) 45%, transparent);
+}
+
+@keyframes oc-ob-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Refined expanding aperture ring on launch */
+.oc-ob-launch-aperture {
   position: absolute;
   width: 196px;
   height: 196px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
+  border: 1.5px solid color-mix(in srgb, var(--primary) 42%, var(--foreground));
   pointer-events: none;
+  will-change: transform, opacity;
+  z-index: 6;
 }
 
 /* Persistent morphing actor tiles — zero CSS transform transition so Framer Motion owns 100% of motion */
@@ -137,7 +194,7 @@
 
 /* Step 0 & Step 8 ambient accents */
 .oc-ob-actor[data-role="accent-dot"] {
-  background: color-mix(in srgb, var(--primary) 68%, var(--card));
+  background: color-mix(in srgb, var(--primary) 72%, var(--card));
   border-color: transparent;
   box-shadow: none;
 }
@@ -178,7 +235,7 @@
   font-weight: 500;
 }
 
-/* Step 2 Miniature macOS Desktop + Celestial Orb */
+/* Step 2 Miniature macOS Desktop + Living Stream + Celestial Orb */
 .oc-ob-actor[data-role="desktop-shell"] {
   background: var(--card);
   border-color: color-mix(in srgb, var(--foreground) 12%, transparent);
@@ -213,6 +270,10 @@
   background: rgb(255 255 255 / 0.16);
 }
 
+.oc-ob-mini-sidebar span.nav-active {
+  background: rgb(255 255 255 / 0.56);
+}
+
 .oc-ob-mini-sidebar span.brand {
   width: 16px;
   height: 16px;
@@ -238,18 +299,41 @@
 .oc-ob-mini-content {
   width: 100%;
   height: 100%;
-  padding: 14px;
+  padding: 13px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  gap: 7px;
 }
 
 .oc-ob-mini-content .title {
   display: block;
-  width: 56%;
-  height: 8px;
+  width: 54%;
+  height: 7px;
   border-radius: 99px;
-  background: color-mix(in srgb, var(--foreground) 14%, transparent);
+  background: color-mix(in srgb, var(--foreground) 16%, transparent);
+}
+
+.oc-ob-mini-content .stream-line {
+  display: block;
+  width: 82%;
+  height: 5px;
+  border-radius: 99px;
+  transform-origin: left center;
+  background: color-mix(in srgb, var(--primary) 34%, transparent);
+  animation: oc-ob-breathe-bar 3.2s ease-in-out infinite;
+}
+
+@keyframes oc-ob-breathe-bar {
+  0%,
+  100% {
+    transform: scaleX(0.42);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scaleX(1);
+    opacity: 0.92;
+  }
 }
 
 .oc-ob-mini-content .chips {
@@ -259,9 +343,9 @@
 
 .oc-ob-mini-content .chips i {
   display: block;
-  height: 28px;
+  height: 24px;
   flex: 1;
-  border-radius: 8px;
+  border-radius: 7px;
   background: color-mix(in srgb, var(--foreground) 7%, transparent);
 }
 
@@ -291,9 +375,13 @@
   place-items: center;
 }
 
-/* Step 3 Apple-Silicon-style Precision Brushed-Metal GPU Dies */
+.oc-ob-celestial-icon[data-theme="light"] svg {
+  animation: oc-ob-spin 22s linear infinite;
+}
+
+/* Step 3 Living Apple-Silicon Brushed-Metal GPU Dies + Tensor Equalizer + Flowing Fabric */
 .oc-ob-actor[data-role="gpu-die"] {
-  background: linear-gradient(160deg, #fafafa, #eceef2);
+  background: linear-gradient(160deg, #fafafa, #eceef3);
   border-color: rgb(17 17 20 / 0.11);
   box-shadow:
     0 1px 2px rgb(0 0 0 / 0.05),
@@ -302,7 +390,7 @@
 }
 
 .dark .oc-ob-actor[data-role="gpu-die"] {
-  background: linear-gradient(160deg, #1d1e24, #131418);
+  background: linear-gradient(160deg, #1d1e25, #131419);
   border-color: rgb(255 255 255 / 0.11);
   box-shadow:
     0 20px 38px -20px rgb(0 0 0 / 0.8),
@@ -312,25 +400,24 @@
 .oc-ob-die-content {
   width: 100%;
   height: 100%;
-  padding: 13px 10px;
+  padding: 10px 9px 11px;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+}
+
+.oc-ob-die-top {
+  display: flex;
   align-items: center;
   justify-content: space-between;
 }
 
 .oc-ob-die-tag {
-  font-size: 10px;
-  font-weight: 620;
-  letter-spacing: 0.06em;
+  font-size: 9.5px;
+  font-weight: 640;
+  letter-spacing: 0.05em;
   color: var(--muted-foreground);
-}
-
-.oc-ob-die-content strong {
-  font-size: 20px;
-  font-weight: 680;
-  letter-spacing: -0.03em;
-  font-variant-numeric: tabular-nums;
 }
 
 .oc-ob-die-dot {
@@ -338,29 +425,189 @@
   height: 6px;
   border-radius: 50%;
   background: var(--oc-success);
+  animation: oc-ob-dot-pulse 2.4s ease-in-out infinite;
+  animation-delay: calc(var(--die-idx, 0) * 0.35s);
 }
 
-.oc-ob-interconnect-line {
+@keyframes oc-ob-dot-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+.oc-ob-die-silicon {
+  position: relative;
+  margin: 2px auto;
+  width: 52px;
+  height: 44px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+  background:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--primary) 10%, transparent),
+      transparent 60%
+    ),
+    color-mix(in srgb, var(--background) 68%, transparent);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.oc-ob-die-vram {
+  font-size: 16px;
+  font-weight: 680;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Synchronized rhythmic GPU tensor activity bars */
+.oc-ob-die-bars {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  align-items: end;
+  gap: 3px;
+  height: 16px;
+  padding: 0 2px;
+}
+
+.oc-ob-die-bars i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  transform-origin: bottom center;
+  background: linear-gradient(to top, var(--primary), #ff9c5c);
+  opacity: 0.78;
+  animation: oc-ob-tensor-wave 1.9s ease-in-out infinite;
+  animation-delay: calc(var(--die-idx, 0) * 0.24s + var(--b, 0) * 0.14s);
+}
+
+@keyframes oc-ob-tensor-wave {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+    opacity: 0.4;
+  }
+  45% {
+    transform: scaleY(0.95);
+    opacity: 0.9;
+  }
+}
+
+/* Bi-directional Multi-GPU Interconnect Fabric */
+.oc-ob-interconnect-fabric {
   position: absolute;
-  width: 320px;
-  height: 1px;
+  width: 340px;
+  height: 36px;
   top: 50%;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in srgb, var(--foreground) 22%, transparent) 18%,
-    color-mix(in srgb, var(--foreground) 22%, transparent) 82%,
-    transparent
-  );
+  margin-top: -18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
   z-index: 1;
   pointer-events: none;
 }
 
-/* Step 4 Engine Dock Pillars + Smooth Velocity Curves */
+.oc-ob-fabric-rail {
+  position: relative;
+  height: 1.5px;
+  width: 100%;
+  overflow: hidden;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--foreground) 18%, transparent) 15%,
+    color-mix(in srgb, var(--foreground) 18%, transparent) 85%,
+    transparent
+  );
+}
+
+.oc-ob-packet {
+  position: absolute;
+  top: -1px;
+  width: 44px;
+  height: 3.5px;
+  border-radius: 99px;
+}
+
+.oc-ob-packet-fwd {
+  background: linear-gradient(90deg, transparent, var(--primary), transparent);
+  animation: oc-ob-packet-r 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.oc-ob-packet-rev {
+  background: linear-gradient(90deg, transparent, var(--oc-input-color), transparent);
+  animation: oc-ob-packet-l 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation-delay: 0.9s;
+}
+
+.oc-ob-fabric-rail-b .oc-ob-packet-fwd {
+  animation-delay: 1.1s;
+}
+.oc-ob-fabric-rail-b .oc-ob-packet-rev {
+  animation-delay: 0.2s;
+}
+
+@keyframes oc-ob-packet-r {
+  0% {
+    transform: translateX(-50px);
+    opacity: 0;
+  }
+  20%,
+  80% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateX(350px);
+    opacity: 0;
+  }
+}
+
+@keyframes oc-ob-packet-l {
+  0% {
+    transform: translateX(350px);
+    opacity: 0;
+  }
+  20%,
+  80% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(-50px);
+    opacity: 0;
+  }
+}
+
+/* Step 4 Engine Dock Pillars + Smooth Flowing Velocity Curves */
 .oc-ob-actor[data-role="engine-pillar"] {
   background: color-mix(in srgb, var(--secondary) 92%, var(--card));
   border-color: var(--border);
   box-shadow: none;
+}
+
+.oc-ob-pillar-inner {
+  width: 100%;
+  height: 100%;
+  padding: 5px 7px;
+  display: flex;
+  align-items: center;
+}
+
+.oc-ob-pillar-fill {
+  display: block;
+  height: 4px;
+  width: 100%;
+  border-radius: 99px;
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--primary), var(--oc-input-color));
+  animation: oc-ob-breathe-bar 2.1s ease-in-out infinite;
+  animation-delay: calc(var(--die-idx, 0) * 0.28s);
 }
 
 .oc-ob-velocity-stage {
@@ -376,18 +623,18 @@
 }
 
 .oc-ob-velocity-stage svg {
-  width: min(330px, 88%);
+  width: min(334px, 88%);
   height: 98px;
 }
 
 .oc-ob-wave-a,
 .oc-ob-wave-b {
   stroke-dasharray: 240 60;
-  animation: oc-ob-flow 5.6s linear infinite;
+  animation: oc-ob-flow 5.4s linear infinite;
 }
 
 .oc-ob-wave-b {
-  animation-duration: 7.4s;
+  animation-duration: 7.2s;
   animation-direction: reverse;
 }
 
@@ -424,7 +671,7 @@
   background: var(--oc-success);
 }
 
-/* Step 5 CoverFlow Editorial Model Cards (clickable, calm, zero hover twitch) */
+/* Step 5 CoverFlow Editorial Model Cards (clickable, zero hover twitch) */
 .oc-ob-actor[data-role="model-cover"] {
   cursor: pointer;
   border: 1px solid rgb(255 255 255 / 0.14);
@@ -476,13 +723,29 @@
   overflow: hidden;
 }
 
+.oc-ob-cover-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .oc-ob-cover small {
   font-size: 11px;
-  opacity: 0.65;
+  opacity: 0.68;
   font-variant-numeric: tabular-nums;
 }
 
-/* Step 6 Dual-pane Code & Live Preview Mockup */
+.oc-ob-cover-pulse {
+  width: 22px;
+  height: 4px;
+  border-radius: 99px;
+  background: rgb(255 255 255 / 0.42);
+  transform-origin: left center;
+  animation: oc-ob-breathe-bar 2.8s ease-in-out infinite;
+}
+
+/* Step 6 Live Dual-pane Code Typing + Synced UI Preview */
 .oc-ob-actor[data-role="agent-code"] {
   background: #15161b;
   border-color: rgb(255 255 255 / 0.1);
@@ -506,7 +769,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: rgb(255 255 255 / 0.22);
+  background: rgb(255 255 255 / 0.24);
 }
 
 .oc-ob-code-lines {
@@ -519,15 +782,40 @@
   display: block;
   height: 6px;
   border-radius: 99px;
-  background: rgb(255 255 255 / 0.16);
+  background: rgb(255 255 255 / 0.2);
+  transform-origin: left center;
+  animation: oc-ob-code-type 4.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
 .oc-ob-code-lines span.accent {
-  background: color-mix(in srgb, var(--primary) 88%, transparent);
+  background: color-mix(in srgb, var(--primary) 90%, transparent);
+}
+.oc-ob-code-lines span.cool {
+  background: rgb(100 210 255 / 0.78);
 }
 
-.oc-ob-code-lines span.cool {
-  background: rgb(100 210 255 / 0.7);
+.oc-code-l1 { width: 70%; animation-delay: 0s; }
+.oc-code-l2 { width: 88%; animation-delay: 0.35s; }
+.oc-code-l3 { width: 56%; animation-delay: 0.7s; }
+.oc-code-l4 { width: 80%; animation-delay: 1.05s; }
+.oc-code-l5 { width: 64%; animation-delay: 1.4s; }
+
+@keyframes oc-ob-code-type {
+  0%,
+  8% {
+    transform: scaleX(0.08);
+    opacity: 0.3;
+  }
+  26%,
+  84% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+  96%,
+  100% {
+    transform: scaleX(0.08);
+    opacity: 0.3;
+  }
 }
 
 .oc-ob-actor[data-role="agent-preview"] {
@@ -548,9 +836,11 @@
   border-radius: 10px;
   background: linear-gradient(
     135deg,
-    color-mix(in srgb, var(--primary) 24%, var(--secondary)),
-    color-mix(in srgb, var(--oc-input-color) 18%, var(--secondary))
+    color-mix(in srgb, var(--primary) 26%, var(--secondary)),
+    color-mix(in srgb, var(--oc-input-color) 20%, var(--secondary))
   );
+  animation: oc-ob-preview-pop 4.4s ease-in-out infinite;
+  animation-delay: 0.45s;
 }
 
 .oc-ob-preview-grid {
@@ -563,13 +853,36 @@
 .oc-ob-preview-grid span {
   border-radius: 8px;
   background: var(--secondary);
+  animation: oc-ob-preview-pop 4.4s ease-in-out infinite;
 }
+.oc-prev-b1 { animation-delay: 0.9s; }
+.oc-prev-b2 { animation-delay: 1.25s; }
 
 .oc-ob-preview-bar {
   height: 8px;
   width: 66%;
   border-radius: 99px;
-  background: color-mix(in srgb, var(--foreground) 12%, transparent);
+  background: color-mix(in srgb, var(--foreground) 14%, transparent);
+  animation: oc-ob-preview-pop 4.4s ease-in-out infinite;
+  animation-delay: 1.55s;
+}
+
+@keyframes oc-ob-preview-pop {
+  0%,
+  14% {
+    opacity: 0.4;
+    transform: scale(0.95);
+  }
+  34%,
+  84% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  96%,
+  100% {
+    opacity: 0.4;
+    transform: scale(0.95);
+  }
 }
 
 .oc-ob-actor[data-role="agent-bridge"] {
@@ -579,13 +892,29 @@
   box-shadow: var(--oc-shadow-control);
 }
 
+.oc-ob-bridge-arrow {
+  animation: oc-ob-nudge 2.2s ease-in-out infinite;
+}
+
+@keyframes oc-ob-nudge {
+  0%,
+  100% {
+    transform: translateX(-1.5px);
+    opacity: 0.65;
+  }
+  50% {
+    transform: translateX(2px);
+    opacity: 1;
+  }
+}
+
 .oc-ob-actor[data-role="agent-dock"] {
   background: color-mix(in srgb, var(--foreground) 12%, transparent);
   border-color: transparent;
   box-shadow: none;
 }
 
-/* Step 7 Sculpted Vault Pedestal & Precision Ring */
+/* Step 7 Sculpted Vault Pedestal & Upright Precision Checkmark */
 .oc-ob-actor[data-role="vault-pedestal"] {
   background: var(--card);
   border-color: var(--border);
@@ -615,7 +944,8 @@
   color: var(--oc-success);
 }
 
-.oc-ob-vault-emblem svg {
+/* Scoped strictly to the outer ring SVG — NEVER affects inner checkmark SVG! */
+.oc-ob-vault-ring-svg {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -623,23 +953,32 @@
   transform: rotate(-90deg);
 }
 
-.oc-ob-vault-emblem circle {
+.oc-ob-vault-ring-svg circle {
   fill: none;
   stroke-width: 3.5;
   stroke-linecap: round;
 }
 
-.oc-ob-vault-emblem circle.track {
+.oc-ob-vault-ring-svg circle.track {
   stroke: color-mix(in srgb, var(--foreground) 9%, transparent);
 }
 
-.oc-ob-vault-emblem circle.arc {
+.oc-ob-vault-ring-svg circle.arc {
   stroke: currentColor;
 }
 
 .oc-ob-vault-core {
+  position: relative;
   display: grid;
   place-items: center;
+  width: 36px;
+  height: 36px;
+}
+
+.oc-ob-check-svg {
+  width: 34px;
+  height: 34px;
+  display: block;
 }
 
 /* Master 1Cat Studio Emblem (Step 0 & Step 8) */
@@ -670,7 +1009,7 @@
   display: block;
 }
 
-/* Editorial Minimal Copy Stage (Fixed min-height keeps layout rock-steady!) */
+/* Editorial Minimal Copy Stage */
 .oc-ob-copy-stage {
   width: min(460px, 100%);
   min-height: 158px;
@@ -942,7 +1281,7 @@
 
 @media (max-width: 600px) {
   .oc-ob-theater {
-    height: 210px;
+    height: 214px;
     transform: scale(0.86);
   }
   .oc-ob-footer {
@@ -955,8 +1294,22 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .oc-ob-orbit-outer,
+  .oc-ob-orbit-inner,
+  .oc-ob-celestial-icon[data-theme="light"] svg,
+  .oc-ob-die-dot,
+  .oc-ob-die-bars i,
+  .oc-ob-packet,
+  .oc-ob-pillar-fill,
   .oc-ob-wave-a,
-  .oc-ob-wave-b {
+  .oc-ob-wave-b,
+  .oc-ob-cover-pulse,
+  .oc-ob-code-lines span,
+  .oc-ob-preview-hero,
+  .oc-ob-preview-grid span,
+  .oc-ob-preview-bar,
+  .oc-ob-bridge-arrow,
+  .oc-ob-mini-content .stream-line {
     animation: none;
   }
 }

@@ -4,6 +4,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  type CSSProperties,
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { AnimatePresence, motion } from "motion/react";
@@ -11,7 +12,6 @@ import {
   ArrowLeft,
   ArrowRight,
   Boxes,
-  Check,
   Eye,
   EyeOff,
   LoaderCircle,
@@ -66,7 +66,7 @@ type OnboardingProbe = {
 
 type ThemeChoice = "light" | "dark" | "system";
 
-/* Critically-damped flagship physics (Apple / ColorOS Fluid Flow: smooth, zero jitter) */
+/* Critically-damped flagship physics (Apple / ColorOS Fluid Flow: weighty, smooth, zero jitter) */
 const MORPH_SPRING = {
   type: "spring" as const,
   stiffness: 185,
@@ -128,8 +128,7 @@ function passwordScore(pw: string): number {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Continuous Morphing Visual Theater (Persistent Objects across all 9 Steps) */
-/* Inspired by Telegram morphing hero + Apple macOS/iOS Setup Assistant       */
+/* Continuous Morphing Visual Theater with Living Calm Micro-Animations       */
 /* -------------------------------------------------------------------------- */
 type ActorPose = {
   x: number;
@@ -142,28 +141,42 @@ type ActorPose = {
   opacity: number;
 };
 
+type LaunchPhase = "idle" | "gather" | "reveal";
+
 function computeTilePoses(
   step: number,
   gpuCount: number,
   focusedModel: number,
   locale: string,
   theme: ThemeChoice,
+  launchPhase: LaunchPhase,
 ): [ActorPose, ActorPose, ActorPose, ActorPose] {
   const n = Math.max(1, Math.min(4, gpuCount || 4));
+
+  // During launch gather/reveal, the 4 precision dots converge smoothly into the centered emblem!
+  if (launchPhase !== "idle") {
+    return [
+      { x: 0, y: 0, width: 10, height: 10, borderRadius: 999, rotate: 0, scale: 0.2, opacity: 0 },
+      { x: 0, y: 0, width: 10, height: 10, borderRadius: 999, rotate: 0, scale: 0.2, opacity: 0 },
+      { x: 0, y: 0, width: 10, height: 10, borderRadius: 999, rotate: 0, scale: 0.2, opacity: 0 },
+      { x: 0, y: 0, width: 10, height: 10, borderRadius: 999, rotate: 0, scale: 0.2, opacity: 0 },
+    ];
+  }
+
   switch (step) {
-    case 0: // 你好: 4 petals nested cleanly behind the centered emblem
+    case 0: // 你好: 4 translucent glass petals nested behind the centered emblem
       return [
-        { x: -16, y: -14, width: 64, height: 64, borderRadius: 22, rotate: -6, scale: 0.92, opacity: 0.28 },
-        { x: 16, y: -14, width: 64, height: 64, borderRadius: 22, rotate: 6, scale: 0.92, opacity: 0.28 },
-        { x: -16, y: 14, width: 64, height: 64, borderRadius: 22, rotate: 6, scale: 0.92, opacity: 0.22 },
-        { x: 16, y: 14, width: 64, height: 64, borderRadius: 22, rotate: -6, scale: 0.92, opacity: 0.22 },
+        { x: -20, y: -16, width: 64, height: 64, borderRadius: 22, rotate: -7, scale: 0.94, opacity: 0.34 },
+        { x: 20, y: -16, width: 64, height: 64, borderRadius: 22, rotate: 7, scale: 0.94, opacity: 0.34 },
+        { x: -20, y: 16, width: 64, height: 64, borderRadius: 22, rotate: 7, scale: 0.94, opacity: 0.26 },
+        { x: 20, y: 16, width: 64, height: 64, borderRadius: 22, rotate: -7, scale: 0.94, opacity: 0.26 },
       ];
     case 1: {
-      // 语言: Two sculptural typographic medallions ("中" & "En") + soft orbital rings
+      // 语言: Two sculptural typographic medallions ("中" & "Aa") + soft revolving meridian rings
       const isZh = locale === "zh-CN";
       return [
         {
-          x: isZh ? -38 : 48,
+          x: isZh ? -40 : 50,
           y: isZh ? -4 : 10,
           width: isZh ? 96 : 74,
           height: isZh ? 96 : 74,
@@ -173,7 +186,7 @@ function computeTilePoses(
           opacity: isZh ? 1 : 0.65,
         },
         {
-          x: isZh ? 48 : -38,
+          x: isZh ? 50 : -40,
           y: isZh ? 10 : -4,
           width: isZh ? 74 : 96,
           height: isZh ? 74 : 96,
@@ -182,28 +195,24 @@ function computeTilePoses(
           scale: isZh ? 0.9 : 1,
           opacity: isZh ? 0.65 : 1,
         },
-        { x: 0, y: 0, width: 174, height: 174, borderRadius: 999, rotate: isZh ? 0 : 45, scale: 1, opacity: 0.24 },
-        { x: 0, y: 0, width: 122, height: 174, borderRadius: 999, rotate: isZh ? -14 : 14, scale: 1, opacity: 0.2 },
+        { x: 0, y: 0, width: 182, height: 182, borderRadius: 999, rotate: isZh ? 0 : 45, scale: 1, opacity: 0.28 },
+        { x: 0, y: 0, width: 124, height: 182, borderRadius: 999, rotate: isZh ? -16 : 16, scale: 1, opacity: 0.24 },
       ];
     }
     case 2: {
-      // 外观: Sculptural miniature macOS window + celestial sun/moon dial
-      const orbX = theme === "light" ? -64 : theme === "dark" ? 64 : 0;
-      const orbY = theme === "system" ? -74 : -68;
+      // 外观: Sculptural miniature macOS desktop window + celestial sun/moon orb
+      const orbX = theme === "light" ? -68 : theme === "dark" ? 68 : 0;
+      const orbY = theme === "system" ? -78 : -70;
       return [
-        // Main desktop window canvas
-        { x: 0, y: 14, width: 236, height: 146, borderRadius: 20, rotate: 0, scale: 1, opacity: 1 },
-        // Left sidebar inside preview
-        { x: -86, y: 14, width: 48, height: 128, borderRadius: 12, rotate: 0, scale: 1, opacity: 0.94 },
-        // Right accent preview card inside desktop
-        { x: 30, y: 20, width: 146, height: 84, borderRadius: 13, rotate: 0, scale: 1, opacity: 0.92 },
-        // Celestial sun / moon / eclipse orb floating above
-        { x: orbX, y: orbY, width: 42, height: 42, borderRadius: 999, rotate: theme === "dark" ? -24 : 0, scale: 1, opacity: 1 },
+        { x: 0, y: 14, width: 244, height: 150, borderRadius: 20, rotate: 0, scale: 1, opacity: 1 },
+        { x: -89, y: 14, width: 48, height: 132, borderRadius: 12, rotate: 0, scale: 1, opacity: 0.95 },
+        { x: 30, y: 20, width: 152, height: 88, borderRadius: 13, rotate: 0, scale: 1, opacity: 0.94 },
+        { x: orbX, y: orbY, width: 44, height: 44, borderRadius: 999, rotate: theme === "dark" ? -18 : 0, scale: 1, opacity: 1 },
       ];
     }
     case 3: {
-      // 本地显卡: Precision Apple-Silicon-style GPU dies arranged symmetrically
-      const slotW = n <= 2 ? 104 : 84;
+      // 本地显卡: Precision Apple-Silicon-style GPU dies with living silicon circuitry & activity bars
+      const slotW = n <= 2 ? 108 : 88;
       const gap = n <= 2 ? 18 : 12;
       const total = n * slotW + (n - 1) * gap;
       const startX = -total / 2 + slotW / 2;
@@ -215,7 +224,7 @@ function computeTilePoses(
           x: startX + idx * (slotW + gap),
           y: 2,
           width: slotW,
-          height: 112,
+          height: 118,
           borderRadius: 18,
           rotate: 0,
           scale: 1,
@@ -224,22 +233,21 @@ function computeTilePoses(
       }) as [ActorPose, ActorPose, ActorPose, ActorPose];
     }
     case 4: {
-      // 原生加速: The 4 GPU dies dock neatly underneath as precision engine pillars while smooth velocity curves glide above
+      // 原生加速: 4 GPU dies dock neatly underneath with live rhythmic activity bars + flowing velocity curves above
       return [
-        { x: -96, y: 58, width: 54, height: 26, borderRadius: 9, rotate: 0, scale: 1, opacity: 0.9 },
-        { x: -32, y: 58, width: 54, height: 26, borderRadius: 9, rotate: 0, scale: 1, opacity: 0.9 },
-        { x: 32, y: 58, width: 54, height: 26, borderRadius: 9, rotate: 0, scale: 1, opacity: 0.9 },
-        { x: 96, y: 58, width: 54, height: 26, borderRadius: 9, rotate: 0, scale: 1, opacity: 0.9 },
+        { x: -99, y: 62, width: 56, height: 28, borderRadius: 10, rotate: 0, scale: 1, opacity: 0.94 },
+        { x: -33, y: 62, width: 56, height: 28, borderRadius: 10, rotate: 0, scale: 1, opacity: 0.94 },
+        { x: 33, y: 62, width: 56, height: 28, borderRadius: 10, rotate: 0, scale: 1, opacity: 0.94 },
+        { x: 99, y: 62, width: 56, height: 28, borderRadius: 10, rotate: 0, scale: 1, opacity: 0.94 },
       ];
     }
     case 5: {
-      // 旗舰模型: 3 editorial CoverFlow cards fanning out smoothly; focused model glides center-front!
+      // 旗舰模型: 3 editorial CoverFlow cards fanning out smoothly; focused model glides center-front
       const positions = [
-        { x: -102, y: 12, width: 128, height: 152, borderRadius: 20, rotate: -7, scale: 0.9, opacity: 0.78 },
-        { x: 0, y: -2, width: 148, height: 168, borderRadius: 22, rotate: 0, scale: 1, opacity: 1 },
-        { x: 102, y: 12, width: 128, height: 152, borderRadius: 20, rotate: 7, scale: 0.9, opacity: 0.78 },
+        { x: -104, y: 12, width: 128, height: 154, borderRadius: 20, rotate: -7, scale: 0.9, opacity: 0.8 },
+        { x: 0, y: -2, width: 150, height: 170, borderRadius: 22, rotate: 0, scale: 1, opacity: 1 },
+        { x: 104, y: 12, width: 128, height: 154, borderRadius: 20, rotate: 7, scale: 0.9, opacity: 0.8 },
       ];
-      // Map card index -> slot so focusedModel always takes center slot (1)
       const order = [0, 1, 2].map((cardIdx) => {
         if (cardIdx === focusedModel) return 1;
         if (cardIdx === (focusedModel + 2) % 3) return 0;
@@ -249,35 +257,63 @@ function computeTilePoses(
         positions[order[0]],
         positions[order[1]],
         positions[order[2]],
-        { x: 0, y: 78, width: 160, height: 8, borderRadius: 99, rotate: 0, scale: 0.9, opacity: 0.16 },
+        { x: 0, y: 80, width: 164, height: 8, borderRadius: 99, rotate: 0, scale: 0.9, opacity: 0.16 },
       ];
     }
-    case 6: // 内置 Agent: Clean dual-pane code + live preview workbench
+    case 6: // 内置 Agent: Live dual-pane code typing + synced UI preview workbench
       return [
-        // Left code editor pane
-        { x: -70, y: 4, width: 128, height: 148, borderRadius: 18, rotate: -1, scale: 1, opacity: 1 },
-        // Right live HTML preview pane
-        { x: 70, y: 4, width: 128, height: 148, borderRadius: 18, rotate: 1, scale: 1, opacity: 1 },
-        // Floating connector pill between code & preview
+        { x: -72, y: 4, width: 132, height: 150, borderRadius: 18, rotate: -1, scale: 1, opacity: 1 },
+        { x: 72, y: 4, width: 132, height: 150, borderRadius: 18, rotate: 1, scale: 1, opacity: 1 },
         { x: 0, y: 4, width: 32, height: 32, borderRadius: 999, rotate: 0, scale: 1, opacity: 1 },
-        // Bottom status capsule
-        { x: 0, y: 92, width: 164, height: 12, borderRadius: 99, rotate: 0, scale: 1, opacity: 0.35 },
+        { x: 0, y: 94, width: 168, height: 10, borderRadius: 99, rotate: 0, scale: 1, opacity: 0.34 },
       ];
-    case 7: // 安全密钥: Fold cleanly into a centered matte vault pedestal behind the lock ring
+    case 7: // 安全密钥: Fold cleanly into a centered matte vault pedestal
       return [
-        { x: 0, y: 2, width: 132, height: 132, borderRadius: 36, rotate: 0, scale: 1, opacity: 1 },
-        { x: 0, y: 2, width: 168, height: 168, borderRadius: 999, rotate: 0, scale: 1, opacity: 0.22 },
+        { x: 0, y: 2, width: 134, height: 134, borderRadius: 36, rotate: 0, scale: 1, opacity: 1 },
+        { x: 0, y: 2, width: 172, height: 172, borderRadius: 999, rotate: 0, scale: 1, opacity: 0.24 },
         { x: 0, y: 2, width: 102, height: 102, borderRadius: 28, rotate: 45, scale: 0.92, opacity: 0.12 },
         { x: 0, y: 2, width: 48, height: 48, borderRadius: 16, rotate: 0, scale: 0.8, opacity: 0 },
       ];
-    default: // Step 8 (准备就绪): Reunite symmetrically around the master 1Cat emblem!
+    default: // Step 8 (准备就绪): 4 delicate precision satellites surrounding the master 1Cat emblem
       return [
-        { x: -78, y: -32, width: 12, height: 12, borderRadius: 999, rotate: 0, scale: 1, opacity: 0.72 },
-        { x: 78, y: -32, width: 12, height: 12, borderRadius: 999, rotate: 0, scale: 1, opacity: 0.72 },
-        { x: -64, y: 42, width: 10, height: 10, borderRadius: 999, rotate: 0, scale: 1, opacity: 0.55 },
-        { x: 64, y: 42, width: 10, height: 10, borderRadius: 999, rotate: 0, scale: 1, opacity: 0.55 },
+        { x: -82, y: -34, width: 11, height: 11, borderRadius: 999, rotate: 0, scale: 1, opacity: 0.78 },
+        { x: 82, y: -34, width: 11, height: 11, borderRadius: 999, rotate: 0, scale: 1, opacity: 0.78 },
+        { x: -66, y: 44, width: 9, height: 9, borderRadius: 999, rotate: 0, scale: 1, opacity: 0.6 },
+        { x: 66, y: 44, width: 9, height: 9, borderRadius: 999, rotate: 0, scale: 1, opacity: 0.6 },
       ];
   }
+}
+
+function GpuDieInner({ gpu, index }: { gpu: ProbeGpu; index: number }) {
+  const gb = gpu.memory_total_mib ? Math.round(gpu.memory_total_mib / 1024) : null;
+  return (
+    <div className="oc-ob-die-content" style={{ "--die-idx": index } as CSSProperties}>
+      <div className="oc-ob-die-top">
+        <span className="oc-ob-die-tag">GPU {gpu.index}</span>
+        <i className="oc-ob-die-dot" />
+      </div>
+      {/* Subtle Apple-Silicon micro-circuit core square */}
+      <div className="oc-ob-die-silicon" aria-hidden="true">
+        <span className="oc-ob-die-vram">{gb != null ? `${gb}G` : "GPU"}</span>
+      </div>
+      {/* Calm rhythmic tensor-parallel activity equalizer */}
+      <div className="oc-ob-die-bars" aria-hidden="true">
+        <i style={{ "--b": 0 } as CSSProperties} />
+        <i style={{ "--b": 1 } as CSSProperties} />
+        <i style={{ "--b": 2 } as CSSProperties} />
+        <i style={{ "--b": 3 } as CSSProperties} />
+        <i style={{ "--b": 4 } as CSSProperties} />
+      </div>
+    </div>
+  );
+}
+
+function EnginePillarInner({ index }: { index: number }) {
+  return (
+    <div className="oc-ob-pillar-inner" style={{ "--die-idx": index } as CSSProperties}>
+      <span className="oc-ob-pillar-fill" />
+    </div>
+  );
 }
 
 function MorphingVisualTheater({
@@ -290,7 +326,7 @@ function MorphingVisualTheater({
   onSelectModel,
   vaultProgress,
   vaultLocked,
-  launching,
+  launchPhase,
   hasRuntime,
 }: {
   step: number;
@@ -302,7 +338,7 @@ function MorphingVisualTheater({
   onSelectModel: (idx: number) => void;
   vaultProgress: number;
   vaultLocked: boolean;
-  launching: boolean;
+  launchPhase: LaunchPhase;
   hasRuntime: boolean;
 }) {
   const t = useText();
@@ -327,25 +363,66 @@ function MorphingVisualTheater({
     return [0, 1, 2].map((i) => recommendedModels[i] || fallback[i]);
   }, [recommendedModels]);
 
-  const poses = computeTilePoses(step, gpuDisplay.length, focusedModel, locale, theme);
+  const poses = computeTilePoses(step, gpuDisplay.length, focusedModel, locale, theme, launchPhase);
   const showMasterEmblem = step === 0 || step === 8;
 
   return (
     <motion.div
       className="oc-ob-theater"
-      animate={launching ? { scale: 1.06, y: 24 } : { scale: 1, y: 0 }}
-      transition={spring}
+      data-step={step}
+      data-launch={launchPhase}
+      animate={
+        launchPhase === "gather"
+          ? { scale: 1.04, y: 26 }
+          : launchPhase === "reveal"
+            ? { scale: 0.92, y: 12, opacity: 0 }
+            : { scale: 1, y: 0, opacity: 1 }
+      }
+      transition={
+        launchPhase === "reveal"
+          ? { duration: 0.42, ease: TEXT_EASE }
+          : spring
+      }
     >
-      {/* Subtle architectural concentric guide ring */}
+      {/* Living orbital architectural rings (calm slow rotation on Step 0, 1, 8) */}
       <motion.div
-        className="oc-ob-guide-ring"
+        className="oc-ob-orbit-ring oc-ob-orbit-outer"
         animate={{
-          scale: step === 0 || step === 8 ? 1 : step === 1 ? 1.08 : 0.94,
-          opacity: launching ? 0 : step === 0 || step === 8 || step === 1 ? 0.65 : 0.25,
+          scale: launchPhase === "gather" ? 0.72 : step === 0 || step === 8 ? 1 : step === 1 ? 1.06 : 0.88,
+          opacity: launchPhase !== "idle" ? (launchPhase === "gather" ? 0.55 : 0) : step === 0 || step === 8 || step === 1 ? 0.75 : 0.16,
         }}
         transition={spring}
         aria-hidden="true"
-      />
+      >
+        <i className="oc-ob-orbit-bead" />
+      </motion.div>
+
+      <motion.div
+        className="oc-ob-orbit-ring oc-ob-orbit-inner"
+        animate={{
+          scale: launchPhase === "gather" ? 0.82 : step === 0 || step === 8 ? 1 : 0.86,
+          opacity: launchPhase !== "idle" ? 0 : step === 0 || step === 8 ? 0.52 : 0,
+        }}
+        transition={spring}
+        aria-hidden="true"
+      >
+        <i className="oc-ob-orbit-bead oc-ob-orbit-bead-b" />
+      </motion.div>
+
+      {/* Subtle launch aperture ring that opens cleanly on Reveal */}
+      {launchPhase !== "idle" && (
+        <motion.div
+          className="oc-ob-launch-aperture"
+          initial={{ scale: 0.58, opacity: 0 }}
+          animate={
+            launchPhase === "gather"
+              ? { scale: 0.92, opacity: 0.55 }
+              : { scale: 2.85, opacity: 0 }
+          }
+          transition={{ duration: launchPhase === "gather" ? 0.36 : 0.62, ease: TEXT_EASE }}
+          aria-hidden="true"
+        />
+      )}
 
       {/* Persistent Tile 0 */}
       <motion.div
@@ -368,8 +445,7 @@ function MorphingVisualTheater({
                         : "accent-dot"
         }
         data-active={
-          (step === 1 && locale === "zh-CN") ||
-          (step === 5 && focusedModel === 0)
+          (step === 1 && locale === "zh-CN") || (step === 5 && focusedModel === 0)
             ? "true"
             : "false"
         }
@@ -385,33 +461,27 @@ function MorphingVisualTheater({
             <span>简体中文</span>
           </div>
         )}
-        {step === 3 && gpuDisplay[0] && (
-          <div className="oc-ob-die-content">
-            <span className="oc-ob-die-tag">GPU {gpuDisplay[0].index}</span>
-            <strong>
-              {gpuDisplay[0].memory_total_mib
-                ? `${Math.round(gpuDisplay[0].memory_total_mib / 1024)}G`
-                : "GPU"}
-            </strong>
-            <i className="oc-ob-die-dot" />
-          </div>
-        )}
+        {step === 3 && gpuDisplay[0] && <GpuDieInner gpu={gpuDisplay[0]} index={0} />}
+        {step === 4 && <EnginePillarInner index={0} />}
         {step === 5 && (
           <div className="oc-ob-cover oc-ob-cover-0">
             <span className="oc-ob-cover-fam">{modelCards[0].family}</span>
             <strong>{modelCards[0].name}</strong>
-            <small>{modelCards[0].bytes ? bytes(modelCards[0].bytes) : modelCards[0].quantization || "NVFP4"}</small>
+            <div className="oc-ob-cover-foot">
+              <small>{modelCards[0].bytes ? bytes(modelCards[0].bytes) : modelCards[0].quantization || "NVFP4"}</small>
+              <span className="oc-ob-cover-pulse" />
+            </div>
           </div>
         )}
         {step === 6 && (
           <div className="oc-ob-code-mock">
             <div className="oc-ob-win-dots"><i /><i /><i /></div>
             <div className="oc-ob-code-lines">
-              <span style={{ width: "68%" }} className="accent" />
-              <span style={{ width: "86%" }} />
-              <span style={{ width: "54%" }} />
-              <span style={{ width: "78%" }} className="cool" />
-              <span style={{ width: "62%" }} />
+              <span className="accent oc-code-l1" />
+              <span className="oc-code-l2" />
+              <span className="oc-code-l3" />
+              <span className="cool oc-code-l4" />
+              <span className="oc-code-l5" />
             </div>
           </div>
         )}
@@ -438,8 +508,7 @@ function MorphingVisualTheater({
                         : "accent-dot"
         }
         data-active={
-          (step === 1 && locale === "en") ||
-          (step === 5 && focusedModel === 1)
+          (step === 1 && locale === "en") || (step === 5 && focusedModel === 1)
             ? "true"
             : "false"
         }
@@ -458,35 +527,29 @@ function MorphingVisualTheater({
         {step === 2 && (
           <div className="oc-ob-mini-sidebar">
             <span className="brand" />
-            <span />
+            <span className="nav-active" />
             <span />
             <span />
           </div>
         )}
-        {step === 3 && gpuDisplay[1] && (
-          <div className="oc-ob-die-content">
-            <span className="oc-ob-die-tag">GPU {gpuDisplay[1].index}</span>
-            <strong>
-              {gpuDisplay[1].memory_total_mib
-                ? `${Math.round(gpuDisplay[1].memory_total_mib / 1024)}G`
-                : "GPU"}
-            </strong>
-            <i className="oc-ob-die-dot" />
-          </div>
-        )}
+        {step === 3 && gpuDisplay[1] && <GpuDieInner gpu={gpuDisplay[1]} index={1} />}
+        {step === 4 && <EnginePillarInner index={1} />}
         {step === 5 && (
           <div className="oc-ob-cover oc-ob-cover-1">
             <span className="oc-ob-cover-fam">{modelCards[1].family}</span>
             <strong>{modelCards[1].name}</strong>
-            <small>{modelCards[1].bytes ? bytes(modelCards[1].bytes) : modelCards[1].quantization || "NVFP4"}</small>
+            <div className="oc-ob-cover-foot">
+              <small>{modelCards[1].bytes ? bytes(modelCards[1].bytes) : modelCards[1].quantization || "NVFP4"}</small>
+              <span className="oc-ob-cover-pulse" />
+            </div>
           </div>
         )}
         {step === 6 && (
           <div className="oc-ob-preview-mock">
             <div className="oc-ob-preview-hero" />
             <div className="oc-ob-preview-grid">
-              <span />
-              <span />
+              <span className="oc-prev-b1" />
+              <span className="oc-prev-b2" />
             </div>
             <div className="oc-ob-preview-bar" />
           </div>
@@ -523,31 +586,26 @@ function MorphingVisualTheater({
         {step === 2 && (
           <div className="oc-ob-mini-content">
             <span className="title" />
+            <span className="stream-line" />
             <div className="chips">
               <i className="primary" />
               <i />
             </div>
           </div>
         )}
-        {step === 3 && gpuDisplay[2] && (
-          <div className="oc-ob-die-content">
-            <span className="oc-ob-die-tag">GPU {gpuDisplay[2].index}</span>
-            <strong>
-              {gpuDisplay[2].memory_total_mib
-                ? `${Math.round(gpuDisplay[2].memory_total_mib / 1024)}G`
-                : "GPU"}
-            </strong>
-            <i className="oc-ob-die-dot" />
-          </div>
-        )}
+        {step === 3 && gpuDisplay[2] && <GpuDieInner gpu={gpuDisplay[2]} index={2} />}
+        {step === 4 && <EnginePillarInner index={2} />}
         {step === 5 && (
           <div className="oc-ob-cover oc-ob-cover-2">
             <span className="oc-ob-cover-fam">{modelCards[2].family}</span>
             <strong>{modelCards[2].name}</strong>
-            <small>{modelCards[2].bytes ? bytes(modelCards[2].bytes) : modelCards[2].quantization || "NVFP4"}</small>
+            <div className="oc-ob-cover-foot">
+              <small>{modelCards[2].bytes ? bytes(modelCards[2].bytes) : modelCards[2].quantization || "NVFP4"}</small>
+              <span className="oc-ob-cover-pulse" />
+            </div>
           </div>
         )}
-        {step === 6 && <ArrowRight size={14} />}
+        {step === 6 && <ArrowRight size={14} className="oc-ob-bridge-arrow" />}
       </motion.div>
 
       {/* Persistent Tile 3 */}
@@ -572,7 +630,7 @@ function MorphingVisualTheater({
         style={{ zIndex: step === 2 ? 4 : 2 }}
       >
         {step === 2 && (
-          <span className="oc-ob-celestial-icon">
+          <span className="oc-ob-celestial-icon" data-theme={theme}>
             {theme === "dark" ? (
               <Moon size={18} />
             ) : theme === "light" ? (
@@ -582,31 +640,31 @@ function MorphingVisualTheater({
             )}
           </span>
         )}
-        {step === 3 && gpuDisplay[3] && (
-          <div className="oc-ob-die-content">
-            <span className="oc-ob-die-tag">GPU {gpuDisplay[3].index}</span>
-            <strong>
-              {gpuDisplay[3].memory_total_mib
-                ? `${Math.round(gpuDisplay[3].memory_total_mib / 1024)}G`
-                : "GPU"}
-            </strong>
-            <i className="oc-ob-die-dot" />
-          </div>
-        )}
+        {step === 3 && gpuDisplay[3] && <GpuDieInner gpu={gpuDisplay[3]} index={3} />}
+        {step === 4 && <EnginePillarInner index={3} />}
       </motion.div>
 
-      {/* Step 3 Hairline Interconnect Trace */}
+      {/* Step 3 Living Multi-GPU Interconnect Fabric (flowing data packets along hairline rails) */}
       <motion.div
-        className="oc-ob-interconnect-line"
+        className="oc-ob-interconnect-fabric"
         animate={{
           opacity: step === 3 && gpuDisplay.length >= 2 ? 1 : 0,
-          scaleX: step === 3 && gpuDisplay.length >= 2 ? 1 : 0.4,
+          scaleX: step === 3 && gpuDisplay.length >= 2 ? 1 : 0.45,
         }}
         transition={spring}
         aria-hidden="true"
-      />
+      >
+        <div className="oc-ob-fabric-rail">
+          <i className="oc-ob-packet oc-ob-packet-fwd" />
+          <i className="oc-ob-packet oc-ob-packet-rev" />
+        </div>
+        <div className="oc-ob-fabric-rail oc-ob-fabric-rail-b">
+          <i className="oc-ob-packet oc-ob-packet-rev" />
+          <i className="oc-ob-packet oc-ob-packet-fwd" />
+        </div>
+      </motion.div>
 
-      {/* Step 4 Fluid Velocity Curves (Prefill / Decode / MTP4) */}
+      {/* Step 4 Fluid Velocity Curves + Traveling Token Beads */}
       <motion.div
         className="oc-ob-velocity-stage"
         animate={{
@@ -621,25 +679,27 @@ function MorphingVisualTheater({
           <defs>
             <linearGradient id="oc-vel-a" x1="0%" y1="0%" x2="100%" y2="0%">
               <stop offset="0%" stopColor="var(--primary)" stopOpacity="0" />
-              <stop offset="30%" stopColor="var(--primary)" stopOpacity="0.92" />
-              <stop offset="75%" stopColor="#ff9a52" stopOpacity="0.9" />
+              <stop offset="28%" stopColor="var(--primary)" stopOpacity="0.92" />
+              <stop offset="76%" stopColor="#ff9a52" stopOpacity="0.92" />
               <stop offset="100%" stopColor="#ff9a52" stopOpacity="0" />
             </linearGradient>
             <linearGradient id="oc-vel-b" x1="0%" y1="0%" x2="100%" y2="0%">
               <stop offset="0%" stopColor="var(--oc-input-color)" stopOpacity="0" />
-              <stop offset="35%" stopColor="var(--oc-input-color)" stopOpacity="0.82" />
+              <stop offset="34%" stopColor="var(--oc-input-color)" stopOpacity="0.82" />
               <stop offset="80%" stopColor="var(--oc-input-color)" stopOpacity="0.4" />
               <stop offset="100%" stopColor="var(--oc-input-color)" stopOpacity="0" />
             </linearGradient>
           </defs>
           <path
+            id="oc-ob-path-a"
             className="oc-ob-wave-a"
-            d="M 8 66 C 64 66, 94 22, 160 22 C 226 22, 256 66, 312 66"
+            d="M 8 66 C 64 66, 94 20, 160 20 C 226 20, 256 66, 312 66"
             stroke="url(#oc-vel-a)"
-            strokeWidth="3"
+            strokeWidth="2.8"
             strokeLinecap="round"
           />
           <path
+            id="oc-ob-path-b"
             className="oc-ob-wave-b"
             d="M 16 74 C 78 74, 108 38, 168 38 C 228 38, 252 74, 304 74"
             stroke="url(#oc-vel-b)"
@@ -647,13 +707,22 @@ function MorphingVisualTheater({
             strokeLinecap="round"
           />
           <path
-            className="oc-ob-wave-c"
             d="M 28 82 C 92 82, 122 54, 174 54 C 226 54, 248 82, 292 82"
             stroke="currentColor"
-            strokeOpacity="0.22"
-            strokeWidth="1.6"
+            strokeOpacity="0.18"
+            strokeWidth="1.5"
             strokeLinecap="round"
           />
+          {enabled && step === 4 && (
+            <>
+              <circle r="3.6" fill="var(--primary)">
+                <animateMotion dur="2.6s" repeatCount="indefinite" path="M 8 66 C 64 66, 94 20, 160 20 C 226 20, 256 66, 312 66" />
+              </circle>
+              <circle r="2.8" fill="var(--oc-input-color)">
+                <animateMotion dur="3.4s" begin="0.8s" repeatCount="indefinite" path="M 16 74 C 78 74, 108 38, 168 38 C 228 38, 252 74, 304 74" />
+              </circle>
+            </>
+          )}
         </svg>
         <div className="oc-ob-engine-pill">
           <span className="dot" data-ready={hasRuntime} />
@@ -661,7 +730,7 @@ function MorphingVisualTheater({
         </div>
       </motion.div>
 
-      {/* Step 7 Sculpted Precision Vault Ring */}
+      {/* Step 7 Sculpted Precision Vault Ring (Fixed: upright self-drawing SVG checkmark!) */}
       <motion.div
         className="oc-ob-vault-emblem"
         data-locked={vaultLocked}
@@ -672,7 +741,7 @@ function MorphingVisualTheater({
         transition={spring}
         aria-hidden="true"
       >
-        <svg viewBox="0 0 112 112">
+        <svg className="oc-ob-vault-ring-svg" viewBox="0 0 112 112">
           <circle className="track" cx="56" cy="56" r="46" />
           <motion.circle
             className="arc"
@@ -685,18 +754,40 @@ function MorphingVisualTheater({
           />
         </svg>
         <div className="oc-ob-vault-core">
-          {vaultLocked ? <Check size={28} strokeWidth={2.4} /> : <Lock size={25} strokeWidth={1.9} />}
+          {vaultLocked ? (
+            <svg className="oc-ob-check-svg" viewBox="0 0 36 36" fill="none">
+              <motion.path
+                d="M9.5 18.8 L15.4 24.6 L27 12.2"
+                stroke="currentColor"
+                strokeWidth="3.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                initial={enabled ? { pathLength: 0 } : { pathLength: 1 }}
+                animate={{ pathLength: step === 7 ? 1 : 0 }}
+                transition={{ duration: 0.55, delay: 0.14, ease: TEXT_EASE }}
+              />
+            </svg>
+          ) : (
+            <Lock size={26} strokeWidth={1.9} />
+          )}
         </div>
       </motion.div>
 
-      {/* Master 1Cat Studio Emblem (Step 0 & Step 8, smoothly scales into exit) */}
+      {/* Master 1Cat Studio Emblem (Step 0 & Step 8, centered calmly) */}
       <motion.div
         className="oc-ob-master-emblem"
         animate={{
-          opacity: showMasterEmblem ? 1 : 0,
-          scale: launching ? 1.12 : showMasterEmblem ? 1 : 0.72,
+          opacity: showMasterEmblem ? (launchPhase === "reveal" ? 0 : 1) : 0,
+          scale:
+            launchPhase === "gather"
+              ? 1.12
+              : launchPhase === "reveal"
+                ? 0.9
+                : showMasterEmblem
+                  ? 1
+                  : 0.72,
         }}
-        transition={spring}
+        transition={launchPhase === "reveal" ? { duration: 0.36, ease: TEXT_EASE } : spring}
       >
         <img
           src="/onecat.jpg?v=20260907b"
@@ -713,12 +804,14 @@ function MorphingVisualTheater({
 /* -------------------------------------------------------------------------- */
 export function OnboardingExperience({
   replay = false,
-  onLaunchingStart,
+  onPrewarmDestination,
+  onRevealStart,
   onComplete,
   onCancelReplay,
 }: {
   replay?: boolean;
-  onLaunchingStart?: (destination: OnboardingDestination) => void;
+  onPrewarmDestination?: (destination: OnboardingDestination) => void;
+  onRevealStart?: () => void;
   onComplete: (destination: OnboardingDestination) => void;
   onCancelReplay?: () => void;
 }) {
@@ -742,7 +835,7 @@ export function OnboardingExperience({
   const [destination, setDestination] = useState<OnboardingDestination>("/models");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const [launching, setLaunching] = useState(false);
+  const [launchPhase, setLaunchPhase] = useState<LaunchPhase>("idle");
 
   const { data: probe } = useQuery<OnboardingProbe>("/api/onboarding/probe");
 
@@ -854,7 +947,7 @@ export function OnboardingExperience({
   }
 
   async function handleLaunch() {
-    if (submitting || launching) return;
+    if (submitting || launchPhase !== "idle") return;
     setError("");
     setSubmitting(true);
     try {
@@ -872,12 +965,31 @@ export function OnboardingExperience({
           restore_model_on_boot: restoreOnBoot,
         });
       }
-      setLaunching(true);
-      onLaunchingStart?.(destination);
-      const delay = motionEnabled ? 540 : 40;
+
+      if (!motionEnabled) {
+        onPrewarmDestination?.(destination);
+        onRevealStart?.();
+        onComplete(destination);
+        return;
+      }
+
+      // Stage 1 (0–460ms): Gather emblem & dots cleanly while silently pre-navigating
+      // the destination route behind the opaque OOBE layer so React finishes all mounting
+      // BEFORE the reveal starts (zero dropped frames!).
+      setLaunchPhase("gather");
+      window.setTimeout(() => {
+        onPrewarmDestination?.(destination);
+      }, 90);
+
+      // Stage 2 (460–1100ms): Main thread is idle & workspace is painted — fluid GPU reveal!
+      window.setTimeout(() => {
+        setLaunchPhase("reveal");
+        onRevealStart?.();
+      }, 460);
+
       window.setTimeout(() => {
         onComplete(destination);
-      }, delay);
+      }, 1100);
     } catch (err) {
       setError((err as Error).message || t("初始化失败，请重试", "Setup failed"));
       setSubmitting(false);
@@ -888,6 +1000,7 @@ export function OnboardingExperience({
   const passwordReady = replay || (password.length >= 8 && password === confirmPassword);
   const vaultProgress = replay ? 100 : passwordReady ? 100 : score * 30;
   const aura = isDark ? STEP_AURAS_DARK[step] : STEP_AURAS_LIGHT[step];
+  const isGatheringOrRevealing = launchPhase !== "idle";
 
   const primaryLabel =
     step === 0
@@ -900,21 +1013,25 @@ export function OnboardingExperience({
     <motion.div
       className="oc-ob-root"
       animate={
-        launching
-          ? { opacity: 0, scale: 1.05 }
+        launchPhase === "reveal"
+          ? { opacity: 0, scale: 1.04 }
           : { opacity: 1, scale: 1 }
       }
       transition={
         motionEnabled
-          ? { duration: 0.56, ease: TEXT_EASE }
+          ? { duration: 0.62, ease: TEXT_EASE }
           : { duration: 0.08 }
       }
     >
-      {/* Calm museum-grade ambient light field (smooth color shift per step, zero jitter) */}
+      {/* Calm museum-grade ambient light field */}
       <div className="oc-ob-ambient" style={{ background: aura }} aria-hidden="true" />
 
       {/* Minimal top chrome */}
-      <header className="oc-ob-topbar">
+      <motion.header
+        className="oc-ob-topbar"
+        animate={isGatheringOrRevealing ? { opacity: 0, y: -8 } : { opacity: 1, y: 0 }}
+        transition={{ duration: 0.28, ease: TEXT_EASE }}
+      >
         <div className="oc-ob-wordmark">
           <span>1Cat Studio</span>
           {probe?.version && <small>{probe.version}</small>}
@@ -929,9 +1046,9 @@ export function OnboardingExperience({
             <X size={15} />
           </button>
         )}
-      </header>
+      </motion.header>
 
-      {/* Unified Center Column: Persistent Morphing Theater + Minimal Copy + Controls */}
+      {/* Unified Center Column */}
       <main className="oc-ob-center">
         <MorphingVisualTheater
           step={step}
@@ -943,14 +1060,14 @@ export function OnboardingExperience({
           onSelectModel={setFocusedModel}
           vaultProgress={vaultProgress}
           vaultLocked={passwordReady}
-          launching={launching}
+          launchPhase={launchPhase}
           hasRuntime={Boolean(probe?.has_runtime)}
         />
 
         <motion.div
           className="oc-ob-copy-stage"
-          animate={launching ? { opacity: 0, y: 12 } : { opacity: 1, y: 0 }}
-          transition={{ duration: 0.28, ease: TEXT_EASE }}
+          animate={isGatheringOrRevealing ? { opacity: 0, y: 14 } : { opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, ease: TEXT_EASE }}
         >
           <AnimatePresence mode="wait" custom={dir}>
             {step === 0 && (
@@ -1252,10 +1369,10 @@ export function OnboardingExperience({
         </motion.div>
       </main>
 
-      {/* Fixed-Baseline Calm Footer: cursor stays anchored on Continue as you click through! */}
+      {/* Fixed-Baseline Calm Footer */}
       <motion.footer
         className="oc-ob-footer"
-        animate={launching ? { opacity: 0, y: 14 } : { opacity: 1, y: 0 }}
+        animate={isGatheringOrRevealing ? { opacity: 0, y: 14 } : { opacity: 1, y: 0 }}
         transition={{ duration: 0.26, ease: TEXT_EASE }}
       >
         <div className="oc-ob-footer-left">
@@ -1318,7 +1435,7 @@ export function OnboardingExperience({
 }
 
 /* -------------------------------------------------------------------------- */
-/* Clean, Unjanky macOS/iOS Fluid Veil (Zero blur filters, Zero neon rings)   */
+/* Clean, Unjanky macOS/iOS Fluid Veil for Fresh Install Reveal               */
 /* -------------------------------------------------------------------------- */
 export function CeremonialLaunchCurtain({
   active,
@@ -1342,12 +1459,12 @@ export function CeremonialLaunchCurtain({
         <motion.div
           className="oc-ob-veil"
           aria-hidden="true"
-          initial={{ opacity: 0.92 }}
+          initial={{ opacity: 0.96 }}
           animate={{ opacity: 0 }}
           exit={{ opacity: 0 }}
           transition={
             enabled
-              ? { duration: 0.72, ease: TEXT_EASE }
+              ? { duration: 0.7, ease: TEXT_EASE }
               : { duration: 0.08 }
           }
         />

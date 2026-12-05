@@ -258,15 +258,15 @@ export function App() {
         <>
           <motion.div
             className="oc-workspace-reveal"
-            initial={ceremony ? { scale: 0.965, opacity: 0 } : false}
+            initial={ceremony ? { scale: 0.985, y: 12, opacity: 0 } : false}
             animate={
               replayOnboarding && !replayLaunching
-                ? { scale: 0.965, opacity: 0.3 }
-                : { scale: 1, opacity: 1 }
+                ? { scale: 0.985, y: 12, opacity: 0.45 }
+                : { scale: 1, y: 0, opacity: 1 }
             }
             transition={
               ceremony || replayOnboarding || replayLaunching
-                ? { type: "spring", stiffness: 185, damping: 28, mass: 1.0 }
+                ? { duration: 0.62, ease: [0.22, 1, 0.36, 1] }
                 : { duration: 0 }
             }
           >
@@ -288,9 +288,11 @@ export function App() {
                   /* ignore */
                 }
               }}
-              onLaunchingStart={(dest) => {
-                setReplayLaunching(true);
+              onPrewarmDestination={(dest) => {
                 void router.navigate({ to: dest });
+              }}
+              onRevealStart={() => {
+                setReplayLaunching(true);
               }}
               onComplete={() => {
                 setReplayOnboarding(false);
