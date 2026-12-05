@@ -179,6 +179,7 @@ export function App() {
       return false;
     }
   });
+  const [replayLaunching, setReplayLaunching] = useState(false);
   const [ceremony, setCeremony] = useState(false);
   const [pendingDest, setPendingDest] = useState<OnboardingDestination | null>(null);
   useEffect(() => {
@@ -254,54 +255,60 @@ export function App() {
           }}
         />
       ) : data.authenticated ? (
-        replayOnboarding ? (
-          <OnboardingExperience
-            replay
-            onCancelReplay={() => {
-              setReplayOnboarding(false);
-              try {
-                const url = new URL(window.location.href);
-                if (url.searchParams.has("onboarding")) {
-                  url.searchParams.delete("onboarding");
-                  window.history.replaceState({}, "", url.toString());
+        <>
+          <motion.div
+            className="oc-workspace-reveal"
+            initial={ceremony ? { scale: 0.965, opacity: 0 } : false}
+            animate={
+              replayOnboarding && !replayLaunching
+                ? { scale: 0.965, opacity: 0.3 }
+                : { scale: 1, opacity: 1 }
+            }
+            transition={
+              ceremony || replayOnboarding || replayLaunching
+                ? { type: "spring", stiffness: 185, damping: 28, mass: 1.0 }
+                : { duration: 0 }
+            }
+          >
+            <RouterProvider router={router} />
+          </motion.div>
+          {replayOnboarding && (
+            <OnboardingExperience
+              replay
+              onCancelReplay={() => {
+                setReplayLaunching(false);
+                setReplayOnboarding(false);
+                try {
+                  const url = new URL(window.location.href);
+                  if (url.searchParams.has("onboarding")) {
+                    url.searchParams.delete("onboarding");
+                    window.history.replaceState({}, "", url.toString());
+                  }
+                } catch {
+                  /* ignore */
                 }
-              } catch {
-                /* ignore */
-              }
-            }}
-            onComplete={(dest) => {
-              setReplayOnboarding(false);
-              setCeremony(true);
-              try {
-                const url = new URL(window.location.href);
-                if (url.searchParams.has("onboarding")) {
-                  url.searchParams.delete("onboarding");
-                  window.history.replaceState({}, "", url.toString());
+              }}
+              onLaunchingStart={(dest) => {
+                setReplayLaunching(true);
+                void router.navigate({ to: dest });
+              }}
+              onComplete={() => {
+                setReplayOnboarding(false);
+                setReplayLaunching(false);
+                try {
+                  const url = new URL(window.location.href);
+                  if (url.searchParams.has("onboarding")) {
+                    url.searchParams.delete("onboarding");
+                    window.history.replaceState({}, "", url.toString());
+                  }
+                } catch {
+                  /* ignore */
                 }
-              } catch {
-                /* ignore */
-              }
-              void router.navigate({ to: dest });
-            }}
-          />
-        ) : (
-          <>
-            <motion.div
-              className="oc-workspace-reveal"
-              data-ceremony-entering={ceremony ? "true" : "false"}
-              initial={ceremony ? { scale: 0.955, opacity: 0.15 } : false}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={
-                ceremony
-                  ? { type: "spring", stiffness: 220, damping: 26, mass: 0.96, delay: 0.44 }
-                  : { duration: 0 }
-              }
-            >
-              <RouterProvider router={router} />
-            </motion.div>
-            <CeremonialLaunchCurtain active={ceremony} onDone={() => setCeremony(false)} />
-          </>
-        )
+              }}
+            />
+          )}
+          <CeremonialLaunchCurtain active={ceremony} onDone={() => setCeremony(false)} />
+        </>
       ) : (
         <div className="oc-login-screen">
           <motion.form
