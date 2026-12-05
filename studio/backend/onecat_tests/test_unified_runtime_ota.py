@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 import sqlite3
 import tarfile
 import threading
@@ -502,3 +503,16 @@ def test_publish_runtime_catalog_strips_local_build_tag_from_github_tag(tmp_path
     assert entry["tag"] == "v1.6.1"
     assert entry["evidence"] == "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.6.1"
     assert entry["url"].endswith("/releases/download/v1.6.1/" + wheel.name)
+    # ID must match both legacy Studio clients (no '+') and current clients.
+    assert "+" not in entry["id"]
+    assert re.fullmatch(r"mirror-[a-zA-Z0-9._-]+-[a-f0-9]{12}", entry["id"])
+    assert runtimes.VALID_RUNTIME_RELEASE_ID.fullmatch(entry["id"])
+
+
+def test_runtime_release_id_validator_accepts_pep440_local_and_rejects_traversal():
+    assert runtimes.VALID_RUNTIME_RELEASE_ID.fullmatch("mirror-1.6.1-cu128-d6e3ffd146da")
+    assert runtimes.VALID_RUNTIME_RELEASE_ID.fullmatch("mirror-1.6.1+cu128-d6e3ffd146da")
+    assert runtimes.VALID_RUNTIME_RELEASE_ID.fullmatch("1cat-vllm-1.6.1+cu128")
+    assert runtimes.VALID_RUNTIME_RELEASE_ID.fullmatch("github-123456-0123456789ab")
+    assert not runtimes.VALID_RUNTIME_RELEASE_ID.fullmatch("mirror-../escape-0123456789ab")
+    assert not runtimes.VALID_RUNTIME_RELEASE_ID.fullmatch("mirror-1.6.1/bad-0123456789ab")

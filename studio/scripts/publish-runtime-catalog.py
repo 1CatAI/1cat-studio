@@ -8,6 +8,7 @@ import argparse
 import base64
 import hashlib
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -40,6 +41,7 @@ def build_entry(
     size = wheel_path.stat().st_size
     clean_version = version.removeprefix("v")
     tag_version = clean_version.split("+", 1)[0]
+    safe_id_version = re.sub(r"[^a-zA-Z0-9._-]+", "-", clean_version).strip("-") or tag_version
     tag = "v" + tag_version
     official_url = f"https://github.com/1CatAI/1Cat-vLLM/releases/download/{tag}/{name}"
     mirror_url = mirror_base_url.rstrip("/") + "/" + name
@@ -60,7 +62,7 @@ def build_entry(
     if extra_mirrors:
         asset_entry["mirror_urls"] = extra_mirrors
     return {
-        "id": f"mirror-{clean_version}-{identity}",
+        "id": f"mirror-{safe_id_version}-{identity}",
         "version": clean_version,
         "tag": tag,
         "title": f"1Cat-vLLM {clean_version}",

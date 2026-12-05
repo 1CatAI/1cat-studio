@@ -557,6 +557,11 @@ def run_pip_with_mirrors(
         raise last_error
 
 
+VALID_RUNTIME_RELEASE_ID = re.compile(
+    r"(?:github-\d+-[a-f0-9]{12}|mirror-[a-zA-Z0-9._+-]+-[a-f0-9]{12}|1cat-vllm-[\d.]+(?:\+[a-zA-Z0-9._-]+)?)"
+)
+
+
 def install(job: Job):
     from . import gpu, runtime_releases
 
@@ -568,10 +573,7 @@ def install(job: Job):
     problems = runtime_releases.availability(release, gpu.snapshot()["gpus"])
     if problems:
         raise ValueError("; ".join(problems))
-    if not re.fullmatch(
-        r"(?:github-\d+-[a-f0-9]{12}|mirror-[a-zA-Z0-9._-]+-[a-f0-9]{12}|1cat-vllm-[\d.]+)",
-        release["id"],
-    ):
+    if not VALID_RUNTIME_RELEASE_ID.fullmatch(release["id"]):
         raise ValueError("Invalid runtime identifier")
     root = state_root() / "runtimes"
     root.mkdir(exist_ok=True)
