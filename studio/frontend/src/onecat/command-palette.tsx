@@ -23,7 +23,7 @@ import { toast } from "sonner";
 import { mutation, useQuery, type Profile, type Thread } from "./api";
 import { useText } from "./common";
 import { applyTheme } from "./settings-page";
-import { modelLabel } from "./model-label";
+import { formatContextLen, modelLabel } from "./model-label";
 
 type CommandItem = {
   id: string;
@@ -219,7 +219,7 @@ export function CommandPalette({
         id: `profile-${prof.id}`,
         group: modelGroup,
         title: modelLabel(prof),
-        subtitle: `TP${prof.tensor_parallel_size} · ${Math.round((prof.max_model_len || 32768) / 1024)}K`,
+        subtitle: `TP${prof.tensor_parallel_size} · ${formatContextLen(prof.max_model_len || 32768)}`,
         keywords: `${prof.name} ${prof.served_model_name || ""} model load 切换模型`,
         icon: <Boxes size={16} />,
         run: async () => {

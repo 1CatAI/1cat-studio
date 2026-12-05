@@ -381,3 +381,118 @@ def test_qwen4_official_sampling_switches_with_thinking_mode(tmp_path):
 
     # Unknown model family returns empty dict so vLLM uses its own generation_config.json
     assert model_controls.sampling_for_request({"extra_args": []}, {"enable_thinking": False}) == {}
+
+
+def test_flash_next_nvfp4_present_in_supported_catalog():
+    items = catalog.supported()["items"]
+    by_id = {item["id"]: item for item in items}
+    assert "RadixArk/Qwen3.8-Flash-Next-NVFP4" in by_id
+    assert by_id["RadixArk/Qwen3.8-Flash-Next-NVFP4"]["downloadable"] is True
+    assert by_id["RadixArk/Qwen4-35B-A3B-NVFP4"]["max_context"] == 1048576
+    assert by_id["Qwen/Qwen4-35B-A3B-FP8"]["max_context"] == 1048576
+
+
+def test_qwen4_1m_launch_override_auto_int8_and_local_vision_and_extras(client, tmp_path, monkeypatch):
+    model_dir = tmp_path / "Qwen4-35B-A3B-NVFP4"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "architectures": ["Qwen4MoeForConditionalGeneration"],
+                "model_type": "qwen4_moe",
+                "vision_config": {"depth": 24, "hidden_size": 1152},
+                "text_config": {
+                    "model_type": "qwen4_moe_text",
+                    "hidden_size": 2048,
+                    "num_hidden_layers": 40,
+                    "num_key_value_heads": 2,
+                    "head_dim": 256,
+                    "layer_types": ["linear_attention"] * 30 + ["full_attention"] * 10,
+                    "vocab_size": 248320,
+                    "max_position_embeddings": 1048576,
+                    "ple_layer_ids": [0, 1],
+                    "ngram_vocab_size_base": 40000000,
+                    "ngram_embedding_dim": 256,
+                },
+            }
+        )
+    )
+    (model_dir / "model-00001-of-00001.safetensors").write_bytes(b"0")
+    rt = {
+        "id": "rt-161-1m",
+        "name": "1Cat-vLLM 1.6.1",
+        "python_path": "/usr/bin/python3",
+        "validated": True,
+        "capabilities": {
+            "distribution_version": "1.6.1+cu128",
+            "distributions": {"1cat-vllm": "1.6.1+cu128"},
+            "ple_offload": True,
+            "studio_bridge": {"zero_env_auto_profile": True},
+        },
+    }
+    db.put("runtimes", rt["id"], rt)
+    caps = catalog.capabilities(str(model_dir), rt["id"])
+    assert caps["max_context"] == 1048576
+    assert caps["vision"] is True
+    assert caps["max_images"] == 4
+    rec_extras = (caps.get("recommended") or {}).get("extra_args") or []
+    assert "--reasoning-parser" in rec_extras and "qwen3" in rec_extras
+    assert "--mamba-ssm-cache-dtype" in rec_extras and "float32" in rec_extras
+    assert "--trust-remote-code" in rec_extras
+
+    model_id = "m-q4-1m"
+    db.put(
+        "models",
+        model_id,
+        {
+            "id": model_id,
+            "name": "Qwen4-35B-A3B-NVFP4",
+            "path": str(model_dir),
+            "role": "target",
+            "max_context": 1048576,
+        },
+    )
+    # 4x24GB GPUs: FP16 KV at 1M is tight (1.2x), INT8 KV makes 1M ok (2.3x)
+    gpus_24 = [
+        {
+            "index": i,
+            "uuid": f"GPU-00000000-0000-0000-0000-00000000001{i}",
+            "memory_total_mib": 24576,
+            "compute_capability": [7, 0],
+        }
+        for i in range(4)
+    ]
+    monkeypatch.setattr(catalog.gpu, "snapshot", lambda: {"gpus": gpus_24})
+    monkeypatch.setattr(
+        engine,
+        "preflight_profile",
+        lambda *_a, **_kw: {
+            "supported": True,
+            "auto_profile": {"applied_defaults": {"kv_cache_dtype": "float16", "max_num_seqs": 8}},
+        },
+    )
+    monkeypatch.setattr(
+        vram,
+        "_local_model_spec",
+        lambda _path: {
+            "weight_bytes": 46_900_000_000,
+            "offloaded_weight_bytes": 20_523_000_000,
+            "full_attn_layers": 10,
+            "linear_attn_layers": 30,
+            "num_kv_heads": 2,
+            "head_dim": 256,
+            "mamba_bytes_per_seq_total": int(120 * 1024 * 1024),
+            "model_type": "qwen4_moe",
+            "source": "mock",
+        },
+    )
+    prof = catalog.create_auto_profile(model_id, runtime_id=rt["id"], max_model_len=1048576)
+    assert prof["max_model_len"] == 1048576
+    assert prof["auto_profile"] is False
+    assert prof["vision_enabled"] is True
+    assert prof["kv_cache_dtype"] == "int8_per_token_head"
+    argv = engine.build_argv(prof, rt, 8000, None)
+    assert "--max-model-len" in argv and "1048576" in argv
+    assert "--kv-cache-dtype" in argv and "int8_per_token_head" in argv
+    assert "--reasoning-parser" in argv and "qwen3" in argv
+

@@ -206,6 +206,7 @@
         "https://www.modelscope.cn/models/RadixArk/Qwen4-35B-A3B-NVFP4"
       ],
       "tool_parser": "qwen3_coder",
+      "max_context": 1048576,
       "vision": true,
       "vision_reason": "",
       "max_images": 4,
@@ -553,6 +554,7 @@
         "https://github.com/1CatAI/1Cat-vLLM/pull/1730"
       ],
       "tool_parser": "qwen3_coder",
+      "max_context": 1048576,
       "vision": true,
       "vision_reason": "",
       "max_images": 4,
@@ -13964,6 +13966,24 @@
         "多模态 / Vision"
       ],
       "note": "通义千问官方 Qwen3.8-Flash-Next FP8 旗舰 QSA MoE 模型，适合多卡 32GB/8卡部署。"
+    },
+    {
+      "id": "RadixArk/Qwen3.8-Flash-Next-NVFP4",
+      "name": "Qwen3.8-Flash-Next · NVFP4",
+      "family": "Qwen3.8",
+      "quantization": "NVFP4",
+      "level": "validated",
+      "catalog_id": "RadixArk/Qwen3.8-Flash-Next-NVFP4",
+      "evidence": [
+        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5"
+      ],
+      "runtime": "1.5.5",
+      "hardware": "4 × V100 32 GB · TP4 / PP1",
+      "features": [
+        "基础推理 / Base inference",
+        "MTP"
+      ],
+      "note": "RadixArk 量化版 Qwen3.8-Flash-Next NVFP4（4×V100 32GB 可直接运行，含 PLE N-gram 卸载与 MTP 加速）。"
     },
     {
       "id": "cyankiwi/Qwen3.8-Flash-Next-AWQ-INT4",

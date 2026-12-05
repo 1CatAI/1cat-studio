@@ -324,6 +324,11 @@ def supported():
             from .models import incomplete_download_bytes
 
             incomplete_bytes = incomplete_download_bytes(checkpoint["id"])
+        max_context = (
+            (model.get("max_context") if model else None)
+            or (checkpoint.get("max_context") if checkpoint else None)
+            or (1048576 if checkpoint and checkpoint.get("id") in QWEN4_35B_MODEL_IDS else None)
+        )
         result.append(
             {
                 **item,
@@ -331,6 +336,7 @@ def supported():
                 "compatible": bool(checkpoint) and not reasons,
                 "fits_vram": fits_vram,
                 "vram_estimate": vram_estimate,
+                "max_context": max_context,
                 "reasons": reasons,
                 "recommendations": notes,
                 "bytes": weight_bytes,
@@ -513,7 +519,114 @@ def launch_defaults(repo, model_id=None, *, devices=None):
     }
 
 
-def create_auto_profile(model_id, *, runtime_id=None, tensor_parallel_size=None, gpu_uuids=None):
+def _merge_extra_args(existing: list[str] | None, additions: list[str] | None) -> list[str]:
+    merged = [str(a) for a in (existing or [])]
+    if not additions:
+        return merged
+    present = {token.split("=", 1)[0] for token in merged if token.startswith("--")}
+    i = 0
+    items = [str(a) for a in additions]
+    while i < len(items):
+        tok = items[i]
+        if tok.startswith("--"):
+            flag = tok.split("=", 1)[0]
+            has_val = "=" not in tok and i + 1 < len(items) and not items[i + 1].startswith("--")
+            if flag not in present:
+                merged.append(tok)
+                if has_val:
+                    merged.append(items[i + 1])
+                present.add(flag)
+            i += 2 if has_val else 1
+        else:
+            if tok not in merged:
+                merged.append(tok)
+            i += 1
+    return merged
+
+
+def _apply_launch_overrides(
+    profile: dict,
+    caps: dict,
+    selected: list[dict],
+    *,
+    max_model_len: int | None = None,
+    ple_offload: str | None = None,
+) -> dict:
+    changed = False
+    if ple_offload is not None:
+        ple = str(ple_offload).strip().lower()
+        if ple in {"auto", "ram", "disk"} and profile.get("ple_offload") != ple:
+            profile["ple_offload"] = ple
+            changed = True
+    if max_model_len is not None:
+        req_len = max(512, int(max_model_len))
+        model_max = caps.get("max_context")
+        if isinstance(model_max, int) and model_max >= 512:
+            req_len = min(req_len, model_max)
+        if profile.get("max_model_len") != req_len or profile.get("auto_profile"):
+            profile["max_model_len"] = req_len
+            # Explicitly switching context length disables zero-env auto_profile so
+            # build_argv passes --max-model-len directly to vLLM.
+            profile["auto_profile"] = False
+            rec_extras = (caps.get("recommended") or {}).get("extra_args")
+            if rec_extras:
+                profile["extra_args"] = _merge_extra_args(profile.get("extra_args"), rec_extras)
+            changed = True
+        # When launching with 512K / 1M ultra-long context, automatically upgrade KV cache
+        # to INT8 if FP16/auto would be tight or overflow while INT8 fits cleanly.
+        if (
+            req_len >= 524288
+            and caps.get("int8_kv_available")
+            and profile.get("kv_cache_dtype") != "int8_per_token_head"
+            and selected
+        ):
+            from .vram import estimate_vram
+
+            cur_est = estimate_vram(
+                model_path=profile.get("model_path"),
+                catalog_id=profile.get("catalog_id"),
+                devices=selected,
+                tensor_parallel_size=int(profile.get("tensor_parallel_size") or len(selected)),
+                max_model_len=req_len,
+                max_num_seqs=int(profile.get("max_num_seqs") or 4),
+                kv_cache_dtype=str(profile.get("kv_cache_dtype") or "auto"),
+                gpu_memory_utilization=float(profile.get("gpu_memory_utilization") or 0.85),
+                speculative_config=profile.get("speculative_config"),
+                ple_offload=str(profile.get("ple_offload") or "auto"),
+            )
+            if cur_est.get("status") != "ok":
+                int8_est = estimate_vram(
+                    model_path=profile.get("model_path"),
+                    catalog_id=profile.get("catalog_id"),
+                    devices=selected,
+                    tensor_parallel_size=int(profile.get("tensor_parallel_size") or len(selected)),
+                    max_model_len=req_len,
+                    max_num_seqs=int(profile.get("max_num_seqs") or 4),
+                    kv_cache_dtype="int8_per_token_head",
+                    gpu_memory_utilization=float(profile.get("gpu_memory_utilization") or 0.85),
+                    speculative_config=profile.get("speculative_config"),
+                    ple_offload=str(profile.get("ple_offload") or "auto"),
+                )
+                if int8_est.get("status") == "ok" or (
+                    float(int8_est.get("full_context_slots") or 0)
+                    > float(cur_est.get("full_context_slots") or 0)
+                ):
+                    profile["kv_cache_dtype"] = "int8_per_token_head"
+                    changed = True
+    if changed:
+        db.put("profiles", profile["id"], profile)
+    return profile
+
+
+def create_auto_profile(
+    model_id,
+    *,
+    runtime_id=None,
+    tensor_parallel_size=None,
+    gpu_uuids=None,
+    max_model_len=None,
+    ple_offload=None,
+):
     """Create a zero-config launch profile powered by 1Cat-vLLM auto-profile."""
     from .schemas import Profile
 
@@ -621,9 +734,12 @@ def create_auto_profile(model_id, *, runtime_id=None, tensor_parallel_size=None,
         if tool_parser and not existing.get("tool_calling"):
             patch["tool_calling"] = True
             patch["tool_parser"] = tool_parser
+        if caps.get("vision") and not existing.get("vision_enabled") and existing.get("source") == "auto-default":
+            patch["vision_enabled"] = True
+            patch["max_images"] = int(caps.get("max_images") or 4)
         if preflight_max_len and existing.get("max_model_len") == 32768:
             patch["max_model_len"] = preflight_max_len
-        elif existing.get("max_model_len", 0) > 262144 and not preflight_max_len:
+        elif existing.get("max_model_len", 0) > 262144 and not preflight_max_len and max_model_len is None:
             patch["max_model_len"] = fallback_max_len
         if preflight_kv and existing.get("kv_cache_dtype") in {"", "auto"}:
             patch["kv_cache_dtype"] = preflight_kv
@@ -636,12 +752,21 @@ def create_auto_profile(model_id, *, runtime_id=None, tensor_parallel_size=None,
         if patch:
             existing = {**existing, **patch}
             db.put("profiles", existing["id"], existing)
-        return existing
+        return _apply_launch_overrides(
+            existing,
+            caps,
+            selected,
+            max_model_len=max_model_len,
+            ple_offload=ple_offload,
+        )
     profile_kwargs = {}
     if preflight_batched:
         profile_kwargs["max_num_batched_tokens"] = preflight_batched
     if preflight_seqs:
         profile_kwargs["max_num_seqs"] = preflight_seqs
+    rec_extras = (caps.get("recommended") or {}).get("extra_args")
+    if rec_extras:
+        profile_kwargs["extra_args"] = list(rec_extras)
     profile = Profile(
         id=profile_id,
         name=model["name"] + " · 自动配置",
@@ -657,6 +782,8 @@ def create_auto_profile(model_id, *, runtime_id=None, tensor_parallel_size=None,
         speculative_config=preflight_spec,
         tool_calling=bool(tool_parser),
         tool_parser=tool_parser,
+        vision_enabled=bool(caps.get("vision")),
+        max_images=int(caps.get("max_images") or 4),
         auto_profile=has_zero_env,
         source="auto-default",
         **profile_kwargs,
@@ -664,10 +791,16 @@ def create_auto_profile(model_id, *, runtime_id=None, tensor_parallel_size=None,
     db.put("profiles", profile_id, profile)
     if not model.get("default_profile_id"):
         db.patch("models", model_id, {"default_profile_id": profile_id})
-    return profile
+    return _apply_launch_overrides(
+        profile,
+        caps,
+        selected,
+        max_model_len=max_model_len,
+        ple_offload=ple_offload,
+    )
 
 
-def create_default_profile(model_id):
+def create_default_profile(model_id, *, max_model_len=None, ple_offload=None):
     from .schemas import Profile
 
     model = db.get("models", model_id, {})
@@ -681,7 +814,11 @@ def create_default_profile(model_id):
             )
         ]
         if validated and model.get("path"):
-            return create_auto_profile(model_id)
+            return create_auto_profile(
+                model_id,
+                max_model_len=max_model_len,
+                ple_offload=ple_offload,
+            )
         raise ValueError("This local model has no verified default launch recipe")
     defaults = launch_defaults(model["catalog_id"], model_id)
     if not defaults["can_create"]:
@@ -708,6 +845,16 @@ def create_default_profile(model_id):
     if existing:
         # Repeated downloads/visits must preserve the user's edits to this preset.
         validate_features(existing)
+        if max_model_len is not None or ple_offload is not None:
+            caps = capabilities(existing["model_path"], existing["runtime_id"])
+            selected = gpu.selected_devices(existing.get("gpu_uuids") or [])
+            return _apply_launch_overrides(
+                existing,
+                caps,
+                selected,
+                max_model_len=max_model_len,
+                ple_offload=ple_offload,
+            )
         return existing
     if db.get("profiles", id):
         # An edited preset may now target a different model. Never launch it from
@@ -715,6 +862,16 @@ def create_default_profile(model_id):
         id = db.uid()
     profile["id"] = id
     db.put("profiles", id, profile)
+    if max_model_len is not None or ple_offload is not None:
+        caps = capabilities(profile["model_path"], profile["runtime_id"])
+        selected = gpu.selected_devices(profile.get("gpu_uuids") or [])
+        return _apply_launch_overrides(
+            profile,
+            caps,
+            selected,
+            max_model_len=max_model_len,
+            ple_offload=ple_offload,
+        )
     return profile
 
 
@@ -974,8 +1131,10 @@ def capabilities(path, runtime_id):
     ple_offload_supported = _runtime_supports_ple_offload(
         runtime, (runtime.get("capabilities") or {}).get("serve_flags")
     )
+    max_context = _model_max_context(path, verified_item)
     return {
         **details,
+        "max_context": max_context,
         "default_kv_cache_dtype": preferred or "auto",
         "int8_kv_available": int8,
         "has_ple_ngram": has_ple_ngram,
@@ -1077,10 +1236,12 @@ def _model_capabilities(path, runtime_id, runtime):
                 )
                 return result
     inferred_parser = _infer_local_tool_parser(folder, runtime)
+    inferred_vision, inferred_max_images = _infer_local_vision(folder, runtime)
+    inferred_extras = _infer_local_qwen4_extra_args(folder, runtime)
     return {
         "verified": False,
-        "vision": False,
-        "max_images": 0,
+        "vision": inferred_vision,
+        "max_images": inferred_max_images,
         "tool_parser": inferred_parser,
         "tool_reason": (
             ""
@@ -1093,15 +1254,86 @@ def _model_capabilities(path, runtime_id, runtime):
         "accelerators": [],
         "mtp_token_options": [],
         "vision_reason": (
-            "当前检查点与运行环境尚未验证图片输入 / "
-            "Image input is not validated for this checkpoint and runtime"
+            ""
+            if inferred_vision
+            else (
+                "当前检查点与运行环境尚未验证图片输入 / "
+                "Image input is not validated for this checkpoint and runtime"
+            )
         ),
         "reason": (
             "尚无此检查点与运行环境的验证记录 / "
             "No validation for this checkpoint and runtime"
         ),
-        "recommended": {},
+        "recommended": {"extra_args": inferred_extras} if inferred_extras else {},
     }
+
+
+def _model_max_context(path: str | None, verified_item: dict | None = None) -> int | None:
+    if path:
+        cfg_path = Path(path).expanduser() / "config.json"
+        if cfg_path.is_file():
+            try:
+                cfg = json.loads(cfg_path.read_text())
+                text = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
+                raw = cfg.get("max_position_embeddings") or text.get("max_position_embeddings")
+                if isinstance(raw, int) and raw >= 512:
+                    return raw
+            except (OSError, ValueError, AttributeError):
+                pass
+    if verified_item:
+        if isinstance(verified_item.get("max_context"), int) and verified_item["max_context"] >= 512:
+            return int(verified_item["max_context"])
+        if verified_item.get("id") in QWEN4_35B_MODEL_IDS:
+            return 1048576
+    return None
+
+
+def _infer_local_vision(folder: Path, runtime: dict) -> tuple[bool, int]:
+    """Detect native multimodal vision support on locally imported checkpoints."""
+    cfg_path = folder / "config.json"
+    if not cfg_path.is_file():
+        return False, 0
+    try:
+        cfg = json.loads(cfg_path.read_text())
+    except (OSError, ValueError):
+        return False, 0
+    if not isinstance(cfg.get("vision_config"), dict):
+        return False, 0
+    archs = {str(a).lower() for a in (cfg.get("architectures") or [])}
+    supported_vl = {
+        "qwen4moeforconditionalgeneration",
+        "qwen4expforconditionalgeneration",
+        "qwen3_5forconditionalgeneration",
+        "qwen3_5moeforconditionalgeneration",
+        "qwen3vlforconditionalgeneration",
+        "qwen2_5_vlforconditionalgeneration",
+    }
+    if archs & supported_vl:
+        return True, 4
+    return False, 0
+
+
+def _infer_local_qwen4_extra_args(folder: Path, runtime: dict) -> list[str]:
+    """Ensure locally imported Qwen4 checkpoints keep required parser/SSM/remote-code flags."""
+    cfg_path = folder / "config.json"
+    if not cfg_path.is_file():
+        return []
+    try:
+        cfg = json.loads(cfg_path.read_text())
+    except (OSError, ValueError):
+        return []
+    text = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
+    model_type = str(text.get("model_type") or cfg.get("model_type") or "").lower()
+    if model_type in {"qwen4_moe", "qwen4_moe_text", "qwen4_exp", "qwen4_exp_text"}:
+        return [
+            "--trust-remote-code",
+            "--mamba-ssm-cache-dtype",
+            "float32",
+            "--reasoning-parser",
+            "qwen3",
+        ]
+    return []
 
 
 def _infer_local_tool_parser(folder: Path, runtime: dict) -> str | None:

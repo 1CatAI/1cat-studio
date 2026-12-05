@@ -1,6 +1,6 @@
 import { Segments, useInterfaceMotion } from "./motion";
 import { useBrowserState } from "./browser-state";
-import { modelLabel, accelerationLabel, adaptiveMtp } from "./model-label";
+import { modelLabel, accelerationLabel, adaptiveMtp, formatContextLen } from "./model-label";
 import { SupportedModels, DeleteModelModal, modelDefaults, type DeleteModelTarget } from "./supported-models";
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -74,7 +74,7 @@ export function newProfile(model: Model, runtimeId: string): Profile {
     dtype: "half",
     quantization: null,
     kv_cache_dtype: "",
-    max_model_len: model.max_context || 32768,
+    max_model_len: Math.min(model.max_context || 32768, 262144),
     max_num_batched_tokens: 4096,
     max_num_seqs: 4,
     gpu_memory_utilization: 0.8,
@@ -188,6 +188,7 @@ export function ProfileEditor({
     draft_speculative_config?: Record<string, unknown>;
     draft_bytes?: number | null;
     draft_job_id?: string | null;
+    max_context?: number | null;
     has_ple_ngram?: boolean;
     ple_ngram_bytes?: number;
     ple_offload_supported?: boolean;
@@ -392,8 +393,25 @@ export function ProfileEditor({
     ?? (caps?.ple_ngram_bytes ? caps.ple_ngram_bytes / 1024 ** 3 : 0);
   const hostAvailGb = vramEstimate?.host_ram_available_gb || caps?.host_ram_available_gb || 0;
   const activeProfile = activeEngine?.profile_id === p.id ? activeEngine?.profile : undefined;
+  const matchedModel = localModels?.items.find((m) => m.path === p.model_path);
+  const modelMaxContext = caps?.max_context || matchedModel?.max_context || 262144;
+  const contextPresets = [
+    32768,
+    65536,
+    131072,
+    262144,
+    ...(modelMaxContext >= 524288 || p.max_model_len >= 524288 ? [524288] : []),
+    ...(modelMaxContext >= 1048576 || p.max_model_len >= 1048576 ? [1048576] : []),
+  ];
+  const effectiveKv = p.kv_cache_dtype || caps?.default_kv_cache_dtype || "auto";
+  const suggestInt8ForLongCtx =
+    p.max_model_len >= 524288 &&
+    !!caps?.int8_kv_available &&
+    effectiveKv !== "int8_per_token_head" &&
+    !!vramEstimate &&
+    vramEstimate.status !== "ok";
   const changed = activeProfile ? [
-    [t("上下文", "Context"), `${activeProfile.max_model_len / 1024}K`, `${p.max_model_len / 1024}K`],
+    [t("上下文", "Context"), formatContextLen(activeProfile.max_model_len), formatContextLen(p.max_model_len)],
     [t("加速", "Acceleration"), accelerationLabel(activeProfile) || t("关闭", "Off"),
       accelerationLabel({ speculative_config: specValue }) || t("关闭", "Off")],
     ...(hasPleNgram ? [[
@@ -409,7 +427,8 @@ export function ProfileEditor({
         ...p, dtype: undefined, kv_cache_dtype: p.kv_cache_dtype || undefined, ple_offload: pleMode, speculative_config: specOverride === null ? undefined : wantsDraft ? { ...specValue, model: draftPath } : spec.trim() ? JSON.parse(spec) : null,
         extra_args: JSON.parse(extras), default_sampling: { ...p.default_sampling, max_tokens: null },
         max_num_batched_tokens: undefined, attention_backend: undefined, quantization: undefined,
-        tool_calling: undefined, tool_parser: undefined, vision_enabled: undefined,
+        tool_calling: undefined, tool_parser: undefined,
+        vision_enabled: caps?.vision ? !!p.vision_enabled : undefined,
         enable_prefix_caching: undefined, enforce_eager: undefined,
         hardware_profile: hardware.trim() ? JSON.parse(hardware) : null,
       });
@@ -487,9 +506,10 @@ export function ProfileEditor({
             value={p.max_model_len}
             onChange={(v) => set("max_model_len", v)}
             min={512}
+            max={Math.max(modelMaxContext, p.max_model_len || 262144)}
           />
           <div className="oc-ctx-pills" role="group" aria-label={t("上下文预设", "Context presets")}>
-            {[32768, 65536, 131072, 262144].map((ctx) => (
+            {contextPresets.map((ctx) => (
               <button
                 key={ctx}
                 type="button"
@@ -497,10 +517,28 @@ export function ProfileEditor({
                 aria-pressed={p.max_model_len === ctx}
                 onClick={() => set("max_model_len", ctx)}
               >
-                {ctx / 1024}K
+                {formatContextLen(ctx)}
               </button>
             ))}
           </div>
+          {suggestInt8ForLongCtx && (
+            <div className="oc-ctx-hint">
+              <span>
+                {t(
+                  `${formatContextLen(p.max_model_len)} 上下文在当前 KV 精度下显存偏紧，开启 INT8 KV Cache 可使容量翻倍。`,
+                  `${formatContextLen(p.max_model_len)} context is tight with current KV dtype; INT8 KV Cache doubles capacity.`,
+                )}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => set("kv_cache_dtype", "int8_per_token_head")}
+              >
+                {t("切换 INT8 KV", "Switch to INT8 KV")}
+              </Button>
+            </div>
+          )}
         </div>
         <div className="oc-field oc-concurrency-presets">
           <span className="oc-field-label">{t("服务并发", "Concurrency")}</span>
@@ -684,6 +722,40 @@ export function ProfileEditor({
                   )}
                 </p>
               )}
+            </Field>
+          )}
+          {caps?.vision && (
+            <Field
+              label={t("多模态图片输入", "Multimodal image input")}
+              hint={t(
+                "开启后可在聊天中发送图片；仅纯文本推理时可关闭以节省显存。",
+                "Enable image input in chat; turn off for text-only inference to save VRAM.",
+              )}
+            >
+              <Segments
+                className="oc-segments"
+                role="radiogroup"
+                aria-label={t("多模态图片输入", "Multimodal image input")}
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!!p.vision_enabled}
+                  tabIndex={p.vision_enabled ? 0 : -1}
+                  onClick={() => set("vision_enabled", true)}
+                >
+                  {t("开启", "On")}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!p.vision_enabled}
+                  tabIndex={!p.vision_enabled ? 0 : -1}
+                  onClick={() => set("vision_enabled", false)}
+                >
+                  {t("关闭（省显存）", "Off (save VRAM)")}
+                </button>
+              </Segments>
             </Field>
           )}
       </div>
@@ -884,7 +956,8 @@ export function ModelsPage() {
     [path, setPath] = useState(""),
     [editor, setEditor] = useState<Profile | null>(null),
     [command, setCommand] = useState(""),
-    [deleteTarget, setDeleteTarget] = useState<DeleteModelTarget | null>(null);
+    [deleteTarget, setDeleteTarget] = useState<DeleteModelTarget | null>(null),
+    [launchCtx, setLaunchCtx] = useState<Record<string, number>>({});
   const [tab, setTab] = useBrowserState("onecat:models-tab", "supported");
   return (
     <Page
@@ -951,6 +1024,9 @@ export function ModelsPage() {
                   <p className="oc-muted oc-path">{m.path}</p>
                   <div className="oc-card-meta">
                     <span>{bytes(m.bytes)}</span>
+                    {(m.max_context || 0) >= 524288 && (
+                      <span>{formatContextLen(m.max_context)} {t("上下文", "context")}</span>
+                    )}
                     <span>
                       {m.role === "draft"
                         ? t("配套草稿", "Companion draft")
@@ -966,6 +1042,27 @@ export function ModelsPage() {
                                 )}
                     </span>
                   </div>
+                  {!isRunning && !isStarting && m.role !== "draft" && (m.max_context || 0) >= 524288 && (
+                    <div className="oc-launch-ctx" role="group" aria-label={t("启动上下文长度", "Launch context length")}>
+                      <span className="oc-muted">{t("启动上下文", "Context")}</span>
+                      <div className="oc-ctx-pills">
+                        {[262144, 524288, ...((m.max_context || 0) >= 1048576 ? [1048576] : [])].map((ctx) => {
+                          const chosen = launchCtx[m.id] ?? 262144;
+                          return (
+                            <button
+                              key={ctx}
+                              type="button"
+                              className="oc-ctx-pill"
+                              aria-pressed={chosen === ctx}
+                              onClick={() => setLaunchCtx((prev) => ({ ...prev, [m.id]: ctx }))}
+                            >
+                              {formatContextLen(ctx)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                   <div className="oc-actions">
                     {isRunning ? (
                       <Button asChild>
@@ -974,11 +1071,20 @@ export function ModelsPage() {
                     ) : (
                       <Action
                         disabled={!hasValidatedRuntime || m.role === "draft" || !!engine?.maintenance}
-                        run={() => mutation("/api/profiles/quick-launch", { model_id: m.id, start: true })}
+                        run={() => {
+                          const selectedCtx = launchCtx[m.id];
+                          return mutation("/api/profiles/quick-launch", {
+                            model_id: m.id,
+                            ...(selectedCtx ? { max_model_len: selectedCtx } : {}),
+                            start: true,
+                          });
+                        }}
                         success={t("正在按本机硬件自动配置并启动模型", "Auto-configuring and starting model")}
                       >
                         <Play />
-                        {t("一键自动启动", "Auto-launch")}
+                        {launchCtx[m.id] && launchCtx[m.id] !== 262144
+                          ? t(`以 ${formatContextLen(launchCtx[m.id])} 启动`, `Launch (${formatContextLen(launchCtx[m.id])})`)
+                          : t("一键自动启动", "Auto-launch")}
                       </Action>
                     )}
                     <Action
@@ -1083,9 +1189,14 @@ export function ModelsPage() {
                     <h2>{p.name || modelLabel(p)}</h2>
                     <p className="oc-muted">
                       {p.served_model_name} ·{" "}
+                      {formatContextLen(p.max_model_len)} ·{" "}
                       {accelerationLabel(p) || t("基础推理", "Target only")}
+                      {p.ple_offload && p.ple_offload !== "auto"
+                        ? ` · PLE ${p.ple_offload === "disk" ? t("硬盘", "Disk") : t("内存", "RAM")}`
+                        : ""}
                       {p.auto_profile ? ` · ${t("自动调优", "Auto-tuned")}` : ""}
                       {p.tool_calling ? ` · ${t("工具调用", "Tools")}` : ""}
+                      {p.vision_enabled ? ` · ${t("多模态", "Vision")}` : ""}
                     </p>
                     {settings?.autostart_profile === p.id && (
                       <p className="oc-status-good">{t("已选为开机加载预设", "Selected for boot loading")}</p>

@@ -11,6 +11,7 @@ import { useQuery, mutation, api, type Profile, type Job, type Engine, type Mode
 import { Action, Empty, ErrorNotice, Modal, bytes, useText } from "./common";
 import { DownloadProgressBar } from "./download-progress";
 import { ModelCard, ModelIdentity } from "./model-card";
+import { formatContextLen } from "./model-label";
 import { VramMeter, type VramEstimate } from "./vram-meter";
 
 type Support = {
@@ -23,6 +24,7 @@ type Support = {
   downloadable: boolean;
   compatible: boolean;
   fits_vram?: boolean;
+  max_context?: number | null;
   vram_estimate?: VramEstimate | null;
   reasons: string[];
   recommendations: string[];
@@ -236,6 +238,7 @@ export function SupportedModels({
   const [publisher, setPublisher] = useBrowserState("onecat:models-publisher:" + downloadedOnly, "");
   const [selected, setSelected] = useState<Support | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteModelTarget | null>(null);
+  const [launchCtx, setLaunchCtx] = useState<Record<string, number>>({});
   const detailTrigger = useRef<HTMLElement | null>(null);
   function openDetails(item: Support, button: HTMLButtonElement) {
     detailTrigger.current = button;
@@ -374,6 +377,9 @@ export function SupportedModels({
                 {item.features.map((feature) => (
                   <span key={feature}>{translate(feature)}</span>
                 ))}
+                {(item.max_context || 0) >= 1048576 && (
+                  <span>{formatContextLen(item.max_context)} {t("上下文", "Context")}</span>
+                )}
               </div>
               {!item.compatible && !ready && <p className="oc-model-fit">{item.reasons.map(reasonText).join(" · ") || t("需要其他硬件或部署配置", "Different hardware or deployment required")}</p>}
               {!!item.recommendations.length && !ready && (
@@ -478,6 +484,27 @@ export function SupportedModels({
                 </div>
                 {(ready || starting || !item.model_id || item.compatible || needsRuntime) && (
                   <div className="oc-support-footer-cta">
+                    {!ready && !starting && item.model_id && item.compatible && (item.max_context || 0) >= 524288 && (
+                      <div className="oc-launch-ctx" role="group" aria-label={t("启动上下文长度", "Launch context length")}>
+                        <span className="oc-muted">{t("启动上下文", "Context")}</span>
+                        <div className="oc-ctx-pills">
+                          {[262144, 524288, ...((item.max_context || 0) >= 1048576 ? [1048576] : [])].map((ctx) => {
+                            const chosen = launchCtx[item.id] ?? 262144;
+                            return (
+                              <button
+                                key={ctx}
+                                type="button"
+                                className="oc-ctx-pill"
+                                aria-pressed={chosen === ctx}
+                                onClick={() => setLaunchCtx((prev) => ({ ...prev, [item.id]: ctx }))}
+                              >
+                                {formatContextLen(ctx)}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     {ready ? <Button asChild><Link to="/chat">{t("开始聊天", "Chat now")}</Link></Button>
                     : starting ? <Button asChild variant="outline"><Link to="/service">{t("查看启动进度", "View startup")}</Link></Button>
                     : item.model_id && !item.compatible ? needsRuntime
@@ -492,8 +519,10 @@ export function SupportedModels({
                           return mutation("/api/hub/download", {
                             repo_id: item.catalog_id,
                           });
+                        const selectedCtx = launchCtx[item.id];
                         const profile = await mutation<Profile>(
                           `/api/models/${item.model_id}/default-profile`,
+                          selectedCtx ? { max_model_len: selectedCtx } : undefined,
                         );
                         return mutation("/api/inference/load", {
                           profile_id: profile.id,
@@ -510,7 +539,9 @@ export function SupportedModels({
                     >
                       {item.model_id ? <Play /> : <Download />}
                       {item.model_id
-                        ? t("使用推荐预设启动", "Start with recommended profile")
+                        ? launchCtx[item.id] && launchCtx[item.id] !== 262144
+                          ? t(`以 ${formatContextLen(launchCtx[item.id])} 上下文启动`, `Start (${formatContextLen(launchCtx[item.id])} ctx)`)
+                          : t("使用推荐预设启动", "Start with recommended profile")
                         : t("ModelScope 下载", "Download via ModelScope")}
                     </Action>}
                   </div>

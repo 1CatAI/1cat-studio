@@ -12,6 +12,15 @@ export function adaptiveMtp(config?: Record<string, unknown> | null) {
   return config?.method === "mtp" && ["on", "1", "true", "yes"].includes(String(policy?.adaptive_mtp).toLowerCase());
 }
 
+export function formatContextLen(len?: number | null): string {
+  if (!len || len <= 0) return "";
+  if (len >= 1048576 && len % 1048576 === 0) return `${len / 1048576}M`;
+  if (len >= 1048576) return `${(len / 1048576).toFixed(1).replace(/\.0$/, "")}M`;
+  if (len >= 1024 && len % 1024 === 0) return `${len / 1024}K`;
+  if (len >= 1000) return `${Math.round(len / 1024)}K`;
+  return String(len);
+}
+
 export function accelerationLabel(profile?: Pick<Profile, "speculative_config">) {
   const config = profile?.speculative_config;
   if (!config) return "";

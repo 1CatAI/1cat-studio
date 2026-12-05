@@ -1,7 +1,7 @@
 import { LaunchProgress } from "./launch-progress";
 import { RequestHistory } from "./request-history";
 import { TokenUsage } from "./token-usage";
-import { accelerationLabel, modelLabel, modelPublisher } from "./model-label";
+import { accelerationLabel, formatContextLen, modelLabel, modelPublisher } from "./model-label";
 import { useBrowserState } from "./browser-state";
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { useState } from "react";
@@ -56,13 +56,6 @@ import {
 } from "./common";
 
 const routineJobs = new Set(["start_model", "apply_gpu_settings"]);
-
-function formatContextLen(len?: number) {
-  if (!len || len <= 0) return "";
-  if (len >= 1024 && len % 1024 === 0) return `${len / 1024}K`;
-  if (len >= 1000) return `${Math.round(len / 1024)}K`;
-  return String(len);
-}
 
 export function ServicePage() {
   const t = useText();

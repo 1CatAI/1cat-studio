@@ -352,8 +352,11 @@ async def _forward(request: Request, endpoint: str, source: str):
         # instead of enforcing arbitrary harness-side output caps (e.g. 64K / 8K).
         body.pop("max_tokens", None)
         body.pop("max_completion_tokens", None)
-        for key, value in sampling_for_request(state["profile"], body.get("chat_template_kwargs")).items():
-            body.setdefault(key, value)
+        recommended = sampling_for_request(state["profile"], body.get("chat_template_kwargs"))
+        if recommended:
+            for key in ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty"):
+                body.pop(key, None)
+            body.update(recommended)
     from .model_controls import needs_raw_think_tokens
 
     if needs_raw_think_tokens(state["profile"]):

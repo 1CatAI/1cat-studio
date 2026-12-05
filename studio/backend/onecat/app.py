@@ -784,10 +784,15 @@ def create_app() -> FastAPI:
         return launch_defaults(catalog_id, model_id)
 
     @admin.post("/models/{id}/default-profile")
-    def model_default_profile(id: str):
+    def model_default_profile(id: str, payload: dict | None = None):
         from .catalog import create_default_profile
 
-        return create_default_profile(id)
+        body = payload if isinstance(payload, dict) else {}
+        return create_default_profile(
+            id,
+            max_model_len=int(body["max_model_len"]) if body.get("max_model_len") else None,
+            ple_offload=str(body["ple_offload"]) if body.get("ple_offload") else None,
+        )
 
     @admin.delete("/models/incomplete")
     def model_remove_incomplete(catalog_id: str):
@@ -955,6 +960,8 @@ def create_app() -> FastAPI:
             runtime_id=payload.get("runtime_id") or None,
             tensor_parallel_size=payload.get("tensor_parallel_size"),
             gpu_uuids=payload.get("gpu_uuids"),
+            max_model_len=int(payload["max_model_len"]) if payload.get("max_model_len") else None,
+            ple_offload=str(payload["ple_offload"]) if payload.get("ple_offload") else None,
         )
         runtime = db.get("runtimes", profile["runtime_id"], {})
         preflight = engine.preflight_profile(
