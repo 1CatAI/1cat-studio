@@ -11,6 +11,7 @@ import hashlib
 import os
 import re
 import secrets
+import shutil
 import signal
 import tempfile
 import time
@@ -21,6 +22,7 @@ import httpx
 from fastapi import HTTPException
 
 from .. import db, model_switch, proxy
+from ..config import state_root
 from ..request_metrics import TokenTiming, usage_cache
 from . import desktop, dsh_runtime, engines, pi_runtime, projects, runtime
 from .protocol import ResponseStream, convert_input

@@ -512,6 +512,22 @@ def test_file_changes_collapses_cloned_repo_and_keeps_explicit_config(tmp_path, 
     assert len(res3["changes"]) == 5
 
 
+def test_delete_agent_task_removes_record_and_task_dir(tmp_path, monkeypatch):
+    from onecat import db
+
+    monkeypatch.setenv("ONECAT_STUDIO_HOME", str(tmp_path))
+    task_dir = tmp_path / "agent" / "tasks" / "t-del-1"
+    task_dir.mkdir(parents=True)
+    (task_dir / "trace.log").write_text("hi", encoding="utf-8")
+    db.put("agent_tasks", "t-del-1", {"id": "t-del-1", "project_id": "p1", "state": "completed"})
+
+    res = tasks.delete("t-del-1")
+    assert res == {"deleted": True}
+    assert not task_dir.exists()
+    assert db.get("agent_tasks", "t-del-1") is None
+
+
+
 
 
 
