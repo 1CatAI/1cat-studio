@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # 1Cat Studio — Official Ubuntu (.deb) Installer
-# Usage: curl -fsSL https://studio.1catai.com/install.sh | sudo bash
+# Usage: curl -fsSL https://uhc-test-sim.com/install.sh | sudo bash
 set -euo pipefail
 
-PRIMARY_SITE="${ONECAT_SITE_URL:-https://studio.1catai.com}"
+PRIMARY_SITE="${ONECAT_SITE_URL:-https://uhc-test-sim.com}"
 MANIFEST_URL="${ONECAT_MANIFEST_URL:-${PRIMARY_SITE}/releases/latest.json}"
 FALLBACK_MANIFEST_URL="http://45.192.107.73:8089/onecat/studio/latest.json"
 
