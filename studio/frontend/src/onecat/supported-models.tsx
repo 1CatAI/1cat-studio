@@ -410,100 +410,111 @@ export function SupportedModels({
               {!downloading && item.job?.state === "cancelled" && <span className="oc-muted">{t("下载已取消", "Download cancelled")}</span>}
               </Phase></div>}
               <div className="oc-support-footer">
-                <span className="oc-muted">
-                  {item.bytes != null
-                    ? bytes(item.bytes)
-                    : t("按专用配方部署", "Requires a dedicated recipe")}
-                </span>
-                {item.model_id && (
-                  <Button
-                    variant="ghost"
-                    disabled={ready || starting || !!engine?.maintenance}
-                    title={
-                      ready || starting
-                        ? t(
-                            "请先停止运行中的模型后再删除",
-                            "Stop the running model before deleting",
-                          )
-                        : t(
-                            "删除模型并释放磁盘空间",
-                            "Delete model and free disk space",
-                          )
-                    }
-                    onClick={() =>
-                      setDeleteTarget({
-                        id: item.model_id!,
-                        name: item.name,
-                        path: localModel?.path,
-                        bytes: localModel?.bytes ?? item.bytes,
-                        canDeleteFiles: Boolean(localModel?.can_delete_files),
-                      })
-                    }
-                  >
-                    <Trash2 size={15} />
-                    {t("删除", "Delete")}
-                  </Button>
-                )}
-                {!item.model_id && !downloading && (item.incomplete_bytes ?? 0) > 0 && item.catalog_id && (
-                  <Action
-                    variant="ghost"
-                    run={() =>
-                      mutation(
-                        `/api/models/incomplete?catalog_id=${encodeURIComponent(item.catalog_id!)}`,
-                        undefined,
-                        "DELETE",
-                      )
-                    }
-                    success={t(
-                      `已清理未完成下载残留（释放约 ${bytes(item.incomplete_bytes!)}）`,
-                      `Cleaned up incomplete download (~${bytes(item.incomplete_bytes!)} freed)`,
+                <div className="oc-support-footer-meta">
+                  <span className="oc-muted oc-support-size">
+                    {item.bytes != null
+                      ? bytes(item.bytes)
+                      : t("按专用配方部署", "Requires a dedicated recipe")}
+                  </span>
+                  <div className="oc-support-footer-secondary">
+                    {item.model_id && (
+                      <Button
+                        variant="ghost"
+                        className="oc-support-delete-btn"
+                        disabled={ready || starting || !!engine?.maintenance}
+                        title={
+                          ready || starting
+                            ? t(
+                                "请先停止运行中的模型后再删除",
+                                "Stop the running model before deleting",
+                              )
+                            : t(
+                                "删除模型并释放磁盘空间",
+                                "Delete model and free disk space",
+                              )
+                        }
+                        onClick={() =>
+                          setDeleteTarget({
+                            id: item.model_id!,
+                            name: item.name,
+                            path: localModel?.path,
+                            bytes: localModel?.bytes ?? item.bytes,
+                            canDeleteFiles: Boolean(localModel?.can_delete_files),
+                          })
+                        }
+                      >
+                        <Trash2 size={14} />
+                        {t("删除", "Delete")}
+                      </Button>
                     )}
-                  >
-                    <Trash2 size={15} />
-                    {t(
-                      `清理残留 (${bytes(item.incomplete_bytes!)})`,
-                      `Clean partial (${bytes(item.incomplete_bytes!)})`,
+                    {!item.model_id && !downloading && (item.incomplete_bytes ?? 0) > 0 && item.catalog_id && (
+                      <Action
+                        variant="ghost"
+                        run={() =>
+                          mutation(
+                            `/api/models/incomplete?catalog_id=${encodeURIComponent(item.catalog_id!)}`,
+                            undefined,
+                            "DELETE",
+                          )
+                        }
+                        success={t(
+                          `已清理未完成下载残留（释放约 ${bytes(item.incomplete_bytes!)}）`,
+                          `Cleaned up incomplete download (~${bytes(item.incomplete_bytes!)} freed)`,
+                        )}
+                      >
+                        <Trash2 size={14} />
+                        {t(
+                          `清理残留 (${bytes(item.incomplete_bytes!)})`,
+                          `Clean partial (${bytes(item.incomplete_bytes!)})`,
+                        )}
+                      </Action>
                     )}
-                  </Action>
+                    {item.gpu?.pp === 1 && (
+                      <Action variant="ghost" run={() => configure(item)}>
+                        {t("编辑默认配置", "Edit default settings")}
+                      </Action>
+                    )}
+                  </div>
+                </div>
+                {(ready || starting || !item.model_id || item.compatible || needsRuntime) && (
+                  <div className="oc-support-footer-cta">
+                    {ready ? <Button asChild><Link to="/chat">{t("开始聊天", "Chat now")}</Link></Button>
+                    : starting ? <Button asChild variant="outline"><Link to="/service">{t("查看启动进度", "View startup")}</Link></Button>
+                    : item.model_id && !item.compatible ? needsRuntime
+                      ? <Button asChild variant="outline"><Link to="/setup">{t("准备运行环境", "Set up runtime")}</Link></Button>
+                      : null
+                    : <Action
+                      disabled={
+                        downloading || !!engine?.maintenance
+                      }
+                      run={async () => {
+                        if (!item.model_id)
+                          return mutation("/api/hub/download", {
+                            repo_id: item.catalog_id,
+                          });
+                        const profile = await mutation<Profile>(
+                          `/api/models/${item.model_id}/default-profile`,
+                        );
+                        return mutation("/api/inference/load", {
+                          profile_id: profile.id,
+                        });
+                      }}
+                      success={
+                        item.model_id
+                          ? t("模型正在启动", "Model is starting")
+                          : t(
+                              "已加入 ModelScope 下载队列",
+                              "Added to ModelScope downloads",
+                            )
+                      }
+                    >
+                      {item.model_id ? <Play /> : <Download />}
+                      {item.model_id
+                        ? t("使用推荐预设启动", "Start with recommended profile")
+                        : t("ModelScope 下载", "Download via ModelScope")}
+                    </Action>}
+                  </div>
                 )}
-                {item.gpu?.pp === 1 && <Action variant="ghost" run={() => configure(item)}>
-                  {t("编辑默认配置", "Edit default settings")}
-                </Action>}
-                {ready ? <Button asChild><Link to="/chat">{t("开始聊天", "Chat now")}</Link></Button>
-                : starting ? <Button asChild variant="outline"><Link to="/service">{t("查看启动进度", "View startup")}</Link></Button>
-                : item.model_id && !item.compatible ? needsRuntime
-                  ? <Button asChild variant="outline"><Link to="/setup">{t("准备运行环境", "Set up runtime")}</Link></Button>
-                  : null
-                : <Action
-                  disabled={
-                    downloading || !!engine?.maintenance
-                  }
-                  run={async () => {
-                    if (!item.model_id)
-                      return mutation("/api/hub/download", {
-                        repo_id: item.catalog_id,
-                      });
-                    const profile = await mutation<Profile>(
-                      `/api/models/${item.model_id}/default-profile`,
-                    );
-                    return mutation("/api/inference/load", {
-                      profile_id: profile.id,
-                    });
-                  }}
-                  success={
-                    item.model_id
-                      ? t("模型正在启动", "Model is starting")
-                      : t(
-                          "已加入 ModelScope 下载队列",
-                          "Added to ModelScope downloads",
-                        )
-                  }
-                >
-                  {item.model_id ? <Play /> : <Download />}
-                  {item.model_id
-                    ? t("使用推荐预设启动", "Start with recommended profile")
-                    : t("ModelScope 下载", "Download via ModelScope")}
-                </Action>}
               </div>
             </article>
           );

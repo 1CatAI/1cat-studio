@@ -1008,6 +1008,7 @@ class Run:
                 "gpu_uuids": state["profile"].get("gpu_uuids", []),
                 "elapsed_s": elapsed,
                 "pending": True,
+                "metrics_pending": True,
                 "single_sequence": payload.get("n", 1) == 1,
                 "decode_reason": None if measured.get("decode_s") else "Incomplete token counts or timing interval",
             }

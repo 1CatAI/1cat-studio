@@ -7,6 +7,7 @@ import {
   Moon,
   PackageOpen,
   FileDown,
+  Sparkles,
   Sun,
 } from "lucide-react";
 import { Segments } from "./motion";
@@ -188,6 +189,20 @@ export function SettingsPage() {
                     </button>
                   ))}
                 </Segments>
+              </div>
+              <div className="oc-appearance-row">
+                <div className="oc-appearance-copy">
+                  <strong>{t("首次配置引导", "Welcome setup experience")}</strong>
+                  <small>{t("重新体验开机光影引导、硬件唤醒与入场动效", "Replay first-run setup, hardware discovery, and launch animation")}</small>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => window.dispatchEvent(new Event("onecat:replay-onboarding"))}
+                >
+                  <Sparkles size={15} />
+                  {t("重温开机引导", "Replay welcome")}
+                </Button>
               </div>
             </div>
           </div>

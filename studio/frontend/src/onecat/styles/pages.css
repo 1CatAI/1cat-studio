@@ -131,6 +131,8 @@
   box-shadow: var(--oc-shadow-card), var(--oc-surface-specular);
   contain: layout style;
   will-change: transform;
+  min-width: 0;
+  overflow: hidden;
   transition:
     transform 260ms var(--oc-motion-spring),
     border-color 200ms var(--oc-motion-ease);
@@ -581,6 +583,8 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  overflow: hidden;
 }
 .oc-support-card h2 {
   margin: 4px 0;
@@ -608,12 +612,57 @@
 }
 .oc-support-footer {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 10px;
-  padding-top: 10px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
   font-size: 12px;
+  min-width: 0;
+}
+.oc-support-footer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.oc-support-size {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.oc-support-footer-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-left: auto;
+  min-width: 0;
+}
+.oc-support-footer-secondary button {
+  min-height: 30px;
+  height: auto;
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 9px;
+}
+.oc-support-delete-btn:hover:not(:disabled) {
+  color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+}
+.oc-support-footer-cta {
+  display: flex;
+  min-width: 0;
+}
+.oc-support-footer-cta > a,
+.oc-support-footer-cta > button {
+  width: 100%;
+  justify-content: center;
+  min-height: 40px;
+  border-radius: 12px;
 }
 .oc-model-download {
   display: flex;
@@ -1519,15 +1568,11 @@
 }
 .oc-support-footer {
   margin-top: auto;
-  padding-top: 14px;
-  min-height: 54px;
+  padding-top: 12px;
 }
-.oc-support-footer > .oc-muted {
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.oc-support-footer button {
-  min-height: 38px;
+.oc-support-footer-cta > a,
+.oc-support-footer-cta > button {
+  min-height: 40px;
 }
 .oc-support-search {
   margin: 18px 0;
@@ -1743,9 +1788,10 @@
     padding: 18px;
   }
   .oc-support-footer {
-    gap: 6px;
+    gap: 8px;
   }
-  .oc-support-footer button {
+  .oc-support-footer-cta > a,
+  .oc-support-footer-cta > button {
     padding-inline: 12px;
     font-size: 13px;
   }

@@ -30,6 +30,70 @@ export function timingSource(
       : t("无可靠计时", "Timing unavailable");
 }
 
+function prefillSourceLabel(
+  source: string | undefined | null,
+  t: (zh: string, en: string) => string,
+) {
+  return source === "isolated_engine_metrics"
+    ? t("vLLM 服务端独立计时", "vLLM engine prefill timing")
+    : source === "local_token_stream"
+      ? t("本机首字流计时（排除缓存）", "Local TTFT timing (uncached tokens)")
+      : t("无独立计时", "Timing unavailable");
+}
+
+type ResolvedPrefill = {
+  speed: number;
+  duration: number | null;
+  uncached: number | null;
+  source: string;
+};
+
+function resolvePrefill(row: RequestRecord): ResolvedPrefill | null {
+  const m = row.metrics;
+  if (m?.prefill_tokens_s != null && Number.isFinite(m.prefill_tokens_s)) {
+    const uncached =
+      m.uncached_prompt_tokens != null
+        ? m.uncached_prompt_tokens
+        : row.prompt_tokens != null && m.cached_tokens != null
+          ? Math.max(0, row.prompt_tokens - m.cached_tokens)
+          : null;
+    const duration =
+      m.prefill_s != null && Number.isFinite(m.prefill_s)
+        ? m.prefill_s
+        : uncached != null && m.prefill_tokens_s > 0
+          ? uncached / m.prefill_tokens_s
+          : null;
+    return {
+      speed: m.prefill_tokens_s,
+      duration,
+      uncached,
+      source: m.prefill_source || "isolated_engine_metrics",
+    };
+  }
+  if (
+    row.status === 200 &&
+    !m?.concurrent &&
+    !m?.pending &&
+    row.prompt_tokens != null &&
+    m?.cached_tokens != null &&
+    row.prompt_tokens > m.cached_tokens
+  ) {
+    const ttft = m.ttft_s ?? row.ttft;
+    const queue = m.queue_s != null && m.queue_s > 0 ? m.queue_s : 0;
+    const duration = ttft != null ? ttft - queue : null;
+    if (duration != null && Number.isFinite(duration) && duration > 0.001) {
+      const uncached = row.prompt_tokens - m.cached_tokens;
+      return {
+        speed: uncached / duration,
+        duration,
+        uncached,
+        source: "local_token_stream",
+      };
+    }
+  }
+  return null;
+}
+
 function missingMeasurement(
   row: RequestRecord,
   field: "prefill" | "power",
@@ -73,6 +137,7 @@ type PerfChartPoint = {
   average_gpu_w: number | null;
   decode_tokens_s: number | null;
   prefill_tokens_s: number | null;
+  prefill_s: number | null;
   ttft: number | null;
   energy_wh: number | null;
 };
@@ -95,6 +160,16 @@ function PerfTooltip({
         <strong>{pt.model}</strong>
       </div>
       <div className="oc-chart-tooltip-rows">
+        {pt.prefill_tokens_s != null && (
+          <div className="oc-chart-tooltip-row">
+            <span className="oc-legend-dot" style={{ background: "var(--chart-3)" }} />
+            <span>Prefill</span>
+            <b>
+              {pt.prefill_tokens_s.toFixed(1)} tok/s
+              {pt.prefill_s != null ? ` (${pt.prefill_s.toFixed(2)} s)` : ""}
+            </b>
+          </div>
+        )}
         {pt.decode_tokens_s != null && (
           <div className="oc-chart-tooltip-row">
             <span className="oc-legend-dot" style={{ background: "var(--primary)" }} />
@@ -124,7 +199,7 @@ function PerfTooltip({
 export function RequestHistory({ data, days = 1 }: { data?: History; days?: number }) {
   const t = useText();
   const uid = useId().replace(/:/g, "");
-  const [chartMode, setChartMode] = useState<"decode" | "power">("decode");
+  const [chartMode, setChartMode] = useState<"decode" | "prefill" | "power">("decode");
   const [hideTitles, setHideTitles] = useState(true);
 
   const allItems = data?.items || [];
@@ -142,14 +217,38 @@ export function RequestHistory({ data, days = 1 }: { data?: History; days?: numb
     [allItems],
   );
 
+  const prefillById = useMemo(() => {
+    const map = new Map<string, ResolvedPrefill>();
+    for (const r of allItems) {
+      const resolved = resolvePrefill(r);
+      if (resolved) map.set(r.id, resolved);
+    }
+    return map;
+  }, [allItems]);
+
   const last =
     primaryItems[0] || allItems.find((r) => r.status === 200);
-  const lastPrefill =
-    primaryItems.find((r) => r.metrics?.prefill_tokens_s != null) ||
-    allItems.find((r) => r.status === 200 && r.metrics?.prefill_tokens_s != null);
+  const lastPrefillRow =
+    primaryItems.find((r) => prefillById.has(r.id)) ||
+    allItems.find((r) => r.status === 200 && prefillById.has(r.id));
+  const lastPrefill = lastPrefillRow ? prefillById.get(lastPrefillRow.id) : undefined;
+  const meanPrefill = useMemo(() => {
+    const vals = primaryItems
+      .map((r) => prefillById.get(r.id)?.speed)
+      .filter((v): v is number => v != null && Number.isFinite(v));
+    if (vals.length < 2) return null;
+    return vals.reduce((a, b) => a + b, 0) / vals.length;
+  }, [primaryItems, prefillById]);
   const lastDecode =
     primaryItems.find((r) => r.metrics?.decode_tokens_s != null) ||
     allItems.find((r) => r.status === 200 && r.metrics?.decode_tokens_s != null);
+  const meanDecode = useMemo(() => {
+    const vals = primaryItems
+      .map((r) => r.metrics?.decode_tokens_s)
+      .filter((v): v is number => v != null && Number.isFinite(v));
+    if (vals.length < 2) return null;
+    return vals.reduce((a, b) => a + b, 0) / vals.length;
+  }, [primaryItems]);
 
   const meanTtft = useMemo(() => {
     const vals = primaryItems
@@ -172,29 +271,39 @@ export function RequestHistory({ data, days = 1 }: { data?: History; days?: numb
       .filter((r) =>
         chartMode === "decode"
           ? r.metrics?.decode_tokens_s != null
-          : r.metrics?.average_gpu_w != null,
+          : chartMode === "prefill"
+            ? prefillById.has(r.id)
+            : r.metrics?.average_gpu_w != null,
       )
       .slice(0, 60)
       .reverse()
-      .map((r, index) => ({
-        index,
-        label: new Date(r.started * 1000).toLocaleTimeString(t("zh-CN", "en-US"), {
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-          hour12: false,
-        }),
-        model: modelLabel(r.metrics?.model_name || r.model),
-        average_gpu_w: r.metrics?.average_gpu_w ?? null,
-        decode_tokens_s: r.metrics?.decode_tokens_s ?? null,
-        prefill_tokens_s: r.metrics?.prefill_tokens_s ?? null,
-        ttft: r.ttft ?? null,
-        energy_wh: r.metrics?.energy_wh ?? null,
-      }));
-  }, [visibleItems, chartMode, t]);
+      .map((r, index) => {
+        const pf = prefillById.get(r.id);
+        return {
+          index,
+          label: new Date(r.started * 1000).toLocaleTimeString(t("zh-CN", "en-US"), {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            hour12: false,
+          }),
+          model: modelLabel(r.metrics?.model_name || r.model),
+          average_gpu_w: r.metrics?.average_gpu_w ?? null,
+          decode_tokens_s: r.metrics?.decode_tokens_s ?? null,
+          prefill_tokens_s: pf?.speed ?? null,
+          prefill_s: pf?.duration ?? null,
+          ttft: r.ttft ?? null,
+          energy_wh: r.metrics?.energy_wh ?? null,
+        };
+      });
+  }, [visibleItems, chartMode, prefillById, t]);
 
   const chartColor =
-    chartMode === "decode" ? "var(--primary)" : "var(--oc-input-color)";
+    chartMode === "decode"
+      ? "var(--primary)"
+      : chartMode === "prefill"
+        ? "var(--chart-3)"
+        : "var(--oc-input-color)";
 
   return (
     <section className="oc-panel oc-request-history">
@@ -239,15 +348,20 @@ export function RequestHistory({ data, days = 1 }: { data?: History; days?: numb
             <span>{t("最近一次 Prefill", "Latest prefill")}</span>
           </div>
           <strong>
-            {lastPrefill?.metrics.prefill_tokens_s != null ? (
+            {lastPrefill != null ? (
               <SpringNumber
-                value={Number(lastPrefill.metrics.prefill_tokens_s.toFixed(1))}
+                value={Number(lastPrefill.speed.toFixed(1))}
                 format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
               />
             ) : (
               "—"
             )}{" "}
             <small>tok/s</small>
+            {meanPrefill != null && (
+              <span className="oc-req-stat-sub">
+                · {t("均", "avg")} {format(meanPrefill, 0)}
+              </span>
+            )}
           </strong>
         </div>
 
@@ -266,6 +380,11 @@ export function RequestHistory({ data, days = 1 }: { data?: History; days?: numb
               "—"
             )}{" "}
             <small>tok/s</small>
+            {meanDecode != null && (
+              <span className="oc-req-stat-sub">
+                · {t("均", "avg")} {format(meanDecode, 1)}
+              </span>
+            )}
           </strong>
         </div>
 
@@ -317,7 +436,9 @@ export function RequestHistory({ data, days = 1 }: { data?: History; days?: numb
               <h3>
                 {chartMode === "decode"
                   ? t("近期请求解码速率趋势", "Decode speed across recent requests")
-                  : t("近期请求 GPU 平均功率", "Mean GPU power across recent requests")}
+                  : chartMode === "prefill"
+                    ? t("近期请求 Prefill 速率趋势", "Prefill speed across recent requests")
+                    : t("近期请求 GPU 平均功率", "Mean GPU power across recent requests")}
               </h3>
             </div>
             <Segments role="radiogroup" aria-label={t("曲线指标", "Chart metric")}>
@@ -328,6 +449,14 @@ export function RequestHistory({ data, days = 1 }: { data?: History; days?: numb
                 onClick={() => setChartMode("decode")}
               >
                 {t("解码速度", "Decode")}
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={chartMode === "prefill"}
+                onClick={() => setChartMode("prefill")}
+              >
+                {t("Prefill 速度", "Prefill")}
               </button>
               <button
                 type="button"
@@ -365,7 +494,7 @@ export function RequestHistory({ data, days = 1 }: { data?: History; days?: numb
                 tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
               />
               <YAxis
-                unit={chartMode === "decode" ? "" : " W"}
+                unit={chartMode === "power" ? " W" : ""}
                 width={58}
                 axisLine={false}
                 tickLine={false}
@@ -374,7 +503,13 @@ export function RequestHistory({ data, days = 1 }: { data?: History; days?: numb
               <Tooltip content={<PerfTooltip t={t} />} />
               <Area
                 type="monotone"
-                dataKey={chartMode === "decode" ? "decode_tokens_s" : "average_gpu_w"}
+                dataKey={
+                  chartMode === "decode"
+                    ? "decode_tokens_s"
+                    : chartMode === "prefill"
+                      ? "prefill_tokens_s"
+                      : "average_gpu_w"
+                }
                 stroke={chartColor}
                 strokeWidth={2.2}
                 fill={`url(#oc-perf-area-${uid})`}
@@ -403,6 +538,27 @@ export function RequestHistory({ data, days = 1 }: { data?: History; days?: numb
           <tbody>
             {visibleItems.map((r) => {
               const src = sourceMeta(r, t);
+              const prefill = prefillById.get(r.id);
+              const cachePct =
+                r.prompt_tokens && r.metrics?.cached_tokens != null
+                  ? Math.round((r.metrics.cached_tokens / r.prompt_tokens) * 100)
+                  : null;
+              const prefillTitle = prefill
+                ? [
+                    prefillSourceLabel(prefill.source, t),
+                    prefill.uncached != null
+                      ? t(`新算 ${prefill.uncached.toLocaleString()} tokens`, `New ${prefill.uncached.toLocaleString()} tokens`)
+                      : null,
+                    prefill.duration != null
+                      ? t(`Prefill 耗时 ${format(prefill.duration, 2)} s`, `Prefill time ${format(prefill.duration, 2)} s`)
+                      : null,
+                    r.metrics?.cached_tokens != null && cachePct != null
+                      ? t(`缓存命中 ${r.metrics.cached_tokens.toLocaleString()} (${cachePct}%)`, `Cached ${r.metrics.cached_tokens.toLocaleString()} (${cachePct}%)`)
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                : r.metrics?.prefill_reason || undefined;
               const statusTone =
                 r.status == null
                   ? "running"
@@ -436,16 +592,18 @@ export function RequestHistory({ data, days = 1 }: { data?: History; days?: numb
                       {r.metrics?.pending ? " · " + t("统计中", "Measuring") : ""}
                     </small>
                   </td>
-                  <td className="oc-num-col">
+                  <td className="oc-num-col" title={prefillTitle}>
                     <span className="oc-metric-primary">
-                      {r.metrics?.prefill_tokens_s != null
-                        ? format(r.metrics.prefill_tokens_s, 1)
+                      {prefill != null
+                        ? format(prefill.speed, 1)
                         : "—"}
                     </span>
                     <small>
-                      {r.metrics?.prefill_tokens_s == null
+                      {prefill == null
                         ? missingMeasurement(r, "prefill", t)
-                        : "tok/s"}
+                        : prefill.duration != null
+                          ? `tok/s · ${format(prefill.duration, 2)} s`
+                          : "tok/s"}
                       {r.metrics?.cached_tokens
                         ? ` · ${t("缓存", "hit")} ${r.metrics.cached_tokens.toLocaleString()}`
                         : ""}

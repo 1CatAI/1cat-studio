@@ -25,6 +25,11 @@ import { AgentPage } from "./agent-page";
 import { PerformancePage } from "./performance-page";
 import { ServicePage } from "./service-page";
 import { SettingsPage, applyTheme } from "./settings-page";
+import {
+  CeremonialLaunchCurtain,
+  OnboardingExperience,
+  type OnboardingDestination,
+} from "./onboarding";
 const CreativePage = lazy(() => import("./creative/page"));
 const CanvasPage = lazy(() => import("./canvas/page"));
 
@@ -167,12 +172,32 @@ export function App() {
     initialized: boolean;
     authenticated: boolean;
   }>("/api/auth/status");
+  const [replayOnboarding, setReplayOnboarding] = useState(() => {
+    try {
+      return new URLSearchParams(window.location.search).get("onboarding") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [ceremony, setCeremony] = useState(false);
+  const [pendingDest, setPendingDest] = useState<OnboardingDestination | null>(null);
   useEffect(() => {
     window.addEventListener("onecat:auth-expired", refresh);
     return () => window.removeEventListener("onecat:auth-expired", refresh);
   }, [refresh]);
+  useEffect(() => {
+    const openReplay = () => setReplayOnboarding(true);
+    window.addEventListener("onecat:replay-onboarding", openReplay);
+    return () => window.removeEventListener("onecat:replay-onboarding", openReplay);
+  }, []);
+  useEffect(() => {
+    if (data?.authenticated && pendingDest) {
+      const target = pendingDest;
+      setPendingDest(null);
+      void router.navigate({ to: target, replace: true });
+    }
+  }, [data?.authenticated, pendingDest]);
   const [password, setPassword] = useState(""),
-    [confirmPassword, setConfirmPassword] = useState(""),
     [showPassword, setShowPassword] = useState(false),
     [busy, setBusy] = useState(false),
     [loginError, setLoginError] = useState("");
@@ -220,8 +245,62 @@ export function App() {
             {t("重试连接", "Retry connection")}
           </Button>
         </div>
+      ) : !data.initialized ? (
+        <OnboardingExperience
+          onComplete={(dest) => {
+            setCeremony(true);
+            setPendingDest(dest);
+            refresh();
+          }}
+        />
       ) : data.authenticated ? (
-        <RouterProvider router={router} />
+        replayOnboarding ? (
+          <OnboardingExperience
+            replay
+            onCancelReplay={() => {
+              setReplayOnboarding(false);
+              try {
+                const url = new URL(window.location.href);
+                if (url.searchParams.has("onboarding")) {
+                  url.searchParams.delete("onboarding");
+                  window.history.replaceState({}, "", url.toString());
+                }
+              } catch {
+                /* ignore */
+              }
+            }}
+            onComplete={(dest) => {
+              setReplayOnboarding(false);
+              setCeremony(true);
+              try {
+                const url = new URL(window.location.href);
+                if (url.searchParams.has("onboarding")) {
+                  url.searchParams.delete("onboarding");
+                  window.history.replaceState({}, "", url.toString());
+                }
+              } catch {
+                /* ignore */
+              }
+              void router.navigate({ to: dest });
+            }}
+          />
+        ) : (
+          <>
+            <motion.div
+              className="oc-workspace-reveal"
+              initial={ceremony ? { scale: 0.945, opacity: 0.25 } : false}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={
+                ceremony
+                  ? { type: "spring", stiffness: 250, damping: 28, mass: 0.95, delay: 0.22 }
+                  : { duration: 0 }
+              }
+            >
+              <RouterProvider router={router} />
+            </motion.div>
+            <CeremonialLaunchCurtain active={ceremony} onDone={() => setCeremony(false)} />
+          </>
+        )
       ) : (
         <div className="oc-login-screen">
           <motion.form
@@ -231,19 +310,11 @@ export function App() {
             transition={SPRING.sheet}
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!data.initialized && password !== confirmPassword) {
-                setLoginError(t("两次输入的密码不一致", "Passwords do not match"));
-                return;
-              }
               setBusy(true);
               setLoginError("");
               try {
-                await mutation(
-                  data.initialized ? "/api/auth/login" : "/api/auth/setup",
-                  { password },
-                );
+                await mutation("/api/auth/login", { password });
                 setPassword("");
-                setConfirmPassword("");
                 refresh();
               } catch (error) {
                 const msg = (error as Error).message;
@@ -264,39 +335,17 @@ export function App() {
               draggable={false}
             />
             <h1>1Cat Studio</h1>
-            <p>
-              {data.initialized
-                ? t("登录本地推理工作台", "Sign in to your inference workbench")
-                : t(
-                    "创建管理员密码，开始配置这台机器。",
-                    "Create an administrator password to set up this machine.",
-                  )}
-            </p>
-            <Field
-              label={
-                data.initialized
-                  ? t("密码", "Password")
-                  : t(
-                      "密码（至少 8 个字符）",
-                      "Password (at least 8 characters)",
-                    )
-              }
-            >
+            <p>{t("登录本地推理工作台", "Sign in to your inference workbench")}</p>
+            <Field label={t("密码", "Password")}>
               <div style={{ position: "relative" }}>
                 <Input
                   type={showPassword ? "text" : "password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={
-                    data.initialized
-                      ? t("请输入管理员密码", "Enter administrator password")
-                      : t("设置管理员密码", "Create administrator password")
-                  }
-                  minLength={data.initialized ? 1 : 8}
+                  placeholder={t("请输入管理员密码", "Enter administrator password")}
+                  minLength={1}
                   maxLength={256}
-                  autoComplete={
-                    data.initialized ? "current-password" : "new-password"
-                  }
+                  autoComplete="current-password"
                   style={{ paddingRight: 40 }}
                   required
                   autoFocus
@@ -319,26 +368,10 @@ export function App() {
                 </button>
               </div>
             </Field>
-            {!data.initialized && (
-              <Field label={t("确认密码", "Confirm password")}>
-                <Input
-                  type={showPassword ? "text" : "password"}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder={t("再次输入密码", "Re-enter password")}
-                  minLength={8}
-                  maxLength={256}
-                  autoComplete="new-password"
-                  required
-                />
-              </Field>
-            )}
             <ErrorNotice error={loginError} />
             <Button type="submit" disabled={busy}>
               {busy && <LoaderCircle className="animate-spin" />}
-              {data.initialized
-                ? t("登录", "Sign in")
-                : t("创建并继续", "Create and continue")}
+              {t("登录", "Sign in")}
             </Button>
             <small>
               1Cat-vLLM · {t("本地 AI 工作台", "Local AI workspace")}

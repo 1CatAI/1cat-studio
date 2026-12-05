@@ -157,12 +157,14 @@ def isolated_metrics(before: dict, after: dict, usage: dict) -> dict:
         cached = 0
         result.update(cached_tokens=0, cache_source="isolated_engine_metrics")
     if prefill > 0 and cached is not None and usage.get("prompt_tokens", 0) > cached:
+        uncached = usage["prompt_tokens"] - cached
         result.update(
             {
                 "prefill_s": prefill,
-                "prefill_tokens_s": (usage["prompt_tokens"] - cached) / prefill,
+                "prefill_tokens_s": uncached / prefill,
                 "prefill_source": "isolated_engine_metrics",
                 "cached_tokens": cached,
+                "uncached_prompt_tokens": uncached,
             }
         )
     if decode > 0 and usage.get("completion_tokens", 0) > 1:
@@ -174,3 +176,31 @@ def isolated_metrics(before: dict, after: dict, usage: dict) -> dict:
             }
         )
     return result
+
+
+def local_prefill_metrics(
+    usage: dict,
+    *,
+    ttft_s: float | None,
+    queue_s: float | None = None,
+    cached_tokens: int | None = None,
+) -> dict:
+    """Fallback non-concurrent prefill speed from local first-token arrival and usage cache counts."""
+    prompt = usage.get("prompt_tokens")
+    cached = cached_tokens if type(cached_tokens) is int else usage_cache(usage).get("cached_tokens")
+    if type(prompt) is not int or type(cached) is not int or not (0 <= cached < prompt):
+        return {}
+    if ttft_s is None or not math.isfinite(ttft_s) or ttft_s <= 0:
+        return {}
+    queue = float(queue_s) if queue_s is not None and math.isfinite(queue_s) and queue_s > 0 else 0.0
+    prefill_s = ttft_s - queue
+    if prefill_s <= 1e-4:
+        return {}
+    uncached = prompt - cached
+    return {
+        "prefill_s": prefill_s,
+        "prefill_tokens_s": uncached / prefill_s,
+        "prefill_source": "local_token_stream",
+        "cached_tokens": cached,
+        "uncached_prompt_tokens": uncached,
+    }

@@ -192,11 +192,14 @@ export type RequestMetrics = {
   prefill_reason?: string | null;
   ttft_s?: number | null;
   elapsed_s?: number | null;
+  prefill_s?: number | null;
+  decode_s?: number | null;
   prefill_tokens_s?: number | null;
   decode_tokens_s?: number | null;
   decode_source?: string;
   prefill_source?: string;
   cached_tokens?: number;
+  uncached_prompt_tokens?: number;
   average_gpu_w?: number | null;
   energy_wh?: number | null;
   concurrent?: boolean;

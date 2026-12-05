@@ -211,3 +211,6 @@ class BenchmarkRequest(StrictModel):
 
 class SetupRequest(StrictModel):
     password: str = Field(min_length=8, max_length=256)
+    locale: Literal["zh-CN", "en"] | None = None
+    theme: Literal["light", "dark", "system"] | None = None
+    restore_model_on_boot: bool | None = None

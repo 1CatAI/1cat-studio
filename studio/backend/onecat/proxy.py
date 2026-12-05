@@ -13,7 +13,13 @@ from starlette.responses import JSONResponse, StreamingResponse
 
 from . import db, engine, telemetry
 from .decode_metrics import aggregator as decode_aggregator
-from .request_metrics import TokenTiming, engine_metrics, isolated_metrics, usage_cache
+from .request_metrics import (
+    TokenTiming,
+    engine_metrics,
+    isolated_metrics,
+    local_prefill_metrics,
+    usage_cache,
+)
 from .schemas import DEFAULT_MAX_NUM_SEQS
 
 pending: set[asyncio.Task] = set()
@@ -98,8 +104,13 @@ def begin(
             conn.execute("UPDATE requests SET overlapped=1 WHERE status IS NULL")
         # A new request can contaminate delayed Prometheus flushes from an
         # earlier completion even when their token streams never overlapped.
+        # Only mark rows that are still awaiting /metrics harvesting, not rows
+        # that already finished /metrics and are only waiting for power samples.
         conn.execute(
-            "UPDATE requests SET metrics=json_set(metrics, '$.window_overlap', json('true')) WHERE status IS NOT NULL AND json_extract(metrics,'$.pending')=1"
+            "UPDATE requests SET metrics=json_set(metrics, '$.window_overlap', json('true')) "
+            "WHERE status IS NOT NULL AND ("
+            "json_extract(metrics,'$.metrics_pending')=1 OR "
+            "(json_extract(metrics,'$.metrics_pending') IS NULL AND json_extract(metrics,'$.pending')=1))"
         )
         context = agent_context or {}
         metrics = {"agent_engine": context.get("engine"), "agent_task_id": context.get("task_id"),
@@ -159,7 +170,10 @@ def finish(
 async def measurement_baseline(id, client, base, headers):
     with db.connect() as conn:
         unflushed = conn.execute(
-            "SELECT 1 FROM requests WHERE id<>? AND json_extract(metrics,'$.pending')=1 LIMIT 1",
+            "SELECT 1 FROM requests WHERE id<>? AND ("
+            "json_extract(metrics,'$.metrics_pending')=1 OR "
+            "(json_extract(metrics,'$.metrics_pending') IS NULL AND json_extract(metrics,'$.pending')=1)"
+            ") LIMIT 1",
             (id,),
         ).fetchone()
     return {} if unflushed else await engine_metrics(client, base, headers)
@@ -173,38 +187,69 @@ def schedule_measurements(id, base, headers, before, usage, state, start, end, s
 
 async def enrich(id, base, headers, before, usage, state, start, end, status, result):
     """Metrics flush asynchronously in vLLM. Never delay token delivery to wait for them."""
+    enrich_started = time.monotonic()
     result = {**result, **usage_cache(usage)}
     try:
-        # Wait for a sample beyond the end so integration covers both boundaries.
-        await asyncio.sleep(telemetry.INTERVAL * 1.2)
-        result.update(telemetry.request_energy(state["profile"].get("gpu_uuids", []), start, end))
         with db.connect() as conn:
             overlap = conn.execute("SELECT overlapped FROM requests WHERE id=?", (id,)).fetchone()
         result["concurrent"] = bool(overlap and overlap[0])
+        # Harvest vLLM /metrics immediately BEFORE sleeping for GPU power samples so
+        # rapid sequential Agent/Chat turns don't falsely contaminate each other.
         if status == 200 and before and not result["concurrent"] and result.get("single_sequence"):
-            async with httpx.AsyncClient(trust_env=False) as client:
-                deadline = time.monotonic() + 6
-                while True:
-                    after = await engine_metrics(client, base, headers)
-                    count = after.get("request_decode_time_seconds_count", 0) - before.get(
-                        "request_decode_time_seconds_count", 0
-                    )
-                    if count >= 1:
-                        with db.connect() as conn:
-                            row = conn.execute(
-                                "SELECT metrics FROM requests WHERE id=?", (id,)
-                            ).fetchone()
-                        contaminated = (
-                            json.loads(row[0] or "{}").get("window_overlap", False) if row else True
+            try:
+                async with httpx.AsyncClient(trust_env=False) as client:
+                    deadline = time.monotonic() + 3.5
+                    while True:
+                        after = await engine_metrics(client, base, headers)
+                        count = after.get("request_decode_time_seconds_count", 0) - before.get(
+                            "request_decode_time_seconds_count", 0
                         )
-                        if not contaminated:
-                            result.update(isolated_metrics(before, after, usage))
-                        else:
-                            result["window_overlap"] = True
-                        break
-                    if time.monotonic() >= deadline or not after:
-                        break
-                    await asyncio.sleep(0.3)
+                        if count >= 1:
+                            with db.connect() as conn:
+                                row = conn.execute(
+                                    "SELECT metrics FROM requests WHERE id=?", (id,)
+                                ).fetchone()
+                            contaminated = (
+                                json.loads(row[0] or "{}").get("window_overlap", False) if row else True
+                            )
+                            if not contaminated:
+                                result.update(isolated_metrics(before, after, usage))
+                            else:
+                                result["window_overlap"] = True
+                            break
+                        if time.monotonic() >= deadline or not after:
+                            break
+                        await asyncio.sleep(0.15)
+            except (httpx.HTTPError, ValueError, KeyError):
+                pass
+        result["metrics_pending"] = False
+        with db.connect() as conn:
+            conn.execute(
+                "UPDATE requests SET metrics=json_set(metrics, '$.metrics_pending', json('false')) WHERE id=?",
+                (id,),
+            )
+        # Fallback for non-concurrent single-sequence requests when vLLM /metrics was
+        # unavailable or overlapped between back-to-back turns: compute effective
+        # uncached prefill speed from local TTFT and exact usage cached_tokens.
+        if (
+            status == 200
+            and not result["concurrent"]
+            and result.get("single_sequence")
+            and result.get("prefill_tokens_s") is None
+        ):
+            result.update(
+                local_prefill_metrics(
+                    usage,
+                    ttft_s=result.get("ttft_s"),
+                    queue_s=result.get("queue_s"),
+                    cached_tokens=result.get("cached_tokens"),
+                )
+            )
+        # Wait for a GPU telemetry sample beyond the end so power integration covers both boundaries.
+        remaining = telemetry.INTERVAL * 1.2 - (time.monotonic() - enrich_started)
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+        result.update(telemetry.request_energy(state["profile"].get("gpu_uuids", []), start, end))
     except (httpx.HTTPError, ValueError, KeyError):
         # Missing telemetry must not turn a successful model response into an error.
         pass
@@ -221,6 +266,7 @@ async def enrich(id, base, headers, before, usage, state, start, end, status, re
             result["prefill_reason"] = None
         if result.get("decode_tokens_s") is not None:
             result["decode_reason"] = None
+        result["metrics_pending"] = False
         result["pending"] = False
         with db.connect() as conn:
             conn.execute("UPDATE requests SET metrics=? WHERE id=?", (json.dumps(result), id))
@@ -330,6 +376,7 @@ async def _forward(request: Request, endpoint: str, source: str):
             "elapsed_s": end - started,
             "model_name": state["profile"]["name"],
             "pending": True,
+            "metrics_pending": True,
             "single_sequence": body.get("n", 1) == 1,
             **(
                 {

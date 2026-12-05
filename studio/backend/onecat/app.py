@@ -337,6 +337,74 @@ def create_app() -> FastAPI:
             authenticated = auth.require_admin(request)["scope"] == "admin"
         return {"initialized": db.get("auth", "admin") is not None, "authenticated": authenticated}
 
+    @app.get("/api/onboarding/probe")
+    def onboarding_probe(request: Request):
+        initialized = db.get("auth", "admin") is not None
+        if initialized:
+            auth.require_admin(request)
+        else:
+            if request.client and request.client.host not in {"127.0.0.1", "::1", "testclient"}:
+                raise HTTPException(
+                    403, "Inspect first-run hardware through localhost or an SSH port forward"
+                )
+            if request.url.hostname not in {"127.0.0.1", "::1", "localhost", "testserver"}:
+                raise HTTPException(403, "Inspect first-run hardware through its localhost address")
+        root = state_root()
+        disk = shutil.disk_usage(root)
+        snap = gpu.snapshot()
+        gpus_out = [
+            {
+                "index": g.get("index"),
+                "name": g.get("name"),
+                "memory_total_mib": g.get("memory_total_mib"),
+                "driver_version": snap.get("driver"),
+            }
+            for g in (snap.get("gpus") or [])
+        ]
+        matched_count = 0
+        recommended = []
+        with contextlib.suppress(Exception):
+            from .catalog import supported
+
+            items = [item for item in (supported().get("items") or []) if item.get("downloadable")]
+            matches = [
+                item
+                for item in items
+                if item.get("fits_vram") is not False
+                and all(
+                    str(reason).startswith("需要运行环境 / Requires runtime:")
+                    for reason in (item.get("reasons") or [])
+                )
+            ]
+            matched_count = len(matches)
+            for item in (matches or items)[:3]:
+                recommended.append(
+                    {
+                        "id": item.get("id"),
+                        "name": item.get("name"),
+                        "family": item.get("family"),
+                        "quantization": item.get("quantization"),
+                        "bytes": item.get("bytes"),
+                        "features": (item.get("features") or [])[:3],
+                    }
+                )
+        return {
+            "version": __version__,
+            "initialized": initialized,
+            "platform": platform.system(),
+            "disk_free_bytes": disk.free,
+            "disk_total_bytes": disk.total,
+            "gpu": {
+                "gpus": gpus_out,
+                "driver": snap.get("driver"),
+                "control_available": gpu.control_available(),
+            },
+            "has_runtime": any(r.get("validated") for r in db.all_records("runtimes")),
+            "has_models": bool(db.all_records("models")),
+            "matched_models_count": matched_count,
+            "recommended_models": recommended,
+        }
+
     @app.post("/api/auth/setup")
     def setup(payload: SetupRequest, request: Request, response: Response):
         if request.client and request.client.host not in {"127.0.0.1", "::1", "testclient"}:
@@ -350,6 +418,20 @@ def create_app() -> FastAPI:
         ).rstrip("/"):
             raise HTTPException(403, "Cross-origin setup rejected")
         auth.initialize(payload.password)
+        prefs = {
+            k: v
+            for k, v in (
+                ("locale", payload.locale),
+                ("theme", payload.theme),
+                ("restore_model_on_boot", payload.restore_model_on_boot),
+            )
+            if v is not None
+        }
+        if prefs:
+            current = db.settings()
+            current.update(prefs)
+            validated = StudioSettings.model_validate(current).model_dump()
+            db.put("settings", "main", validated)
         token = auth.login(payload.password, request.client.host if request.client else "local")
         response.set_cookie(
             auth.COOKIE,
