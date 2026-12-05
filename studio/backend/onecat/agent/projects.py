@@ -31,7 +31,23 @@ EXCLUDED = {
     "dist",
     "build",
 }
-STUDIO_INTERNAL_DIRS = {"models", "cache", "ota", "studio", "agent", "tmp", "logs"}
+STUDIO_INTERNAL_DIRS = {
+    "models",
+    "cache",
+    "ota",
+    "studio",
+    "agent",
+    "tmp",
+    "logs",
+    "runtimes",
+    "backups",
+    "benchmarks",
+    "downloads",
+    "jobs",
+    "modelscope-config",
+    "updates",
+    "uploads",
+}
 
 
 def default_workspaces_dir() -> Path:
@@ -195,9 +211,14 @@ def files(project_id):
             if name in EXCLUDED or len(path) > 500:
                 continue
             # Legacy workspaces that accidentally mounted Studio's data root should
-            # never flood the file tree with internal model weights, cache, or DB files.
+            # never flood the file tree with internal model weights, runtimes, caches, or DB files.
             if is_state and not prefix and (
-                name in STUDIO_INTERNAL_DIRS or name.startswith("onecat.db")
+                name.startswith(".")
+                or name in STUDIO_INTERNAL_DIRS
+                or name.startswith("onecat.db")
+                or name.startswith("studio.db")
+                or name.endswith(".lock")
+                or name == "server.json"
             ):
                 continue
             try:
