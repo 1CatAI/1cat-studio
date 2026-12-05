@@ -72,6 +72,15 @@ export function SettingsPage() {
   const t = useText();
   const { data, error, refresh } = useQuery<Settings>("/api/settings");
   const { data: runtimes } = useQuery<{ items: Runtime[] }>("/api/runtimes");
+  const { data: updateInfo } = useQuery<{
+    runtime_update?: {
+      name: string;
+      version: string;
+      release_id?: string | null;
+      can_direct_upgrade?: boolean;
+      needs_upgrade?: boolean;
+    } | null;
+  }>("/api/updates");
   const { data: cap } = useQuery<{
     version: string;
     gpu_control: boolean;
@@ -210,12 +219,34 @@ export function SettingsPage() {
       <div className="oc-panel" id="settings-runtimes">
         <div className="oc-row">
           <h2>{t("运行包版本", "Runtime versions")}</h2>
-          <Button variant="outline" asChild>
-            <Link to="/setup">
-              <PackageOpen />
-              {t("安装或导入", "Install or import")}
-            </Link>
-          </Button>
+          <div className="oc-actions">
+            {updateInfo?.runtime_update?.needs_upgrade &&
+              updateInfo.runtime_update.can_direct_upgrade && (
+                <Action
+                  run={() =>
+                    mutation("/api/runtimes/upgrade-latest", {
+                      release_id: updateInfo.runtime_update?.release_id || undefined,
+                    })
+                  }
+                  success={t(
+                    "已开始后台更新推理引擎，完成后自动设为默认（不影响运行中模型）",
+                    "Runtime update started in background; will activate automatically for next launch",
+                  )}
+                >
+                  <Download />
+                  {t(
+                    `一键更新至 ${updateInfo.runtime_update.version}`,
+                    `Update to ${updateInfo.runtime_update.version}`,
+                  )}
+                </Action>
+              )}
+            <Button variant="outline" asChild>
+              <Link to="/setup">
+                <PackageOpen />
+                {t("安装或导入", "Install or import")}
+              </Link>
+            </Button>
+          </div>
         </div>
         {runtimes?.items.map((r) => (
           <div className="oc-list-row" key={r.id}>

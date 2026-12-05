@@ -593,6 +593,8 @@ def install(job: Job):
                 raise ValueError(
                     "Registered environment is missing its Python executable; import a repaired environment"
                 )
+            if job.payload.get("auto_activate"):
+                activate_runtime_as_default(existing)
             return {"runtime_id": existing["id"], "already_installed": True}
         uv = find_uv()
         if not uv:
@@ -764,6 +766,8 @@ def install(job: Job):
                 "release": release,
             }
         )
+        if job.payload.get("auto_activate"):
+            activate_runtime_as_default(record)
         return {"runtime_id": record["id"]}
 
 
@@ -874,6 +878,18 @@ def _migrate_managed_profiles_to_runtime(record: dict) -> list[str]:
         updated = {**profile, "runtime_id": record["id"]}
         db.put("profiles", profile["id"], updated)
         migrated.append(profile["id"])
+    return migrated
+
+
+def activate_runtime_as_default(record: dict) -> list[str]:
+    """Make a validated runtime the default for subsequent launches without stopping active inference."""
+    settings = db.settings()
+    settings["default_runtime_id"] = record["id"]
+    db.put("settings", "main", settings)
+    migrated = _migrate_managed_profiles_to_runtime(record)
+    from . import catalog
+
+    catalog.backfill_default_profiles()
     return migrated
 
 

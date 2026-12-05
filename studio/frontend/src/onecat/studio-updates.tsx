@@ -22,8 +22,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/onecat/ui";
-import { api, mutation, useQuery } from "./api";
-import { bytes, ErrorNotice, useText } from "./common";
+import { api, mutation, refreshData, useQuery, type Job } from "./api";
+import { bytes, ErrorNotice, jobLabel, useText } from "./common";
 import { SPRING, SpringNumber, useInterfaceMotion } from "./motion";
 
 type Highlight = {
@@ -66,6 +66,9 @@ type Release = {
     package_format?: string;
     size?: number | null;
     downloadable?: boolean;
+    can_direct_upgrade?: boolean;
+    release_id?: string | null;
+    source?: string;
     needs_upgrade?: boolean;
     notes?: string;
   } | null;
@@ -218,19 +221,49 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
   const [checked, setChecked] = useState<Release>();
   const [checking, setChecking] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [rtStarting, setRtStarting] = useState(false);
+  const [rtError, setRtError] = useState("");
   const [startError, setStartError] = useState("");
   const [spotlightOpen, setSpotlightOpen] = useState(false);
   const [notesModalOpen, setNotesModalOpen] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const sawRestart = useRef(false);
+  const completedRtJob = useRef("");
 
   const release = checked || query.data;
   const [pollMs, setPollMs] = useState(15000);
+  const [rtPollMs, setRtPollMs] = useState(10000);
   const progress = useQuery<{
     current: string;
     status: Status;
     blocked_reason: string | null;
   }>("/api/updates/progress", pollMs);
+  const jobsQuery = useQuery<{ items: Job[] }>("/api/jobs", rtPollMs);
+
+  const rtJobs = (jobsQuery.data?.items || [])
+    .filter((j) => j.kind === "install_runtime")
+    .sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+  const activeRtJob = rtJobs.find((j) => !["completed", "failed", "cancelled"].includes(j.state));
+  const latestRtJob = activeRtJob || rtJobs[0];
+  const rtBusy = rtStarting || !!activeRtJob;
+
+  useEffect(() => {
+    setRtPollMs(rtBusy ? 1500 : 10000);
+  }, [rtBusy]);
+
+  useEffect(() => {
+    if (
+      latestRtJob &&
+      latestRtJob.state === "completed" &&
+      completedRtJob.current !== latestRtJob.id
+    ) {
+      completedRtJob.current = latestRtJob.id;
+      refreshData();
+      api<Release>("/api/updates?force=true")
+        .then((fresh) => setChecked(fresh))
+        .catch(() => {});
+    }
+  }, [latestRtJob?.id, latestRtJob?.state]);
 
   const status = progress.data?.status;
   const stage = status?.stage;
@@ -334,6 +367,28 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
       setStartError(String((err as Error).message || err));
     } finally {
       setChecking(false);
+    }
+  }
+
+  async function handleDirectRuntimeUpgrade() {
+    if (rtBusy) return;
+    setRtStarting(true);
+    setRtError("");
+    try {
+      const res = await mutation<{ already_installed?: boolean }>(
+        "/api/runtimes/upgrade-latest",
+        { release_id: release?.runtime_update?.release_id || undefined },
+      );
+      jobsQuery.refresh();
+      if (res?.already_installed) {
+        refreshData();
+        const fresh = await api<Release>("/api/updates?force=true").catch(() => undefined);
+        if (fresh) setChecked(fresh);
+      }
+    } catch (err) {
+      setRtError(String((err as Error).message || err));
+    } finally {
+      setRtStarting(false);
     }
   }
 
@@ -515,21 +570,71 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                 </div>
               )}
               {!release?.runtime_restart_pending &&
-                release?.runtime_update?.needs_upgrade && (
+                (release?.runtime_update?.needs_upgrade || activeRtJob) && (
                   <div className="oc-ota-runtime-pill oc-ota-runtime-action" role="note">
                     <Cpu size={14} aria-hidden="true" />
-                    <span>
-                      {t(
-                        `发现新版推理引擎 ${release.runtime_update.name}${release.runtime_update.current_version ? `（v${release.runtime_update.current_version} → v${release.runtime_update.version}）` : ""}`,
-                        `Runtime update available: ${release.runtime_update.name}${release.runtime_update.current_version ? ` (v${release.runtime_update.current_version} → v${release.runtime_update.version})` : ""}`,
+                    <span style={{ flex: 1 }}>
+                      {activeRtJob ? (
+                        <>
+                          <strong>
+                            {activeRtJob.cancel_requested
+                              ? t("正在取消引擎更新…", "Cancelling runtime update…")
+                              : jobLabel(activeRtJob.stage, t)}
+                          </strong>
+                          {activeRtJob.expected_bytes ? (
+                            <>
+                              {" · "}
+                              {bytes(activeRtJob.downloaded_bytes || 0)} /{" "}
+                              {bytes(activeRtJob.expected_bytes)}
+                              {activeRtJob.bytes_per_second
+                                ? ` · ${bytes(activeRtJob.bytes_per_second)}/s`
+                                : ""}
+                            </>
+                          ) : null}
+                        </>
+                      ) : (
+                        t(
+                          `发现新版推理引擎 ${release?.runtime_update?.name}${release?.runtime_update?.current_version ? `（v${release.runtime_update.current_version} → v${release.runtime_update.version}）` : ""}，无需等待 Studio 版本更新`,
+                          `Runtime update available: ${release?.runtime_update?.name}${release?.runtime_update?.current_version ? ` (v${release.runtime_update.current_version} → v${release.runtime_update.version})` : ""} — install directly`,
+                        )
                       )}
                     </span>
-                    <Link to="/setup" className="oc-ota-runtime-link">
-                      {t("前往升级", "Upgrade")}
-                      <ChevronRight size={13} aria-hidden="true" />
-                    </Link>
+                    {activeRtJob ? (
+                      <button
+                        type="button"
+                        className="oc-ota-runtime-link"
+                        disabled={activeRtJob.cancel_requested}
+                        onClick={() =>
+                          void mutation(`/api/jobs/${activeRtJob.id}/cancel`).then(() =>
+                            jobsQuery.refresh(),
+                          )
+                        }
+                      >
+                        {t("取消", "Cancel")}
+                      </button>
+                    ) : release?.runtime_update?.can_direct_upgrade ? (
+                      <button
+                        type="button"
+                        className="oc-ota-runtime-link"
+                        disabled={rtBusy}
+                        onClick={() => void handleDirectRuntimeUpgrade()}
+                      >
+                        {rtStarting ? (
+                          <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Download size={13} aria-hidden="true" />
+                        )}
+                        {t("一键更新引擎", "Update runtime")}
+                      </button>
+                    ) : (
+                      <Link to="/setup" className="oc-ota-runtime-link">
+                        {t("前往升级", "Upgrade")}
+                        <ChevronRight size={13} aria-hidden="true" />
+                      </Link>
+                    )}
                   </div>
                 )}
+              {rtError && <ErrorNotice error={rtError} />}
               <div className="oc-ota-dual-actions">
                 <motion.button
                   type="button"
@@ -580,24 +685,51 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                 <span className="oc-ota-new-tag">{t("新版本", "New")}</span>
               </div>
 
-              {release?.runtime_update?.needs_upgrade && (
-                <div className="oc-ota-runtime-pill">
+              {(release?.runtime_update?.needs_upgrade || activeRtJob) && (
+                <div className="oc-ota-runtime-pill oc-ota-runtime-action">
                   <Cpu size={14} aria-hidden="true" />
-                  <span>
-                    <strong>{t("同步升级推理引擎", "Includes 1Cat-vLLM upgrade")}</strong>
-                    {" · "}
-                    {release.runtime_update.current_version
-                      ? `v${release.runtime_update.current_version} → v${release.runtime_update.version}`
-                      : release.runtime_update.name}
-                    {release.runtime_update.size
-                      ? ` · ${bytes(release.runtime_update.size)}`
-                      : ""}
-                    {release.runtime_update.notes
-                      ? ` · ${release.runtime_update.notes}`
-                      : ""}
+                  <span style={{ flex: 1 }}>
+                    {activeRtJob ? (
+                      <>
+                        <strong>{jobLabel(activeRtJob.stage, t)}</strong>
+                        {activeRtJob.expected_bytes
+                          ? ` · ${bytes(activeRtJob.downloaded_bytes || 0)} / ${bytes(activeRtJob.expected_bytes)}`
+                          : ""}
+                      </>
+                    ) : (
+                      <>
+                        <strong>{t("同步升级推理引擎", "Includes 1Cat-vLLM upgrade")}</strong>
+                        {" · "}
+                        {release?.runtime_update?.current_version
+                          ? `v${release.runtime_update.current_version} → v${release.runtime_update.version}`
+                          : release?.runtime_update?.name}
+                        {release?.runtime_update?.size
+                          ? ` · ${bytes(release.runtime_update.size)}`
+                          : ""}
+                        {release?.runtime_update?.notes
+                          ? ` · ${release.runtime_update.notes}`
+                          : ""}
+                      </>
+                    )}
                   </span>
+                  {!activeRtJob && release?.runtime_update?.can_direct_upgrade && (
+                    <button
+                      type="button"
+                      className="oc-ota-runtime-link"
+                      disabled={rtBusy}
+                      onClick={() => void handleDirectRuntimeUpgrade()}
+                    >
+                      {rtStarting ? (
+                        <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Download size={13} aria-hidden="true" />
+                      )}
+                      {t("直接更新引擎", "Update runtime only")}
+                    </button>
+                  )}
                 </div>
               )}
+              {rtError && <ErrorNotice error={rtError} />}
 
               {(highlights.length > 0 || release?.notes) && (
                 <div className="oc-ota-brief-notes">

@@ -283,6 +283,92 @@ def _active_engine_runtime_mismatch(current_runtime: dict | None) -> dict | None
     return None
 
 
+def _catalog_runtime_candidate(force: bool = False) -> dict | None:
+    """Discover the newest compatible 1Cat-vLLM release from the independent runtime catalog."""
+    try:
+        from . import gpu, runtime_releases
+
+        cat = runtime_releases.catalog(force=force)
+        devices = gpu.snapshot().get("gpus") or []
+        for item in cat.get("items") or []:
+            if item.get("prerelease"):
+                continue
+            if runtime_releases.availability(item, devices):
+                continue
+            return item
+    except Exception:
+        return None
+    return None
+
+
+def _build_runtime_update(
+    manifest: dict | None,
+    current_runtime: dict | None,
+    *,
+    force: bool = False,
+) -> dict | None:
+    cur_rt_ver = (current_runtime or {}).get("version") or ""
+    manifest_rt = None
+    if isinstance(manifest, dict):
+        raw = manifest.get("runtime_wheel") or manifest.get("runtime")
+        if isinstance(raw, dict) and raw.get("version"):
+            manifest_rt = raw
+
+    catalog_rt = _catalog_runtime_candidate(force=force)
+
+    chosen_manifest = manifest_rt
+    chosen_catalog = catalog_rt
+    # Prefer whichever source carries the newer runtime version; never gate runtime updates on Studio version.
+    use_catalog_as_primary = False
+    if chosen_catalog and not chosen_manifest:
+        use_catalog_as_primary = True
+    elif chosen_catalog and chosen_manifest:
+        if _is_newer_runtime(str(chosen_catalog.get("version") or ""), str(chosen_manifest.get("version") or "")):
+            use_catalog_as_primary = True
+
+    if use_catalog_as_primary and chosen_catalog:
+        target_rt_ver = str(chosen_catalog["version"])
+        needs_rt_upgrade = _is_newer_runtime(target_rt_ver, cur_rt_ver)
+        return {
+            "name": chosen_catalog.get("title") or f"1Cat-vLLM {target_rt_ver}",
+            "version": target_rt_ver,
+            "current_version": _norm_rt_version(cur_rt_ver) or None,
+            "package_format": "wheel",
+            "size": int(chosen_catalog.get("bytes") or 0) or None,
+            "downloadable": True,
+            "can_direct_upgrade": True,
+            "release_id": chosen_catalog.get("id"),
+            "source": "catalog",
+            "needs_upgrade": needs_rt_upgrade,
+            "notes": "",
+        }
+
+    if chosen_manifest:
+        target_rt_ver = str(chosen_manifest["version"])
+        downloadable_rt = bool(chosen_manifest.get("url") and chosen_manifest.get("sha256"))
+        catalog_release_id = chosen_catalog.get("id") if chosen_catalog else None
+        can_direct = bool(catalog_release_id)
+        needs_rt_upgrade = (downloadable_rt or can_direct) and _is_newer_runtime(target_rt_ver, cur_rt_ver)
+        comp_bytes = sum(int(c.get("size") or 0) for c in (chosen_manifest.get("companion_assets") or []))
+        rt_total_size = (int(chosen_manifest["size"]) + comp_bytes) if chosen_manifest.get("size") else (
+            int(chosen_catalog.get("bytes") or 0) or None if chosen_catalog else None
+        )
+        return {
+            "name": chosen_manifest.get("name") or f"1Cat-vLLM {target_rt_ver}",
+            "version": target_rt_ver,
+            "current_version": _norm_rt_version(cur_rt_ver) or None,
+            "package_format": chosen_manifest.get("package_format") or "wheel",
+            "size": rt_total_size,
+            "downloadable": downloadable_rt or can_direct,
+            "can_direct_upgrade": can_direct,
+            "release_id": catalog_release_id,
+            "source": "manifest",
+            "needs_upgrade": needs_rt_upgrade,
+            "notes": chosen_manifest.get("notes") or "",
+        }
+    return None
+
+
 def check(force: bool = False) -> dict:
     current = deployment()
     current_runtime = _installed_runtime_summary()
@@ -335,25 +421,7 @@ def check(force: bool = False) -> dict:
             and manifest["sequence"] > current["sequence"]
             and manifest["version"] != current["version"]
         )
-        runtime_meta = manifest.get("runtime") if isinstance(manifest.get("runtime"), dict) else None
-        runtime_update = None
-        if runtime_meta and runtime_meta.get("version"):
-            cur_rt_ver = (current_runtime or {}).get("version") or ""
-            target_rt_ver = str(runtime_meta["version"])
-            downloadable_rt = bool(runtime_meta.get("url") and runtime_meta.get("sha256"))
-            needs_rt_upgrade = downloadable_rt and _is_newer_runtime(target_rt_ver, cur_rt_ver)
-            comp_bytes = sum(int(c.get("size") or 0) for c in (runtime_meta.get("companion_assets") or []))
-            rt_total_size = (int(runtime_meta["size"]) + comp_bytes) if runtime_meta.get("size") else None
-            runtime_update = {
-                "name": runtime_meta.get("name") or f"1Cat-vLLM {target_rt_ver}",
-                "version": target_rt_ver,
-                "current_version": _norm_rt_version(cur_rt_ver) or None,
-                "package_format": runtime_meta.get("package_format") or "runtime-tar.gz",
-                "size": rt_total_size,
-                "downloadable": downloadable_rt,
-                "needs_upgrade": needs_rt_upgrade,
-                "notes": runtime_meta.get("notes") or "",
-            }
+        runtime_update = _build_runtime_update(manifest, current_runtime, force=force)
         available = studio_available
         result.update(
             latest=manifest["version"],
@@ -376,6 +444,8 @@ def check(force: bool = False) -> dict:
         )
     except (OSError, ValueError, KeyError) as error:
         result["error"] = str(error)[:300]
+        # Even if the Studio channel is temporarily unavailable, independent runtime updates remain discoverable.
+        result["runtime_update"] = _build_runtime_update(None, current_runtime, force=force)
     return result
 
 

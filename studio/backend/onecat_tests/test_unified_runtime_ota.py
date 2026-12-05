@@ -516,3 +516,115 @@ def test_runtime_release_id_validator_accepts_pep440_local_and_rejects_traversal
     assert runtimes.VALID_RUNTIME_RELEASE_ID.fullmatch("github-123456-0123456789ab")
     assert not runtimes.VALID_RUNTIME_RELEASE_ID.fullmatch("mirror-../escape-0123456789ab")
     assert not runtimes.VALID_RUNTIME_RELEASE_ID.fullmatch("mirror-1.6.1/bad-0123456789ab")
+
+
+def test_publish_deb_wheel_runtime_keeps_min_updater_1_for_legacy_clients(tmp_path, monkeypatch):
+    mod = _load_script("publish-deb-update.py")
+    from cryptography.hazmat.primitives.serialization import NoEncryption, PrivateFormat
+
+    priv = Ed25519PrivateKey.generate()
+    pub_b64 = base64.b64encode(
+        priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    ).decode("ascii")
+
+    key_file = tmp_path / "key.pem"
+    key_file.write_bytes(priv.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+    deb = tmp_path / "onecat-studio_0.7.14_amd64.deb"
+    deb.write_bytes(b"fake-deb-bytes")
+    out = tmp_path / "out"
+
+    monkeypatch.setattr(
+        mod,
+        "_read_deb_metadata",
+        lambda _p: (
+            {
+                "format": "onecat-studio-linux-v1",
+                "version": "0.7.14-abcdef1234",
+                "source_commit": "a" * 40,
+                "sequence": 1796470000,
+            },
+            "0.7.14+1796470000.abcdef1234",
+            100_000_000,
+        ),
+    )
+    orig_verify = protocol.verify
+    monkeypatch.setattr(protocol, "verify", lambda m, keys=None: orig_verify(m, keys={"k1": pub_b64}))
+
+    manifest = mod.publish_deb(
+        deb=deb,
+        out=out,
+        base_url="http://45.192.107.73:8089/onecat/studio",
+        signing_key=key_file,
+        key_id="k1",
+        runtime={
+            "name": "1Cat-vLLM 1.6.1+cu128",
+            "version": "1.6.1+cu128",
+            "package_format": "wheel",
+            "url": "http://45.192.107.73:8089/onecat/runtime/1cat_vllm-1.6.1+cu128-cp312-cp312-linux_x86_64.whl",
+            "sha256": "b" * 64,
+            "size": 123456,
+            "cuda": "12.8",
+            "torch": "2.10.0",
+            "python": "3.12",
+        },
+    )
+    # Legacy 0.6.x~0.7.10 (UPDATER_VERSION=1) clients must NOT be blocked or try tarfile.open() on a .whl.
+    assert manifest["min_updater"] == 1
+    assert "url" not in manifest["runtime"]
+    assert manifest["runtime"]["version"] == "1.6.1+cu128"
+    assert manifest["runtime_wheel"]["package_format"] == "wheel"
+    assert manifest["runtime_wheel"]["url"].endswith(".whl")
+
+
+def test_updates_check_discovers_independent_runtime_without_studio_update(monkeypatch):
+    monkeypatch.setattr(
+        updates,
+        "deployment",
+        lambda: {
+            "mode": "deb",
+            "version": "0.7.14-abcdef1234",
+            "source_commit": "a" * 40,
+            "sequence": 1796470000,
+        },
+    )
+    monkeypatch.setattr(updates, "deb_updater_available", lambda force=False: True)
+    monkeypatch.setattr(updates, "busy_reason", lambda: None)
+    monkeypatch.setattr(updates, "read_status", lambda: {})
+    monkeypatch.setattr(
+        updates,
+        "_installed_runtime_summary",
+        lambda: {"id": "1cat-vllm-1.5.5", "name": "1Cat-vLLM 1.5.5", "version": "1.5.5"},
+    )
+    monkeypatch.setattr(updates, "_active_engine_runtime_mismatch", lambda _cur: None)
+    monkeypatch.setattr(
+        updates,
+        "fetch",
+        lambda force=False: {
+            "format": protocol.FORMAT,
+            "package_format": "deb",
+            "channel": "stable",
+            "version": "0.7.14-abcdef1234",
+            "sequence": 1796470000,
+            "url": "http://45.192.107.73:8089/onecat/studio/onecat-studio_0.7.14_amd64.deb",
+            "size": 1000,
+            "notes": "",
+        },
+    )
+    monkeypatch.setattr(
+        updates,
+        "_catalog_runtime_candidate",
+        lambda force=False: {
+            "id": "mirror-1.6.2-cu128-0123456789ab",
+            "version": "1.6.2+cu128",
+            "title": "1Cat-vLLM 1.6.2+cu128",
+            "bytes": 288235517,
+        },
+    )
+    result = updates.check(force=True)
+    assert result["available"] is False
+    rt = result["runtime_update"]
+    assert rt is not None
+    assert rt["needs_upgrade"] is True
+    assert rt["can_direct_upgrade"] is True
+    assert rt["release_id"] == "mirror-1.6.2-cu128-0123456789ab"
+    assert rt["version"] == "1.6.2+cu128"

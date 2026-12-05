@@ -715,7 +715,57 @@ def create_app() -> FastAPI:
         release = releases.resolve(release_id, gpu.snapshot()["gpus"])
         # Capture only the server's recipe, including exact companion assets and hashes.
         with _runtime_install_lock:
-            return scheduled_job("install_runtime", {"release_id": release["id"], "release": release})
+            return scheduled_job(
+                "install_runtime",
+                {
+                    "release_id": release["id"],
+                    "release": release,
+                    "auto_activate": bool((payload or {}).get("auto_activate")),
+                },
+            )
+
+    @admin.post("/runtimes/upgrade-latest")
+    def runtime_upgrade_latest(payload: dict | None = None):
+        from . import runtime_releases as releases
+
+        devices = gpu.snapshot()["gpus"]
+        cat = releases.catalog(force=True)
+        requested_id = str((payload or {}).get("release_id") or "").strip()
+        target = None
+        if requested_id:
+            target = next((item for item in cat["items"] if item["id"] == requested_id), None)
+        if target is None:
+            for item in cat["items"]:
+                if item.get("prerelease"):
+                    continue
+                if not releases.availability(item, devices):
+                    target = item
+                    break
+        if target is None:
+            raise ValueError(
+                "未找到适配当前设备的 1Cat-vLLM 发行版，请检查网络或手动导入 / "
+                "No compatible 1Cat-vLLM release found for this host"
+            )
+        problems = releases.availability(target, devices)
+        if problems:
+            raise ValueError("; ".join(problems))
+        existing = releases.installed_runtime(target)
+        if existing and Path(existing["python_path"]).is_file():
+            runtimes.activate_runtime_as_default(existing)
+            return {
+                "already_installed": True,
+                "runtime_id": existing["id"],
+                "version": target["version"],
+            }
+        with _runtime_install_lock:
+            return scheduled_job(
+                "install_runtime",
+                {
+                    "release_id": target["id"],
+                    "release": target,
+                    "auto_activate": True,
+                },
+            )
 
     @admin.post("/runtimes/offline")
     def runtime_offline(payload: dict):

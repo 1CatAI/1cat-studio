@@ -105,8 +105,11 @@ def publish_deb(
         sha = hashlib.file_digest(stream, "sha256").hexdigest()
 
     mirror_urls = [m.rstrip("/") + "/" + filename for m in (mirrors or []) if m.strip()]
-    has_downloadable_runtime = bool(
-        isinstance(runtime, dict) and runtime.get("url") and runtime.get("sha256")
+    is_wheel_runtime = bool(
+        isinstance(runtime, dict)
+        and runtime.get("package_format") == "wheel"
+        and runtime.get("url")
+        and runtime.get("sha256")
     )
     manifest = {
         "format": protocol.FORMAT,
@@ -126,12 +129,21 @@ def publish_deb(
         "size": deb.stat().st_size,
         "unpacked_size": unpacked_size,
         "target": "linux-x86_64",
-        "min_updater": 2 if has_downloadable_runtime else 1,
+        # Always keep min_updater=1 so 0.5.x/0.6.x/0.7.0~0.7.10 clients can OTA upgrade cleanly.
+        # Wheel runtime payloads go in `runtime_wheel` so v1 updaters never try tarfile.open() on a .whl.
+        "min_updater": 1,
         "key_id": key_id,
         "release_date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "notes": notes,
     }
-    if runtime:
+    if is_wheel_runtime and runtime:
+        manifest["runtime"] = {
+            "name": runtime.get("name") or f"1Cat-vLLM {runtime['version']}",
+            "version": runtime["version"],
+            "notes": runtime.get("notes") or "",
+        }
+        manifest["runtime_wheel"] = runtime
+    elif runtime:
         manifest["runtime"] = runtime
     key = serialization.load_pem_private_key(signing_key.read_bytes(), password=None)
     if not isinstance(key, Ed25519PrivateKey):

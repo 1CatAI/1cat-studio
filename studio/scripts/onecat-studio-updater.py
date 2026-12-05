@@ -1017,7 +1017,7 @@ def stage_bundled_runtime(
     set_status,
 ) -> dict | None:
     """Download, verify, and deploy a signed 1Cat-vLLM runtime alongside Studio OTA."""
-    rt = manifest.get("runtime")
+    rt = manifest.get("runtime_wheel") or manifest.get("runtime")
     if not isinstance(rt, dict) or not rt.get("url") or not rt.get("sha256"):
         return None
     rt_ver = re.sub(r"[^A-Za-z0-9._+-]+", "-", str(rt.get("version") or "latest")).strip("-") or "latest"
