@@ -23,6 +23,7 @@ class StudioSettings(StrictModel):
     locale: Literal["zh-CN", "en"]
     theme: Literal["light", "dark", "system"]
     update_channel: str | None = None
+    default_runtime_id: str | None = None
 
     @field_validator("model_directory")
     @classmethod

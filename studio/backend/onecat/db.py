@@ -128,6 +128,7 @@ def settings() -> dict:
         "autostart_profile": None,
         "restore_model_on_boot": bool(stored.get("autostart_profile")),
         "update_channel": None,
+        "default_runtime_id": None,
         "host": "127.0.0.1",
         "port": 8888,
         "locale": "zh-CN",

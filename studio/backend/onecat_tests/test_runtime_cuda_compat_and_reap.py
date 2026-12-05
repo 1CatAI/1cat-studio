@@ -107,3 +107,17 @@ def test_runtime_manifest_ignores_docs_and_dotfiles_but_enforces_weights_and_con
         {"path": "model-00001.safetensors", "bytes": 999, "sha256": "9" * 64},
     ]
     assert models._runtime_manifest(live_weight_drifted) != models._runtime_manifest(pinned)
+
+
+def test_studio_settings_accepts_default_runtime_id_on_port_change(tmp_path, monkeypatch):
+    from onecat.schemas import StudioSettings
+
+    monkeypatch.setenv("ONECAT_STUDIO_HOME", str(tmp_path / "state"))
+    before = db.settings()
+    before["default_runtime_id"] = "mirror-1.6.1-cu128-d6e3ffd146da"
+    db.put("settings", "main", before)
+
+    merged = {**db.settings(), "port": 9090}
+    validated = StudioSettings.model_validate(merged).model_dump()
+    assert validated["port"] == 9090
+    assert validated["default_runtime_id"] == "mirror-1.6.1-cu128-d6e3ffd146da"
