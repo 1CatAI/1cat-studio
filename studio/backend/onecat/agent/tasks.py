@@ -1244,7 +1244,67 @@ class Run:
             workers.pop(self.record["id"], None)
             runs.pop(self.record["id"], None)
 
+    def _normalize_workspace_path(self, candidate: str) -> str | None:
+        raw = candidate.strip().strip("`'\"()[]<>,;:")
+        if not raw or "://" in raw:
+            return None
+        ws_root = projects.root(self.project["id"]).resolve()
+        try:
+            p = Path(raw)
+            if p.is_absolute():
+                rel = p.resolve().relative_to(ws_root).as_posix()
+            else:
+                rel = raw
+                while rel.startswith("./"):
+                    rel = rel[2:]
+            if not rel:
+                return None
+            return "/".join(projects.parts(rel))
+        except (ValueError, OSError):
+            return None
+
+    def record_touched_input(self, raw_input) -> None:
+        if not hasattr(self, "touched_paths"):
+            self.touched_paths = set()
+        if isinstance(raw_input, dict):
+            for key in ("file_path", "path", "target_file", "destination", "output_path"):
+                val = raw_input.get(key)
+                if isinstance(val, str):
+                    norm = self._normalize_workspace_path(val)
+                    if norm:
+                        self.touched_paths.add(norm)
+            for key in ("command", "cmd", "script"):
+                val = raw_input.get(key)
+                if isinstance(val, str):
+                    for match in re.findall(r"[\w./-]+\.(?:html?|svg|jsx|tsx|css|js|ts|py|md|json)\b", val):
+                        norm = self._normalize_workspace_path(match)
+                        if norm:
+                            self.touched_paths.add(norm)
+
+    def _collect_turn_candidate_paths(self) -> set[str]:
+        candidates = set(getattr(self, "touched_paths", set()))
+        turn = self.record.get("current_turn")
+        turn_prefix = f"dsh:{turn}:" if turn else None
+        for item in self.record.get("items", []):
+            if turn_prefix and not str(item.get("id", "")).startswith(turn_prefix):
+                continue
+            if item.get("type") == "fileChange":
+                for ch in item.get("changes") or []:
+                    if isinstance(ch, dict) and isinstance(ch.get("path"), str):
+                        norm = self._normalize_workspace_path(ch["path"])
+                        if norm:
+                            candidates.add(norm)
+            elif item.get("type") == "agentMessage":
+                text = item.get("text") or ""
+                for match in re.findall(r"`([^`\n]{1,260}\.(?:html?|svg|jsx|tsx|css|js|ts|py|md|json))`", text):
+                    norm = self._normalize_workspace_path(match)
+                    if norm:
+                        candidates.add(norm)
+        return candidates
+
     def snapshot_files(self):
+        self.turn_started_at = time.time()
+        self.touched_paths = set()
         listing = projects.files(self.project["id"])
         baseline = {}
         budget = 16 * 1024 * 1024
@@ -1265,10 +1325,31 @@ class Run:
         baseline = getattr(self, "baseline", {})
         listing = projects.files(self.project["id"])
         current = {f["path"]: f for f in listing["items"]}
+        turn_started = float(getattr(self, "turn_started_at", 0.0) or 0.0)
+        ws_root = projects.root(self.project["id"])
+        # Even when a large workspace exceeds the 2,000-file walk cap, verify any
+        # files directly written or referenced during this turn so they still show up
+        # in "Files changed this turn" and can be previewed with one click.
+        verified_extra: set[str] = set()
+        if listing["truncated"] or getattr(self, "baseline_truncated", False):
+            for rel in self._collect_turn_candidate_paths():
+                if rel in current:
+                    if current[rel]["modified"] >= turn_started - 2.0:
+                        verified_extra.add(rel)
+                    continue
+                try:
+                    full = ws_root / rel
+                    info = full.lstat()
+                    if info.st_mtime >= turn_started - 2.0 and not full.is_symlink() and full.is_file():
+                        current[rel] = {"path": rel, "bytes": info.st_size, "modified": info.st_mtime}
+                        verified_extra.add(rel)
+                except OSError:
+                    continue
         changes, diffs, budget = [], [], 1024 * 1024
         for path in sorted(set(baseline) | set(current)):
-            if (path not in current and listing["truncated"]) or (
-                path not in baseline and getattr(self, "baseline_truncated", False)
+            if path not in verified_extra and (
+                (path not in current and listing["truncated"])
+                or (path not in baseline and getattr(self, "baseline_truncated", False))
             ):
                 continue  # An omitted file is not evidence of addition/deletion.
             before = baseline.get(path)
@@ -1883,6 +1964,7 @@ class DshRun(Run):
             item_id = f"dsh:{turn}:tool:{call_id}"
             title = str(update.get("title") or "tool")
             raw_input = update.get("rawInput")
+            self.record_touched_input(raw_input)
             command_label = _format_dsh_tool_label(title, raw_input)
             item = self.item(item_id)
             if item is None:

@@ -72,7 +72,7 @@ export function AgentProjectsModal({
   const t = useText();
   const { enabled } = useInterfaceMotion();
   const [tab, setTab] = useState<"manage" | "create">(initialMode);
-  const [createKind, setCreateKind] = useState<"local" | "blank" | "github">("local");
+  const [createKind, setCreateKind] = useState<"local" | "blank" | "github">("blank");
   const [name, setName] = useState("");
   const [repo, setRepo] = useState("");
   const [localPath, setLocalPath] = useState("");
@@ -234,19 +234,19 @@ export function AgentProjectsModal({
             <div className="oc-project-kind-row is-three">
               <button
                 type="button"
-                className={createKind === "local" ? "is-active" : ""}
-                onClick={() => setCreateKind("local")}
-              >
-                <HardDrive size={14} />
-                <span>{t("打开本机目录", "Local folder")}</span>
-              </button>
-              <button
-                type="button"
                 className={createKind === "blank" ? "is-active" : ""}
                 onClick={() => setCreateKind("blank")}
               >
                 <FolderPlus size={14} />
                 <span>{t("新建空白区", "Blank workspace")}</span>
+              </button>
+              <button
+                type="button"
+                className={createKind === "local" ? "is-active" : ""}
+                onClick={() => setCreateKind("local")}
+              >
+                <HardDrive size={14} />
+                <span>{t("打开本机目录", "Local folder")}</span>
               </button>
               <button
                 type="button"

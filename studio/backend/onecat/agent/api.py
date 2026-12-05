@@ -165,6 +165,11 @@ async def create_project(data: NewProject, local: bool = Depends(agent_access)):
         if data.repository:
             raise ValueError("不能同时指定本地目录与 GitHub 仓库 / Cannot combine local path and GitHub repository")
         resolved_path = Path(raw_path).expanduser().resolve()
+        if projects.is_forbidden_workspace(resolved_path):
+            raise ValueError(
+                "不能挂载 Studio 内部数据目录或系统根目录作为工作区，请使用「新建空白区」或选择具体项目子目录 / "
+                "Cannot mount Studio's data directory or a system root as a workspace; use a blank workspace or a project folder."
+            )
         if not resolved_path.is_dir():
             raise ValueError("目录不存在或无法访问 / Directory does not exist or is inaccessible")
         if not os.access(resolved_path, os.R_OK | os.X_OK):

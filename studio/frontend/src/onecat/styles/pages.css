@@ -2582,7 +2582,7 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   flex-shrink: 0;
 }
 .oc-agent-file-list button,
-.oc-agent-result button {
+.oc-agent-result .oc-agent-result-file {
   display: flex;
   gap: 9px;
   width: 100%;
@@ -2592,8 +2592,23 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   border-radius: 8px;
   font-size: 13px;
 }
+.oc-agent-result-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.oc-agent-result-row .oc-agent-result-file {
+  flex: 1;
+  min-width: 0;
+}
+.oc-agent-result-row .oc-agent-result-file:hover {
+  background: var(--secondary);
+}
+.oc-agent-result-preview {
+  flex-shrink: 0;
+}
 .oc-agent-file-list button > span,
-.oc-agent-result button > span {
+.oc-agent-result .oc-agent-result-file > span {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -5147,6 +5162,9 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 }
 .oc-agent-hud-chip.is-speed svg {
   color: var(--oc-success, #10b981);
+}
+.oc-agent-hud-chip.is-cache svg {
+  color: var(--primary);
 }
 .oc-agent-hud-chip.is-tool-live {
   background: color-mix(in srgb, var(--primary) 14%, transparent);

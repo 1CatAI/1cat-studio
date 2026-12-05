@@ -968,6 +968,53 @@ def test_download_disk_headroom_and_incomplete_cleanup(state, tmp_path, monkeypa
     assert models.incomplete_download_bytes("dealignai/Qwen3.8-Flash-Next-CYBERSECURITY-NVFP4") == 0
 
 
+def test_agent_workspace_guards_and_truncated_html_tracking(state, tmp_path, monkeypatch):
+    from pathlib import Path
+    from onecat import db
+    from onecat.agent import projects, tasks
+    from onecat.config import state_root
+
+    root_dir = state_root().resolve()
+    assert projects.is_forbidden_workspace(root_dir) is True
+    assert projects.is_forbidden_workspace(root_dir.parent) is True
+    assert projects.is_forbidden_workspace(root_dir / "models") is True
+    ws_dir = projects.default_workspaces_dir()
+    assert projects.is_forbidden_workspace(ws_dir) is False
+    sub_proj = ws_dir / "demo-site"
+    sub_proj.mkdir(parents=True, exist_ok=True)
+    assert projects.is_forbidden_workspace(sub_proj) is False
+
+    # Legacy workspace pointing to state_root() skips internal models/cache/db dirs
+    (root_dir / "models" / "big").mkdir(parents=True, exist_ok=True)
+    (root_dir / "models" / "big" / "w.bin").write_bytes(b"123")
+    (root_dir / "site").mkdir(parents=True, exist_ok=True)
+    (root_dir / "site" / "index.html").write_text("<h1>Hello</h1>", encoding="utf-8")
+    db.put("agent_projects", "legacy-root", {"id": "legacy-root", "name": "legacy", "path": str(root_dir)})
+    listed = projects.files("legacy-root")
+    paths = [item["path"] for item in listed["items"]]
+    assert "site/index.html" in paths
+    assert not any(p.startswith("models/") or p.startswith("onecat.db") for p in paths)
+
+    # Even in a genuinely truncated (>2,000 files) workspace, a newly written HTML file is captured in changes!
+    huge = tmp_path / "huge-repo"
+    huge.mkdir()
+    for i in range(2005):
+        (huge / f"a_{i:04d}.txt").write_text("x", encoding="utf-8")
+    db.put("agent_projects", "huge-id", {"id": "huge-id", "name": "huge", "path": str(huge)})
+    record = {"id": "task-1", "project_id": "huge-id", "current_turn": 1, "items": []}
+    run = tasks.Run(record, {"id": "huge-id", "path": str(huge)}, "build site")
+    run.snapshot_files()
+    assert run.baseline_truncated is True
+    # Agent creates z_site/index.html (alphabetically well past the 2,000-file walk cap)
+    (huge / "z_site").mkdir()
+    (huge / "z_site" / "index.html").write_text("<html><body>Starfield</body></html>", encoding="utf-8")
+    run.record_touched_input({"file_path": "z_site/index.html"})
+    result = run.file_changes()
+    assert result["files_truncated"] is True
+    assert any(c["path"] == "z_site/index.html" and c["kind"] == "added" for c in result["changes"])
+
+
+
 
 
 

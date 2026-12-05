@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
-import { Component, createRef, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEventHandler, type ReactNode } from "react";
+import { Component, createRef, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEventHandler, type ReactNode } from "react";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -888,6 +888,30 @@ export function AgentPage() {
     }
   }
 
+  async function previewProjectFile(targetPath: string) {
+    const pid = task?.project_id || projectId;
+    if (!pid || !targetPath) return;
+    setError("");
+    try {
+      const loaded = await api<{ path: string; text?: string; binary?: boolean }>(
+        `/api/agent/projects/${pid}/file?path=${encodeURIComponent(targetPath)}`,
+      );
+      if (loaded.binary || typeof loaded.text !== "string") {
+        setError(t("该文件不支持直接预览。", "This file cannot be previewed directly."));
+        return;
+      }
+      const candidate = fileArtifact(targetPath, loaded.text);
+      if (candidate) {
+        setFilePath(targetPath);
+        previewOrigin.current = { path: targetPath };
+        setPreview(candidate);
+        setPanel(null);
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
   function switchProject(nextId: string) {
     select(nextId);
     if (taskId) {
@@ -896,6 +920,24 @@ export function AgentPage() {
   }
 
   const previewable = /\.(html?|svg|jsx|tsx|js|css)$/i.test(filePath);
+  const directPreviewable = (path: string) => /\.(html?|svg|jsx|tsx)$/i.test(path);
+  const mentionedPreviewPaths = useMemo(() => {
+    if (!task || running) return [] as string[];
+    const seen = new Set((task.changes || []).map((c) => c.path));
+    const found: string[] = [];
+    const regex = /`([^`\n]{1,240}\.(?:html?|svg))`/gi;
+    for (const item of task.items || []) {
+      if (item.type !== "agentMessage" || !item.text) continue;
+      for (const match of item.text.matchAll(regex)) {
+        const raw = match[1].trim().replace(/^\.\//, "");
+        if (!raw || raw.startsWith("/") || raw.includes("..") || raw.includes("://")) continue;
+        if (seen.has(raw)) continue;
+        seen.add(raw);
+        found.push(raw);
+      }
+    }
+    return found.slice(0, 6);
+  }, [task, running]);
   const phaseText = livePhaseText(task, Boolean(optimistic), t);
   const showLiveBanner = (running || Boolean(optimistic)) && Boolean(phaseText);
 
@@ -1213,20 +1255,70 @@ export function AgentPage() {
               >
                 <strong>{t("本轮文件修改", "Files changed this turn")}</strong>
                 {task.changes.map((change) => (
-                  <button
-                    key={change.path}
-                    onClick={() => {
-                      setPanel(change.kind === "deleted" ? "diff" : "files");
-                      setPreview(undefined);
-                      setFilePath(change.path);
-                    }}
-                  >
-                    <FileCode size={15} />
-                    <span>{change.path}</span>
-                    <small>
-                      {change.kind === "added" ? t("新增", "Added") : change.kind === "deleted" ? t("删除", "Deleted") : t("修改", "Modified")}
-                    </small>
-                  </button>
+                  <div className="oc-agent-result-row" key={change.path}>
+                    <button
+                      type="button"
+                      className="oc-agent-result-file"
+                      onClick={() => {
+                        setPanel(change.kind === "deleted" ? "diff" : "files");
+                        setPreview(undefined);
+                        setFilePath(change.path);
+                      }}
+                    >
+                      <FileCode size={15} />
+                      <span>{change.path}</span>
+                      <small>
+                        {change.kind === "added" ? t("新增", "Added") : change.kind === "deleted" ? t("删除", "Deleted") : t("修改", "Modified")}
+                      </small>
+                    </button>
+                    {change.kind !== "deleted" && directPreviewable(change.path) && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="oc-agent-result-preview"
+                        onClick={() => void previewProjectFile(change.path)}
+                      >
+                        <Play size={13} />
+                        {t("预览", "Preview")}
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </motion.div>
+            )}
+
+            {!running && mentionedPreviewPaths.length > 0 && (
+              <motion.div
+                className="oc-agent-result"
+                initial={enabled ? { opacity: 0, y: 8 } : false}
+                animate={{ opacity: 1, y: 0 }}
+                transition={enabled ? SPRING.fluid : { duration: 0 }}
+              >
+                <strong>{t("可预览页面", "Previewable pages")}</strong>
+                {mentionedPreviewPaths.map((p) => (
+                  <div className="oc-agent-result-row" key={p}>
+                    <button
+                      type="button"
+                      className="oc-agent-result-file"
+                      onClick={() => {
+                        setPanel("files");
+                        setPreview(undefined);
+                        setFilePath(p);
+                      }}
+                    >
+                      <FileCode size={15} />
+                      <span>{p}</span>
+                    </button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="oc-agent-result-preview"
+                      onClick={() => void previewProjectFile(p)}
+                    >
+                      <Play size={13} />
+                      {t("预览", "Preview")}
+                    </Button>
+                  </div>
                 ))}
               </motion.div>
             )}

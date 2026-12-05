@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { memo, useEffect, useState } from "react";
-import { Gauge, ChevronDown, Zap, Wrench, Layers } from "lucide-react";
+import { Gauge, ChevronDown, Zap, Wrench, Layers, Database } from "lucide-react";
 import { format, useText } from "./common";
 import { SpringNumber } from "./motion";
 import { activeAgent, type AgentTask } from "./agent-state";
@@ -59,6 +59,15 @@ export const AgentStats = memo(function AgentStats({
     ctxUsed && ctxWindow && ctxWindow > 0
       ? Math.min(100, Math.round((ctxUsed / ctxWindow) * 100))
       : null;
+  const ctxPctExact =
+    ctxUsed && ctxWindow && ctxWindow > 0
+      ? Math.min(100, (ctxUsed / ctxWindow) * 100)
+      : null;
+  const cacheHitRatio =
+    task.usage.cache_missing_calls === 0 && task.usage.input_tokens > 0
+      ? Math.min(100, (task.usage.cached_tokens / task.usage.input_tokens) * 100)
+      : null;
+  const cacheHitPct = cacheHitRatio != null ? Math.round(cacheHitRatio) : null;
 
   if (!details) {
     return (
@@ -67,7 +76,7 @@ export const AgentStats = memo(function AgentStats({
         className="oc-agent-hud"
         onClick={onDetails}
         aria-label={t("查看任务统计", "Task statistics")}
-        title={t("点击查看首字延迟、生成速度、工具耗时与上下文详情", "Click to view TTFT, speed, tool time and context details")}
+        title={t("点击查看首字延迟、生成速度、缓存命中、工具耗时与上下文详情", "Click to view TTFT, speed, cache hits, tool time and context details")}
       >
         {ttft != null && (
           <span className="oc-agent-hud-chip" title={t("首字延迟 (TTFT)", "Time to first token (TTFT)")}>
@@ -99,14 +108,37 @@ export const AgentStats = memo(function AgentStats({
             <small>×{totalToolCalls}</small>
           </span>
         )}
-        <span className="oc-agent-hud-chip" title={t("累计输出 Token 与上下文占用", "Output tokens and context usage")}>
+        {cacheHitPct != null && (
+          <span
+            className="oc-agent-hud-chip is-cache"
+            title={t(
+              `前置缓存命中率：${format(task.usage.cached_tokens, 0)} / ${format(task.usage.input_tokens, 0)} 输入 Token`,
+              `Prefix cache hit rate: ${format(task.usage.cached_tokens, 0)} / ${format(task.usage.input_tokens, 0)} prompt tokens`,
+            )}
+          >
+            <Database size={11} />
+            <em>{t("缓存", "Cache")}</em>
+            <strong>{cacheHitPct}%</strong>
+          </span>
+        )}
+        <span
+          className="oc-agent-hud-chip"
+          title={
+            ctxUsed && ctxWindow
+              ? t(
+                  `累计输出 ${format(output, 0)} Token · 上下文窗口占用 ${format(ctxUsed, 0)} / ${format(ctxWindow, 0)}`,
+                  `Output ${format(output, 0)} tokens · Context window ${format(ctxUsed, 0)} / ${format(ctxWindow, 0)}`,
+                )
+              : t("累计输出 Token 与上下文窗口占用", "Output tokens and context window usage")
+          }
+        >
           <Layers size={11} />
           <strong>
             {task.usage.missing_calls > 0 && !live?.output_tokens
               ? t("详情", "Details")
               : `${format(output, 0)} tok`}
           </strong>
-          {ctxPct != null && <small>{ctxPct}%</small>}
+          {ctxPct != null && <small>{t(`上下文 ${ctxPct}%`, `Ctx ${ctxPct}%`)}</small>}
         </span>
         <ChevronDown size={12} className="oc-agent-hud-chevron" />
       </button>
@@ -121,7 +153,17 @@ export const AgentStats = memo(function AgentStats({
     [t("本机观测速率", "Locally observed speed"), rate == null ? "—" : `${format(rate, 1)} tok/s`],
     [t("累计输入", "Total input"), format(task.usage.input_tokens, 0)],
     [t("累计输出", "Total output"), format(output, 0)],
-    [t("缓存命中", "Cache hits"), task.usage.cache_missing_calls > 0 ? "—" : format(task.usage.cached_tokens, 0)],
+    [
+      t("前置缓存命中", "Prefix cache hits"),
+      task.usage.cache_missing_calls > 0
+        ? "—"
+        : cacheHitRatio != null
+          ? `${format(task.usage.cached_tokens, 0)} (${cacheHitRatio.toFixed(1)}%)`
+          : format(task.usage.cached_tokens, 0),
+    ],
+    ...(ctxUsed && ctxWindow
+      ? [[t("上下文窗口占用", "Context window usage"), `${format(ctxUsed, 0)} / ${format(ctxWindow, 0)} (${(ctxPctExact ?? 0).toFixed(1)}%)`]]
+      : []),
   ];
   return (
     <>

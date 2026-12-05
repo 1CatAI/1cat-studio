@@ -16,7 +16,49 @@ from ..config import state_root
 
 MAX_FILE = 10 * 1024 * 1024
 MAX_PROJECT = 256 * 1024 * 1024
-EXCLUDED = {".git", "node_modules", ".venv", "__pycache__", ".codex"}
+EXCLUDED = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".codex",
+    ".cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".next",
+    ".nuxt",
+    "dist",
+    "build",
+}
+STUDIO_INTERNAL_DIRS = {"models", "cache", "ota", "studio", "agent", "tmp", "logs"}
+
+
+def default_workspaces_dir() -> Path:
+    path = (state_root() / "agent/workspaces").resolve()
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def is_forbidden_workspace(target: Path) -> bool:
+    """Reject Studio's own data root (models/DB/cache) and its ancestors as a workspace."""
+    resolved = target.resolve()
+    root_dir = state_root().resolve()
+    if resolved == root_dir:
+        return True
+    if resolved in root_dir.parents:
+        return True
+    for internal in STUDIO_INTERNAL_DIRS:
+        if internal == "agent":
+            continue
+        sub = (root_dir / internal).resolve()
+        if resolved == sub or sub in resolved.parents:
+            return True
+    for agent_internal in ("tasks",):
+        sub = (root_dir / "agent" / agent_internal).resolve()
+        if resolved == sub or sub in resolved.parents:
+            return True
+    return False
 
 
 def get(project_id: str) -> dict:
@@ -49,9 +91,12 @@ def browse_directories(raw_path: str | None = None) -> dict:
                 ]
             except OSError:
                 readable_homes = []
+        home = Path.home().resolve()
+        safe_home = home if not is_forbidden_workspace(home) else None
         candidates = [
             *(readable_homes[:1]),
-            Path.home(),
+            *([safe_home] if safe_home else []),
+            default_workspaces_dir(),
             Path("/home"),
             Path("/"),
         ]
@@ -62,9 +107,12 @@ def browse_directories(raw_path: str | None = None) -> dict:
     if not target.is_dir():
         raise ValueError("目录不存在或无法访问 / Directory does not exist or is inaccessible")
     entries = []
+    root_dir = state_root().resolve()
     try:
         for child in sorted(target.iterdir(), key=lambda p: p.name.lower()):
             if child.name.startswith("."):
+                continue
+            if target == root_dir and child.name in STUDIO_INTERNAL_DIRS:
                 continue
             try:
                 if child.is_dir() and os.access(child, os.R_OK | os.X_OK):
@@ -136,6 +184,8 @@ def read(project_id, path):
 
 def files(project_id):
     result = []
+    project_root = root(project_id)
+    is_state = project_root.resolve() == state_root().resolve()
 
     def walk(fd, prefix=""):
         # Descriptor traversal also protects listing against directory-to-symlink
@@ -143,6 +193,12 @@ def files(project_id):
         for name in sorted(os.listdir(fd)):
             path = prefix + name
             if name in EXCLUDED or len(path) > 500:
+                continue
+            # Legacy workspaces that accidentally mounted Studio's data root should
+            # never flood the file tree with internal model weights, cache, or DB files.
+            if is_state and not prefix and (
+                name in STUDIO_INTERNAL_DIRS or name.startswith("onecat.db")
+            ):
                 continue
             try:
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -161,7 +217,7 @@ def files(project_id):
                 result.append({"path": path, "bytes": info.st_size, "modified": info.st_mtime})
         return False
 
-    fd = os.open(root(project_id), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = os.open(project_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         truncated = walk(fd)
     finally:
