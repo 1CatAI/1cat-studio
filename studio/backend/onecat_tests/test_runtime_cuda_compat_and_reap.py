@@ -121,3 +121,28 @@ def test_studio_settings_accepts_default_runtime_id_on_port_change(tmp_path, mon
     validated = StudioSettings.model_validate(merged).model_dump()
     assert validated["port"] == 9090
     assert validated["default_runtime_id"] == "mirror-1.6.1-cu128-d6e3ffd146da"
+
+
+def test_glibc_mismatch_and_missing_chat_template_friendly_errors(tmp_path):
+    from onecat import chat_runs
+
+    log = tmp_path / "engine.log"
+    log.write_text(
+        "ImportError: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found "
+        "(required by /var/lib/onecat-studio-data/runtimes/r/env/lib/python3.12/site-packages/vllm/_C.abi3.so)\n"
+    )
+    msg = engine.engine_failure_message(log)
+    assert "GLIBC_2.38" in msg
+    assert "Ubuntu 24.04+" in msg
+
+    formatted = chat_runs._format_upstream_chat_error(
+        {
+            "error": {
+                "message": "Cannot use chat template functions because tokenizer.chat_template is not set and no template argument was passed!",
+                "type": "BadRequestError",
+                "code": 400,
+            }
+        }
+    )
+    assert "缺少对话模板" in formatted
+    assert "chat_template.jinja" in formatted

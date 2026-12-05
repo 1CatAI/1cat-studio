@@ -81,6 +81,8 @@ INSPECT = r"""
 import hashlib, importlib.metadata, json, pathlib, sys
 import torch, vllm
 root=pathlib.Path(vllm.__file__).resolve().parent
+if list(root.glob('_C*.so')):
+ import vllm._C
 fingerprints={}
 for name in ['config/vllm.py','model_executor/layers/quantization/compressed_tensors/schemes/compressed_tensors_w4a4_nvfp4.py']:
  p=root/name
@@ -201,9 +203,16 @@ def inspect_runtime(record: dict) -> dict:
         None,
     )
     if result.returncode or marker is None:
-        raise ValueError(
-            "Runtime could not import torch/vllm: " + (result.stderr or result.stdout)[-1800:]
-        )
+        detail = (result.stderr or result.stdout)[-1800:]
+        glibc_match = re.search(r"version\s+[`'\"]?(GLIBC_\d+\.\d+)[`'\"]?\s+not found", detail)
+        if glibc_match:
+            needed = glibc_match.group(1)
+            raise ValueError(
+                f"当前系统 glibc 版本过低（缺少 {needed}，例如 Ubuntu 22.04 为 glibc 2.35），"
+                f"此推理引擎包需要 Ubuntu 24.04+（{needed}+） / "
+                f"Host glibc is too old for this runtime wheel (missing {needed}; Ubuntu 24.04+ required).\n{detail}"
+            )
+        raise ValueError("Runtime could not import torch/vllm: " + detail)
     capabilities = json.loads(marker)
     expected = record.get("release", {})
     if expected.get("torch_install_version"):

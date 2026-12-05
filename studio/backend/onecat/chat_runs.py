@@ -85,6 +85,21 @@ async def shutdown():
     await chat_titles.shutdown()
 
 
+def _format_upstream_chat_error(data: object) -> str:
+    err = data.get("error", data) if isinstance(data, dict) else data
+    raw = str(err.get("message", err)) if isinstance(err, dict) else str(err)
+    lower = raw.lower()
+    if "chat_template is not set" in lower or "must provide a chat template" in lower:
+        return (
+            "该模型目录缺少对话模板（chat_template.jinja 或 tokenizer_config.json 中的 chat_template 字段；"
+            "若为本地导入的 Qwen4 模型请确认包含 tokenization_qwen4.py 且已启用 --trust-remote-code）。"
+            "补齐后重启模型即可正常对话 / Model directory is missing a chat template "
+            "(chat_template.jinja or tokenizer_config.json chat_template; for local Qwen4 ensure --trust-remote-code).\n\n"
+            + raw
+        )
+    return raw
+
+
 class Run:
     def __init__(self, record: dict, message: dict, submission=None):
         self.record, self.message = record, message
@@ -190,7 +205,7 @@ class Run:
             response = await proxy.forward(request, "/v1/chat/completions", "studio")
             if response.status_code >= 400:
                 data = json.loads(response.body)
-                raise ValueError(str(data.get("error", data)))
+                raise ValueError(_format_upstream_chat_error(data))
             self.message["metadata"]["request_id"] = response.headers.get("X-Request-ID")
             self.emit({"request_id": response.headers.get("X-Request-ID")})
             buffer = ""

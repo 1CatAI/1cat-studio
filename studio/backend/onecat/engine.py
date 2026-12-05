@@ -119,6 +119,15 @@ def engine_failure_message(path: Path, api_key: str | None = None) -> str:
         excerpt = "\n".join(lines[-45:])
     # Job state keeps 3000 characters. Preserve the causal exception at the end.
     excerpt = excerpt[-2700:]
+    glibc_match = re.search(r"version\s+[`'\"]?(GLIBC_\d+\.\d+)[`'\"]?\s+not found", excerpt)
+    if glibc_match:
+        needed = glibc_match.group(1)
+        prefix = (
+            f"当前系统 glibc 版本过低（缺少 {needed}，例如 Ubuntu 22.04 为 glibc 2.35），"
+            f"此推理引擎需要 Ubuntu 24.04+（{needed}+） / "
+            f"Host glibc is too old for this runtime wheel (missing {needed}; Ubuntu 24.04+ required).\n\n"
+        )
+        return prefix + excerpt[-2400:]
     return "Engine startup failed. Most relevant engine log:\n" + (
         excerpt or "The engine process exited without writing a diagnostic message."
     )
