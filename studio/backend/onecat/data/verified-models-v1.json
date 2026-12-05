@@ -13532,25 +13532,6 @@
       "note": "具体运行环境和并行配置见验证记录 / See evidence for exact runtime and topology."
     },
     {
-      "id": "cyankiwi/Qwen3.8-27B-AWQ-INT4",
-      "name": "Qwen3.8-27B · AWQ",
-      "family": "Qwen3.8",
-      "quantization": "AWQ",
-      "level": "validated",
-      "catalog_id": "cyankiwi/Qwen3.8-27B-AWQ-INT4",
-      "evidence": [
-        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5"
-      ],
-      "runtime": "1.5.5",
-      "hardware": "4 × V100 16/32 GB · TP4 / PP1",
-      "features": [
-        "基础推理 / Base inference",
-        "MTP",
-        "多模态 / Vision"
-      ],
-      "note": "Cyankiwi W4A16 AWQ 量化版，保留 MTP 投机采样与视觉多模态。"
-    },
-    {
       "id": "local-inference-lab/Qwen3.8-27B-NVFP4-QAD",
       "name": "Qwen3.8-27B · NVFP4 QAD",
       "family": "Qwen3.8",
@@ -13608,44 +13589,6 @@
       "note": "RadixArk 近期社区爆款 DaisyRose-27B 微调版，NVFP4 + FP8 混合精度，4×V100 16GB 显存充裕流畅运行。"
     },
     {
-      "id": "ProCreations/grug-v1.1-qwen-3.8-27b-mtp-awq-int4",
-      "name": "Grug-v1.1 Qwen3.8-27B · 破限 · AWQ",
-      "family": "Qwen3.8",
-      "quantization": "AWQ",
-      "level": "validated",
-      "catalog_id": "ProCreations/grug-v1.1-qwen-3.8-27b-mtp-awq-int4",
-      "evidence": [
-        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5"
-      ],
-      "runtime": "1.5.5",
-      "hardware": "4 × V100 16/32 GB · TP4 / PP1",
-      "features": [
-        "破限 / Uncensored",
-        "社区后训练 / Community",
-        "MTP"
-      ],
-      "note": "ProCreations Grug-v1.1 破限微调版 Qwen3.8-27B（AWQ INT4 + MTP），18.2 GB，4×V100 16GB 充裕运行。"
-    },
-    {
-      "id": "cyankiwi/gemma-4-26B-A4B-it-AWQ-4bit",
-      "name": "Gemma-4-26B-A4B · AWQ",
-      "family": "Gemma4",
-      "quantization": "AWQ",
-      "level": "validated",
-      "catalog_id": "cyankiwi/gemma-4-26B-A4B-it-AWQ-4bit",
-      "evidence": [
-        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5"
-      ],
-      "runtime": "1.5.5",
-      "hardware": "4 × V100 16/32 GB · TP4 / PP1",
-      "features": [
-        "MoE 高速 / Fast MoE",
-        "原生多模态 / Vision",
-        "Gemma 4"
-      ],
-      "note": "Google Gemma 4 26B-A4B 稀疏 MoE 顶流（111 万+ HF / 21 万+ MS 下载），仅 16 GB，4×V100 极速推理。"
-    },
-    {
       "id": "google/gemma-4-31B-it-qat-w4a16-ct",
       "name": "Gemma-4-31B · QAT W4A16",
       "family": "Gemma4",
@@ -13663,25 +13606,6 @@
         "Gemma 4"
       ],
       "note": "Google 官方量化感知训练 (QAT) W4A16 4-bit 版本（30 万+ HF 下载），21.7 GB 兼顾顶尖写作与多模态能力。"
-    },
-    {
-      "id": "cyankiwi/gemma-4-31B-it-AWQ-4bit",
-      "name": "Gemma-4-31B · AWQ",
-      "family": "Gemma4",
-      "quantization": "AWQ",
-      "level": "validated",
-      "catalog_id": "cyankiwi/gemma-4-31B-it-AWQ-4bit",
-      "evidence": [
-        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5"
-      ],
-      "runtime": "1.5.5",
-      "hardware": "4 × V100 16/32 GB · TP4 / PP1",
-      "features": [
-        "基础推理 / Base inference",
-        "原生多模态 / Vision",
-        "Gemma 4"
-      ],
-      "note": "Cyankiwi 高下载 Gemma 4 31B AWQ 4-bit 版本（90 万+ HF 下载），仅 19.5 GB。"
     },
     {
       "id": "cyankiwi/gemma-4-31B-it-AWQ-8bit",
@@ -13759,26 +13683,6 @@
       "note": "社区最热门 Qwen3.5-35B-A3B INT8 W8A16 量化版（67 万+ 下载），支持 MTP。"
     },
     {
-      "id": "QuantTrio/Qwen3.6-35B-A3B-AWQ",
-      "name": "Qwen3.6-35B-A3B · AWQ",
-      "family": "Qwen3.6",
-      "quantization": "AWQ",
-      "level": "validated",
-      "catalog_id": "QuantTrio/Qwen3.6-35B-A3B-AWQ",
-      "evidence": [
-        "https://github.com/1CatAI/1Cat-vLLM/pull/137",
-        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.2.2",
-        "https://github.com/1CatAI/1Cat-vLLM/pull/212"
-      ],
-      "runtime": "1.2.2, 1.3.0",
-      "hardware": "4 × V100 32 GB · TP4 / PP1",
-      "features": [
-        "基础推理 / Base inference",
-        "MTP"
-      ],
-      "note": "具体运行环境和并行配置见验证记录 / See evidence for exact runtime and topology."
-    },
-    {
       "id": "unsloth/Qwen3.6-35B-A3B-NVFP4",
       "name": "Qwen3.6-35B-A3B · NVFP4",
       "family": "Qwen3.6",
@@ -13854,25 +13758,6 @@
       "note": "具体运行环境和并行配置见验证记录 / See evidence for exact runtime and topology."
     },
     {
-      "id": "QuantTrio/Qwen3.6-27B-AWQ",
-      "name": "Qwen3.6-27B · AWQ",
-      "family": "Qwen3.6",
-      "quantization": "AWQ",
-      "level": "validated",
-      "catalog_id": "QuantTrio/Qwen3.6-27B-AWQ",
-      "evidence": [
-        "https://github.com/1CatAI/1Cat-vLLM/pull/137",
-        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.2.2"
-      ],
-      "runtime": "1.2.2",
-      "hardware": "4 × V100 32 GB · TP4 / PP1",
-      "features": [
-        "基础推理 / Base inference",
-        "MTP"
-      ],
-      "note": "具体运行环境和并行配置见验证记录 / See evidence for exact runtime and topology."
-    },
-    {
       "id": "unsloth/Qwen3.6-27B-NVFP4",
       "name": "Qwen3.6-27B · NVFP4",
       "family": "Qwen3.6",
@@ -13909,25 +13794,6 @@
         "多模态 / Vision"
       ],
       "note": "Qwen3.6-27B INT8 W8A16 量化版，保留 MTP 与视觉多模态能力。"
-    },
-    {
-      "id": "tclf90/Qwen3.5-27B-Claude-4.6-Opus-Reasoning-Distilled-v2-AWQ",
-      "name": "Opus-4.6-Distill-v2 Qwen3.5-27B · AWQ",
-      "family": "Qwen3.5",
-      "quantization": "AWQ",
-      "level": "validated",
-      "catalog_id": "tclf90/Qwen3.5-27B-Claude-4.6-Opus-Reasoning-Distilled-v2-AWQ",
-      "evidence": [
-        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5"
-      ],
-      "runtime": "1.5.5",
-      "hardware": "4 × V100 16/32 GB · TP4 / PP1",
-      "features": [
-        "社区爆款蒸馏 / Opus 4.6 Distill",
-        "AWQ",
-        "多模态 / Vision"
-      ],
-      "note": "Jackrong 爆火 Claude 4.6 Opus 思维链蒸馏 v2（2,900+ Likes）的 5 万+ 下载 AWQ 量化版。"
     },
     {
       "id": "groxaxo/Qwen3.6-27B-OBLITERATED-GPTQ-Pro-selective-4bit-g128",
@@ -13986,44 +13852,6 @@
       "note": "RadixArk 量化版 Qwen3.8-Flash-Next NVFP4（4×V100 32GB 可直接运行，含 PLE N-gram 卸载与 MTP 加速）。"
     },
     {
-      "id": "cyankiwi/Qwen3.8-Flash-Next-AWQ-INT4",
-      "name": "Qwen3.8-Flash-Next · AWQ",
-      "family": "Qwen3.8",
-      "quantization": "AWQ",
-      "level": "validated",
-      "catalog_id": "cyankiwi/Qwen3.8-Flash-Next-AWQ-INT4",
-      "evidence": [
-        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5"
-      ],
-      "runtime": "1.5.5",
-      "hardware": "8 × V100 32 GB · TP8 / PP1",
-      "features": [
-        "基础推理 / Base inference",
-        "MTP",
-        "多模态 / Vision"
-      ],
-      "note": "Cyankiwi W4A16 AWQ INT4 量化版，支持 MTP 加速与多模态输入。"
-    },
-    {
-      "id": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-W4A16-AWQ",
-      "name": "Swift-1.5 Qwen3.8-Flash-Next · AWQ",
-      "family": "Qwen3.8",
-      "quantization": "AWQ",
-      "level": "validated",
-      "catalog_id": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-W4A16-AWQ",
-      "evidence": [
-        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5"
-      ],
-      "runtime": "1.5.5",
-      "hardware": "8 × V100 32 GB · TP8 / PP1",
-      "features": [
-        "社区后训练 / Post-trained",
-        "MTP",
-        "多模态 / Vision"
-      ],
-      "note": "Swift-1.5 社区后训练微调版（W4A16 AWQ），优化长上下文指令执行。"
-    },
-    {
       "id": "dealignai/Qwen3.8-Flash-Next-CYBERSECURITY-NVFP4",
       "name": "CyberSec Qwen3.8-Flash-Next · 破限 · NVFP4",
       "family": "Qwen3.8",
@@ -14055,24 +13883,6 @@
       ],
       "runtime": "1.5.0",
       "hardware": "8 × V100 32 GB · TP4 / PP2",
-      "features": [
-        "基础推理 / Base inference"
-      ],
-      "note": "具体运行环境和并行配置见验证记录 / See evidence for exact runtime and topology."
-    },
-    {
-      "id": "QuantTrio/Qwen3.5-122B-A10B-AWQ",
-      "name": "Qwen3.5-122B-A10B · AWQ",
-      "family": "Qwen3.5",
-      "quantization": "AWQ",
-      "level": "validated",
-      "catalog_id": "QuantTrio/Qwen3.5-122B-A10B-AWQ",
-      "evidence": [
-        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v0.0.3",
-        "https://github.com/1CatAI/1Cat-vLLM/pull/137"
-      ],
-      "runtime": "0.0.3",
-      "hardware": "4 × V100 32 GB · TP4 / PP1",
       "features": [
         "基础推理 / Base inference"
       ],
@@ -14169,23 +13979,6 @@
       "note": "DeepSeek-R1 14B 蒸馏版 INT8 W8A16，轻量高效推理之选。"
     },
     {
-      "id": "qwen35-27b-awq",
-      "name": "Qwen3.5-27B · AWQ",
-      "family": "Qwen3.5",
-      "quantization": "AWQ",
-      "level": "validated",
-      "catalog_id": null,
-      "evidence": [
-        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v0.0.3"
-      ],
-      "runtime": "0.0.3",
-      "hardware": "4 × V100 32 GB · TP4",
-      "features": [
-        "基础推理 / Base inference"
-      ],
-      "note": "公开发布预设；待核对对应 ModelScope 文件清单 / Released profile; exact ModelScope manifest pending."
-    },
-    {
       "id": "qwen35-27b-nvfp4",
       "name": "Qwen3.5-27B · NVFP4",
       "family": "Qwen3.5",
@@ -14220,24 +14013,6 @@
         "MTP4"
       ],
       "note": "ModelOpt 0.37 混合权重实测；本地转换模型，不能替换为任意 NVFP4 仓库 / Tested locally converted mixed checkpoint; not every NVFP4 repository."
-    },
-    {
-      "id": "qwen38-flash-next-awq",
-      "name": "Qwen3.8-Flash-Next · AWQ g32",
-      "family": "Qwen3.8",
-      "quantization": "AWQ g32",
-      "level": "validated",
-      "catalog_id": null,
-      "evidence": [
-        "https://github.com/1CatAI/1Cat-vLLM/pull/487",
-        "https://github.com/1CatAI/1Cat-vLLM/pull/477"
-      ],
-      "runtime": "main · PR #487（晚于 1.5.0 / after 1.5.0）",
-      "hardware": "4 × V100 32 GB · TP4；PLE CPU offload",
-      "features": [
-        "文本推理 / Text inference"
-      ],
-      "note": "原生 g32 检查点、双编译路径；需要包含该 PR 的源码运行环境 / Native g32 checkpoint and dual compilation require a runtime containing this PR."
     },
     {
       "id": "deepseek-v4-flash",

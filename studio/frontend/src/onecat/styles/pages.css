@@ -5263,7 +5263,7 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   font-size: 13.5px;
   line-height: 1.65;
   color: var(--muted-foreground);
-  max-height: 360px;
+  max-height: 420px;
   overflow-y: auto;
 }
 .oc-agent-card-tool .oc-agent-card-inner pre {

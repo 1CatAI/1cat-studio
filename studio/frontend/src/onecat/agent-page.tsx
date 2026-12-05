@@ -2084,6 +2084,60 @@ const Activity = memo(function Activity({
   const isReasoning = item.type === "reasoning";
   const isTool = item.type === "commandExecution" || item.type === "fileChange";
   const isOpen = userOpen ?? false;
+  const reasoningInnerRef = useRef<HTMLDivElement>(null);
+  const toolPreRef = useRef<HTMLPreElement>(null);
+  const followInnerRef = useRef(true);
+  const lastInnerScrollTopRef = useRef(0);
+  const streamTextLen = isReasoning
+    ? (item.text || item.summary?.join("\n") || "").length
+    : isTool
+      ? (item.aggregatedOutput || "").length
+      : 0;
+
+  useLayoutEffect(() => {
+    if (!isOpen || (!isReasoning && !isTool)) return;
+    const el = isReasoning ? reasoningInnerRef.current : toolPreRef.current;
+    if (el && running && followInnerRef.current) {
+      el.scrollTop = el.scrollHeight;
+      lastInnerScrollTopRef.current = el.scrollTop;
+    }
+  }, [isOpen, isReasoning, isTool, running, streamTextLen]);
+
+  useEffect(() => {
+    if (!isOpen || !running || (!isReasoning && !isTool)) return;
+    const el = isReasoning ? reasoningInnerRef.current : toolPreRef.current;
+    if (!el) return;
+    let frame = 0;
+    const sync = () => {
+      if (followInnerRef.current && el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+        el.scrollTop = el.scrollHeight;
+        lastInnerScrollTopRef.current = el.scrollTop;
+      }
+    };
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    sync();
+    const tick = () => {
+      sync();
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [isOpen, running, isReasoning, isTool]);
+
+  const handleInnerScroll = useCallback((el: HTMLElement) => {
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (el.scrollTop < lastInnerScrollTopRef.current - 6 && distance > 24) {
+      followInnerRef.current = false;
+    } else if (distance < 44) {
+      followInnerRef.current = true;
+    }
+    lastInnerScrollTopRef.current = el.scrollTop;
+  }, []);
 
   if (item.type === "commandMessage") {
     return (
@@ -2148,7 +2202,10 @@ const Activity = memo(function Activity({
           type="button"
           className="oc-agent-card-head"
           aria-expanded={isOpen}
-          onClick={() => setUserOpen(!isOpen)}
+          onClick={() => {
+            if (!isOpen) followInnerRef.current = true;
+            setUserOpen(!isOpen);
+          }}
         >
           <span className="oc-agent-card-icon is-reasoning">
             {running ? <LoaderCircle size={13} className="animate-spin" /> : <Sparkles size={13} />}
@@ -2169,7 +2226,12 @@ const Activity = memo(function Activity({
               exit={enabled ? { height: 0, opacity: 0 } : undefined}
               transition={enabled ? { duration: 0.24, ease: MOTION.ease } : { duration: 0 }}
             >
-              <div className="oc-agent-card-inner">
+              <div
+                ref={reasoningInnerRef}
+                className="oc-agent-card-inner"
+                onWheel={(e) => { if (e.deltaY < 0) followInnerRef.current = false; }}
+                onScroll={(e) => handleInnerScroll(e.currentTarget)}
+              >
                 <Markdown text={rawThought} streaming={running} animationSep="word" />
               </div>
             </motion.div>
@@ -2202,7 +2264,10 @@ const Activity = memo(function Activity({
           type="button"
           className="oc-agent-card-head"
           aria-expanded={isOpen}
-          onClick={() => setUserOpen(!isOpen)}
+          onClick={() => {
+            if (!isOpen) followInnerRef.current = true;
+            setUserOpen(!isOpen);
+          }}
         >
           <span className={"oc-agent-card-icon is-tool-" + toolMeta.kind}>
             {running ? <LoaderCircle size={13} className="animate-spin" /> : <ToolKindIcon kind={toolMeta.kind} />}
@@ -2235,7 +2300,13 @@ const Activity = memo(function Activity({
               transition={enabled ? { duration: 0.24, ease: MOTION.ease } : { duration: 0 }}
             >
               <div className="oc-agent-card-inner">
-                <pre>{outputText || t("没有输出", "No output")}</pre>
+                <pre
+                  ref={toolPreRef}
+                  onWheel={(e) => { if (e.deltaY < 0) followInnerRef.current = false; }}
+                  onScroll={(e) => handleInnerScroll(e.currentTarget)}
+                >
+                  {outputText || t("没有输出", "No output")}
+                </pre>
               </div>
             </motion.div>
           )}
