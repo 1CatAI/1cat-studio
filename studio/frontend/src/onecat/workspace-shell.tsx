@@ -45,6 +45,11 @@ import { Field, format, useText, Modal, jobLabel, ErrorNotice } from "./common";
 import { LaunchProgress } from "./launch-progress";
 import { ChatToolsTarget } from "./chat-toolbar";
 import { DecodeStatus } from "./decode-status";
+import {
+  initDiagnosticClientErrorCapture,
+  setDiagnosticClientCaptureActive,
+  type DiagnosticStatus,
+} from "./diagnostic-mode";
 import { modelLabel, accelerationLabel } from "./model-label";
 import { ModelPicker } from "./model-controls";
 import { AgentHistory } from "./agent-page";
@@ -392,6 +397,14 @@ export function Shell() {
   );
   const { data: updateInfo } = useQuery<{ available?: boolean; latest_display?: string | null }>("/api/updates");
   const hasStudioUpdate = !!updateInfo?.available;
+  const { data: diagStatus } = useQuery<DiagnosticStatus>("/api/diagnostics/status", 20000);
+  const diagActive = !!diagStatus?.enabled;
+  useEffect(() => {
+    initDiagnosticClientErrorCapture();
+  }, []);
+  useEffect(() => {
+    setDiagnosticClientCaptureActive(diagActive);
+  }, [diagActive]);
   const accountItems = (
     <>
       <DropdownMenu.Item asChild>
@@ -405,6 +418,15 @@ export function Shell() {
           )}
         </Link>
       </DropdownMenu.Item>
+      {diagActive && (
+        <DropdownMenu.Item asChild>
+          <a href="/settings#settings-diagnostics">
+            <span className="oc-diag-live-dot" aria-hidden="true" />
+            <span>{t("诊断模式运行中", "Diagnostic mode")}</span>
+            {diagStatus?.code && <span className="oc-diag-menu-code">{diagStatus.code}</span>}
+          </a>
+        </DropdownMenu.Item>
+      )}
       <DropdownMenu.Item asChild>
         <Link to="/setup">
           <PanelTop size={17} />
@@ -439,7 +461,12 @@ export function Shell() {
           aria-label={t("设置与账户", "Settings and account")}
         >
           {mobileOpen ? <UserRound size={20} strokeWidth={1.7} /> : <Settings size={20} strokeWidth={1.7} />}
-          {hasStudioUpdate && <i className="oc-update-dot" aria-label={t("有可用更新", "Update available")} />}
+          {(hasStudioUpdate || diagActive) && (
+            <i
+              className={diagActive ? "oc-update-dot is-diag" : "oc-update-dot"}
+              aria-label={diagActive ? t("诊断模式运行中", "Diagnostic mode active") : t("有可用更新", "Update available")}
+            />
+          )}
         </button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>

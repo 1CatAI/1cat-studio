@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import __version__, auth, db, engine, gpu, log_diagnostics, models, proxy, runtimes, telemetry, updates
+from . import __version__, auth, db, diagnostic_mode, engine, gpu, log_diagnostics, models, proxy, runtimes, telemetry, updates
 from .config import automatic_gpu_actions, frontend_dist, initialize_paths, state_root
 from .jobs import TERMINAL, create_job, list_jobs, request_cancel
 from .network import lan_api_urls, permits_api_listener
@@ -200,6 +200,7 @@ async def lifespan(app: FastAPI):
     await asyncio.to_thread(attach_from_env)
     monitor = asyncio.create_task(lifecycle_monitor())
     sampler = asyncio.create_task(telemetry.monitor())
+    diag_monitor = asyncio.create_task(diagnostic_mode.monitor())
     from .creative import services as creative_services
 
     creative_monitor = asyncio.create_task(creative_services.monitor())
@@ -208,6 +209,7 @@ async def lifespan(app: FastAPI):
     finally:
         monitor.cancel()
         sampler.cancel()
+        diag_monitor.cancel()
         creative_monitor.cancel()
         await chat_runs.shutdown()
         await agent_tasks.shutdown()
@@ -220,6 +222,8 @@ async def lifespan(app: FastAPI):
             await monitor
         with contextlib.suppress(asyncio.CancelledError):
             await sampler
+        with contextlib.suppress(asyncio.CancelledError):
+            await diag_monitor
         with contextlib.suppress(asyncio.CancelledError):
             await creative_monitor
 
@@ -248,6 +252,7 @@ def create_app() -> FastAPI:
             request.client.host if request.client else "", request.url.path
         ):
             return JSONResponse({"detail": "This endpoint is available locally only"}, status_code=403)
+        t0 = time.monotonic()
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             with (updates.updates_root() / "admission.lock").open("a") as lock:
                 try:
@@ -259,8 +264,37 @@ def create_app() -> FastAPI:
                         {"detail": "Studio 正在更新，请稍后重试 / Studio is updating"},
                         status_code=503, headers={"Retry-After": "5"},
                     )
-                return await management(request, call_next)
-        return await call_next(request)
+                response = await management(request, call_next)
+        else:
+            response = await call_next(request)
+        try:
+            path = request.url.path
+            if (
+                response.status_code >= 400
+                and path.startswith("/api/")
+                and not path.startswith("/api/auth/")
+                and not path.startswith("/api/diagnostics/")
+                and diagnostic_mode.is_enabled()
+            ):
+                detail = ""
+                body_bytes = getattr(response, "body", None)
+                if isinstance(body_bytes, (bytes, bytearray)) and len(body_bytes) <= 8192:
+                    detail = body_bytes.decode("utf-8", errors="replace")
+                diagnostic_mode.record_event(
+                    "api_error",
+                    f"{request.method} {path} -> HTTP {response.status_code}",
+                    {
+                        "method": request.method,
+                        "path": path,
+                        "status": response.status_code,
+                        "latency_ms": round((time.monotonic() - t0) * 1000, 1),
+                        "response": detail[:2000],
+                    },
+                    severity="error" if response.status_code >= 500 else "warning",
+                )
+        except Exception:
+            pass
+        return response
 
     async def management(request, call_next):
         if (
@@ -270,6 +304,7 @@ def create_app() -> FastAPI:
             # A repository import owns a fresh project UUID. It must not hold
             # the management lock while downloading and block task cancellation.
             and not (request.method == "POST" and request.url.path == "/api/agent/projects")
+            and not request.url.path.startswith("/api/diagnostics/")
         ):
             async with management_write:
                 return await call_next(request)
@@ -1205,6 +1240,59 @@ def create_app() -> FastAPI:
     @admin.put("/settings/log-analysis")
     def set_log_analysis_settings(payload: log_diagnostics.ProviderSettings):
         return log_diagnostics.save_settings(payload)
+
+    @admin.get("/diagnostics/status")
+    def diagnostics_status():
+        return diagnostic_mode.status()
+
+    @admin.post("/diagnostics/enable")
+    async def diagnostics_enable(payload: dict | None = None):
+        data = payload or {}
+        duration_hours = data.get("duration_hours", diagnostic_mode.DEFAULT_DURATION_HOURS)
+        note = str(data.get("note") or "")
+        return await asyncio.to_thread(
+            diagnostic_mode.enable,
+            duration_hours=int(duration_hours),
+            note=note,
+        )
+
+    @admin.post("/diagnostics/disable")
+    async def diagnostics_disable(payload: dict | None = None):
+        data = payload or {}
+        purge_remote = bool(data.get("purge_remote", False))
+        return await asyncio.to_thread(diagnostic_mode.disable, purge_remote=purge_remote)
+
+    @admin.post("/diagnostics/sync")
+    async def diagnostics_sync():
+        try:
+            return await asyncio.to_thread(diagnostic_mode.sync_now)
+        except RuntimeError as error:
+            raise HTTPException(502, str(error)) from error
+
+    @admin.get("/diagnostics/preview")
+    async def diagnostics_preview():
+        return await asyncio.to_thread(diagnostic_mode.collect_snapshot)
+
+    @admin.get("/diagnostics/export")
+    async def diagnostics_export():
+        raw = await asyncio.to_thread(diagnostic_mode.export_bundle_zip)
+        ts = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+        return Response(
+            content=raw,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="onecat-studio-diag-{ts}.zip"'},
+        )
+
+    @admin.post("/diagnostics/client-error")
+    def diagnostics_client_error(payload: dict):
+        if not diagnostic_mode.is_enabled():
+            return {"recorded": False}
+        title = str(payload.get("title") or "Frontend error")[:240]
+        kind = str(payload.get("kind") or "frontend_error")[:40]
+        severity = str(payload.get("severity") or "error")[:20]
+        detail = payload.get("detail") if isinstance(payload.get("detail"), dict) else {"message": str(payload.get("detail") or "")}
+        diagnostic_mode.record_event(kind, title, detail, severity=severity)
+        return {"recorded": True}
 
     @admin.get("/logs/{name}/analysis")
     def log_analysis_status(name: str):

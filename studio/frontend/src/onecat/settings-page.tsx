@@ -15,6 +15,7 @@ import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
 import { Switch } from "@/onecat/ui";
 import { GPUControls } from "./gpu-controls";
+import { DiagnosticModeSection } from "./diagnostic-mode";
 import { LogAnalysisSettings } from "./log-analysis";
 import { StudioUpdates } from "./studio-updates";
 import { setLocale } from "@/onecat/locale";
@@ -140,6 +141,7 @@ export function SettingsPage() {
       <nav className="oc-settings-nav" aria-label={t("设置分类", "Settings sections")}>
         {[
           ["updates", t("软件更新", "Software update")],
+          ["diagnostics", t("远程诊断", "Diagnostics")],
           ["appearance", t("外观", "Appearance")],
           ["log-analysis", t("日志分析", "Log analysis")],
           ["runtimes", t("运行环境", "Runtimes")],
@@ -148,6 +150,7 @@ export function SettingsPage() {
       </nav>
       <ErrorNotice error={error} />
       <StudioUpdates saving={Object.keys(pending).length > 0} />
+      <DiagnosticModeSection />
       {settings && (
         <>
           <div className="oc-panel" id="settings-appearance">

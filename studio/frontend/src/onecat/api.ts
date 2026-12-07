@@ -21,7 +21,19 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!response.ok) {
     if (response.status === 401 && !path.startsWith("/api/auth/"))
       window.dispatchEvent(new Event("onecat:auth-expired"));
-    throw new ApiError(await readFastApiError(response), response.status);
+    const message = await readFastApiError(response);
+    if (
+      response.status >= 400 &&
+      !path.startsWith("/api/auth/") &&
+      !path.startsWith("/api/diagnostics/")
+    ) {
+      window.dispatchEvent(
+        new CustomEvent("onecat:diag-api-error", {
+          detail: { path, method: init.method || "GET", status: response.status, message },
+        }),
+      );
+    }
+    throw new ApiError(message, response.status);
   }
   return response.json() as Promise<T>;
 }
