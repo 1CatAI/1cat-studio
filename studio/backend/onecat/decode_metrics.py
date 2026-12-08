@@ -214,3 +214,107 @@ class DecodeAggregator:
 
 
 aggregator = DecodeAggregator()
+
+
+class EngineMetricsRateTracker:
+    """Lightweight fallback sampler for vLLM /metrics when proxy token-ID stream has no live rate."""
+
+    def __init__(self, max_age_s: float = 15.0):
+        self._lock = RLock()
+        self._samples: deque[tuple[float, float]] = deque()
+        self._last_poll: float = 0.0
+        self._last_port: int | None = None
+        self._running: int = 0
+        self._waiting: int = 0
+        self._max_age_s = max_age_s
+
+    def reset(self):
+        with self._lock:
+            self._samples.clear()
+            self._last_poll = 0.0
+            self._last_port = None
+            self._running = 0
+            self._waiting = 0
+
+    def sample(self, port: int, api_key: str | None, window_s: float = 2.0) -> dict | None:
+        import math
+        import urllib.request
+
+        now = time.monotonic()
+        with self._lock:
+            if self._last_port != port:
+                self._samples.clear()
+                self._last_port = port
+                self._last_poll = 0.0
+                self._running = 0
+                self._waiting = 0
+            should_poll = (now - self._last_poll) >= 0.45
+            if should_poll:
+                self._last_poll = now
+
+        if should_poll:
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/metrics", headers=headers)
+            gen_total: float | None = None
+            running = 0
+            waiting = 0
+            try:
+                with urllib.request.urlopen(req, timeout=0.35) as resp:
+                    text = resp.read().decode("utf-8", errors="ignore")
+                for line in text.splitlines():
+                    if not line.startswith("vllm:"):
+                        continue
+                    parts = line.rsplit(" ", 1)
+                    if len(parts) != 2:
+                        continue
+                    name = parts[0].split("{", 1)[0].removeprefix("vllm:")
+                    try:
+                        val = float(parts[1])
+                    except ValueError:
+                        continue
+                    if not math.isfinite(val):
+                        continue
+                    if name == "generation_tokens_total":
+                        gen_total = (gen_total or 0.0) + val
+                    elif name == "num_requests_running":
+                        running += int(round(val))
+                    elif name == "num_requests_waiting":
+                        waiting += int(round(val))
+            except Exception:
+                return None
+
+            with self._lock:
+                self._running = max(0, running)
+                self._waiting = max(0, waiting)
+                if gen_total is not None:
+                    # Counter reset (new engine on same port) -> clear older points
+                    if self._samples and gen_total < self._samples[-1][1]:
+                        self._samples.clear()
+                    self._samples.append((now, gen_total))
+                    cutoff = now - self._max_age_s
+                    while self._samples and self._samples[0][0] < cutoff:
+                        self._samples.popleft()
+
+        with self._lock:
+            rate = 0.0
+            if len(self._samples) >= 2:
+                latest_t, latest_v = self._samples[-1]
+                target_t = latest_t - max(0.5, float(window_s))
+                base_t, base_v = self._samples[0]
+                for st, sv in self._samples:
+                    if st <= target_t:
+                        base_t, base_v = st, sv
+                    else:
+                        break
+                dt = latest_t - base_t
+                dv = latest_v - base_v
+                if dt >= 0.2 and dv > 0:
+                    rate = dv / dt
+            return {
+                "decode_tokens_s": rate,
+                "active_requests": self._running,
+                "waiting_requests": self._waiting,
+            }
+
+
+engine_rate_tracker = EngineMetricsRateTracker()

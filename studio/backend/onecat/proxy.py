@@ -577,13 +577,13 @@ async def _forward(request: Request, endpoint: str, source: str):
                     live_update = None
             if not done and status == 200:
                 status, error = 502, "Inference stream ended before completion"
-                yield b'data: {"error":{"message":"Inference stream disconnected"}}\n\n'
+                yield b'data: {"error":{"message":"Inference stream disconnected (engine exited or OOM)","type":"server_error","code":"engine_disconnected"}}\n\n'
         except asyncio.CancelledError:
             status = 499
             raise
         except httpx.HTTPError as exc:
             status, error = 502, str(exc)
-            yield b'data: {"error":{"message":"Inference stream disconnected"}}\n\n'
+            yield b'data: {"error":{"message":"Inference stream disconnected (upstream error)","type":"server_error","code":"engine_disconnected"}}\n\n'
         finally:
             result = record(status, usage, error)
             await upstream.aclose()

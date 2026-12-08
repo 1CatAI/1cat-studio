@@ -268,9 +268,24 @@ export function ServicePage() {
         )}
         {engine?.error && (
           <div className="oc-service-failure" role="status">
-            <p>{t("模型启动失败。查看加载日志后重试，或在模型库调整预设。", "The model failed to start. Check the startup log before retrying, or adjust the profile in the model library.")}</p>
-            <details>
-              <summary>{t("错误详情", "Error details")}</summary>
+            <p>
+              {engine.crashed_at
+                ? engine.crash_kind === "oom"
+                  ? t(
+                      "推理引擎运行中因显存耗尽（OOM）异常退出。请降低显存利用率或迁走同卡进程后重试。",
+                      "The inference engine crashed due to GPU OOM. Lower GPU memory utilization or stop competing GPU processes before retrying.",
+                    )
+                  : t(
+                      "推理引擎运行中异常退出。请查看下方根因诊断后重试，或在设置中开启「异常自动重启」。",
+                      "The inference engine exited unexpectedly. Review the root-cause diagnosis below before retrying, or enable auto-restart in Settings.",
+                    )
+                : t(
+                    "模型启动失败。查看加载日志后重试，或在模型库调整预设。",
+                    "The model failed to start. Check the startup log before retrying, or adjust the profile in the model library.",
+                  )}
+            </p>
+            <details open={Boolean(engine.crashed_at)}>
+              <summary>{t("错误与诊断详情", "Error & diagnostic details")}</summary>
               <pre className="oc-log">{engine.error}</pre>
             </details>
           </div>

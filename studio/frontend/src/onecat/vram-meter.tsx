@@ -12,6 +12,11 @@ export type VramEstimate = {
   total_gpu_vram_gb: number;
   utilization: number;
   budget_per_gpu_gb: number;
+  external_used_per_gpu_gb?: number;
+  external_bottleneck_gpu?: number | null;
+  min_available_per_gpu_gb?: number;
+  headroom_after_alloc_gb?: number | null;
+  recommended_utilization?: number | null;
   weights_total_gb: number;
   weights_per_gpu_gb: number;
   offloaded_weights_gb?: number;
@@ -57,10 +62,12 @@ export function VramMeter({
   estimate,
   compact = false,
   totalHostGpus,
+  onApplyUtilization,
 }: {
   estimate?: VramEstimate | null;
   compact?: boolean;
   totalHostGpus?: number;
+  onApplyUtilization?: (utilization: number) => void;
 }) {
   const t = useText();
   const { enabled } = useInterfaceMotion();
@@ -304,6 +311,16 @@ export function VramMeter({
             />
           </b>
         </span>
+        {(safeEst.external_used_per_gpu_gb ?? 0) >= 0.5 && (
+          <span>
+            <i
+              className="oc-vram-dot"
+              style={{ background: "var(--oc-warn, #f59e0b)" }}
+            />
+            {t("外部占用", "External")}{" "}
+            <b>{safeEst.external_used_per_gpu_gb!.toFixed(1)}G</b>
+          </span>
+        )}
         {(safeEst.offloaded_weights_gb ?? 0) >= 1 && (
           <span>
             {safeEst.ple_resolved_mode === "disk"
@@ -320,7 +337,22 @@ export function VramMeter({
           data-status={safeEst.status !== "ok" ? safeEst.status : "tight"}
         >
           <Sparkles size={13} aria-hidden="true" />
-          <span>{t(safeEst.advice_zh, safeEst.advice_en)}</span>
+          <span style={{ flex: 1 }}>{t(safeEst.advice_zh, safeEst.advice_en)}</span>
+          {onApplyUtilization &&
+            safeEst.recommended_utilization != null &&
+            safeEst.recommended_utilization < safeEst.utilization && (
+              <button
+                type="button"
+                className="oc-ctx-pill"
+                style={{ flexShrink: 0 }}
+                onClick={() => onApplyUtilization(safeEst.recommended_utilization!)}
+              >
+                {t(
+                  `调至 ${Math.round(safeEst.recommended_utilization * 100)}%`,
+                  `Set ${Math.round(safeEst.recommended_utilization * 100)}%`,
+                )}
+              </button>
+            )}
         </div>
       )}
     </div>

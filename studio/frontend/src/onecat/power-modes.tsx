@@ -456,7 +456,7 @@ export function PowerModes() {
                       <Eraser size={15} />
                       {t("清空显存", "Clear VRAM")}
                       {externalDevices.length > 0 && (
-                        <span className="oc-vram-dot" title={t("检测到外部程序占用显存", "External GPU usage detected")} />
+                        <span className="oc-vram-alert-dot" title={t("检测到外部程序占用显存", "External GPU usage detected")} />
                       )}
                     </Button>
                     <Button ref={manualTrigger} variant="ghost" disabled={!canSubmit}

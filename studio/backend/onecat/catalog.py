@@ -880,6 +880,9 @@ def create_default_profile(model_id, *, max_model_len=None, ple_offload=None):
 
 def backfill_default_profiles() -> list[str]:
     """Create defaults for downloads completed before a compatible runtime appeared."""
+    from .runtimes import _deduplicate_managed_profiles
+
+    _deduplicate_managed_profiles()
     # Auto-heal catalog-default Inkling-2-Mini profiles created with the pre-0.6.3 256K/0.85 setting
     # that exceeded 4x16GB V100 KV headroom (~5.85 GiB needed vs 5.26 GiB available).
     for prof in db.all_records("profiles"):

@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
+  Check,
   Download,
   Monitor,
   Moon,
@@ -23,6 +24,7 @@ import { toast } from "sonner";
 import {
   useQuery,
   mutation,
+  refreshData,
   type Settings,
   type Runtime,
   type GPU,
@@ -251,34 +253,63 @@ export function SettingsPage() {
             </Button>
           </div>
         </div>
-        {runtimes?.items.map((r) => (
-          <div className="oc-list-row" key={r.id}>
-            <div>
-              <strong>{r.name}</strong>
-              <p className="oc-muted">
-                vLLM {r.capabilities?.vllm_version} · Torch{" "}
-                {r.capabilities?.torch_version}
-              </p>
-            </div>
-            {r.managed && (
-              <Action
-                variant="outline"
-                run={() => mutation("/api/runtimes/" + r.id + "/export")}
-                success={t(
-                  "正在打包，完成后从服务页下载",
-                  "Packing archive. Download it from Service when ready.",
+        {runtimes?.items.map((r) => {
+          const isDefault = settings.default_runtime_id === r.id;
+          return (
+            <div className="oc-list-row" key={r.id}>
+              <div>
+                <strong>
+                  {r.name}{" "}
+                  {isDefault && (
+                    <span className="oc-badge oc-badge-ready">
+                      {t("当前默认", "Default")}
+                    </span>
+                  )}
+                </strong>
+                <p className="oc-muted">
+                  vLLM {r.capabilities?.vllm_version} · Torch{" "}
+                  {r.capabilities?.torch_version}
+                </p>
+              </div>
+              <div className="oc-actions">
+                {r.validated && !isDefault && (
+                  <Action
+                    variant="outline"
+                    run={async () => {
+                      await mutation("/api/runtimes/" + r.id + "/activate");
+                      refresh();
+                      refreshData();
+                    }}
+                    success={t(
+                      "已切换为默认运行包（下次加载模型生效，不影响运行中模型）",
+                      "Set as default runtime (applies to next model launch without stopping active inference)",
+                    )}
+                  >
+                    <Check size={14} />
+                    {t("设为默认", "Set default")}
+                  </Action>
                 )}
-              >
-                <Download />
-                {t("导出离线运行包", "Export offline runtime")}
-              </Action>
-            )}
-          </div>
-        ))}
+                {r.managed && (
+                  <Action
+                    variant="outline"
+                    run={() => mutation("/api/runtimes/" + r.id + "/export")}
+                    success={t(
+                      "正在打包，完成后从服务页下载",
+                      "Packing archive. Download it from Service when ready.",
+                    )}
+                  >
+                    <Download />
+                    {t("导出离线运行包", "Export offline runtime")}
+                  </Action>
+                )}
+              </div>
+            </div>
+          );
+        })}
         <p className="oc-muted oc-spaced">
           {t(
-            "导入新环境后，在模型启动预设中选择要使用的版本。",
-            "Import a new runtime, then select the version to use in your launch profile.",
+            "导入或安装多个运行包后，可在此一键切换默认版本，或在模型启动预设中单独指定。",
+            "After installing or importing multiple runtimes, switch the default version here or pick one per launch profile.",
           )}
         </p>
       </div>
@@ -290,12 +321,38 @@ export function SettingsPage() {
                   onCheckedChange={(value) => change("restore_model_on_boot", value)} />
                 {t("开机自动加载上次使用的模型", "Restore the last model on boot")}
               </label>
+              <label className="oc-toggle-row">
+                <Switch checked={Boolean(settings.auto_restart_on_crash)}
+                  onCheckedChange={(value) => change("auto_restart_on_crash", value)} />
+                {t(
+                  "推理引擎异常退出后自动重启（10 分钟内最多重试 3 次）",
+                  "Auto-restart inference engine after unexpected crash (max 3 retries / 10 min)",
+                )}
+              </label>
               <Field label={t(
                   "空闲卸载分钟数（0 为关闭）",
                   "Idle unload minutes (0 = disabled)",
                 )}>
                 <SettingInput type="number" value={settings.idle_unload_minutes} min={0} max={1440}
                   onCommit={raw => change("idle_unload_minutes", Number(raw))} />
+              </Field>
+              <Field label={t("Studio 监听地址", "Studio listen address")}>
+                <Segments className="oc-appearance-seg" role="radiogroup" aria-label={t("Studio 监听地址", "Studio listen address")}>
+                  {([
+                    ["0.0.0.0", t("局域网与本机 (0.0.0.0)", "LAN & Local (0.0.0.0)")],
+                    ["127.0.0.1", t("仅本机 (127.0.0.1)", "Local only (127.0.0.1)")],
+                  ] as const).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={settings.host === value}
+                      onClick={() => change("host", value)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </Segments>
               </Field>
               <Field label={t("Studio 监听端口", "Studio port")}>
                 <SettingInput type="number" value={settings.port} min={1024} max={65535}

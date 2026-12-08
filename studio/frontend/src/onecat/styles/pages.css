@@ -6160,7 +6160,7 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 }
 
 /* Clear VRAM modal & launch guard */
-.oc-vram-dot {
+.oc-vram-alert-dot {
   display: inline-block;
   width: 7px;
   height: 7px;

@@ -144,6 +144,11 @@ async def lifecycle_monitor():
     elif os.environ.get("ONECAT_STUDIO_ATTACH_PORT"):
         await asyncio.to_thread(reconcile)
     await asyncio.to_thread(restore_model_on_boot)
+    auto_restart_timestamps: list[float] = []
+    last_handled_crash_at = 0.0
+    pending_restart_at: float | None = None
+    pending_restart_profile: str | None = None
+    pending_crash_at = 0.0
     while True:
         await asyncio.sleep(2)
         if updates.activating():
@@ -163,13 +168,61 @@ async def lifecycle_monitor():
         state = engine.status()
         if automatic_gpu_actions() and state.get("adopted_service") and state.get("state") == "stopped":
             await asyncio.to_thread(reconcile)
-        idle = db.settings().get("idle_unload_minutes", 0)
+        settings = db.settings()
+        idle = settings.get("idle_unload_minutes", 0)
         if automatic_gpu_actions() and idle and state.get("state") == "ready" and not state.get("maintenance"):
             if (
                 not engine.active_requests()
                 and time.time() - state.get("last_request_at", time.time()) > idle * 60
             ):
                 scheduled_job("stop_model", {})
+        if state.get("state") == "ready":
+            pending_restart_at = None
+            pending_restart_profile = None
+        has_active_engine_job = any(
+            j.get("kind") in {"start_model", "stop_model"} and j.get("state") not in TERMINAL
+            for j in jobs
+        )
+        if (
+            automatic_gpu_actions()
+            and settings.get("auto_restart_on_crash")
+            and state.get("state") == "failed"
+            and state.get("crashed_at")
+            and state.get("profile_id")
+            and not state.get("maintenance")
+            and not state.get("adopted_service")
+            and not has_active_engine_job
+        ):
+            now = time.time()
+            crashed_at = float(state["crashed_at"])
+            auto_restart_timestamps = [ts for ts in auto_restart_timestamps if now - ts < 600]
+            if crashed_at > last_handled_crash_at and crashed_at != pending_crash_at:
+                if len(auto_restart_timestamps) < 3:
+                    backoff = (5, 15, 30)[len(auto_restart_timestamps)]
+                    pending_restart_at = now + backoff
+                    pending_restart_profile = str(state["profile_id"])
+                    pending_crash_at = crashed_at
+                else:
+                    last_handled_crash_at = crashed_at
+                    pending_restart_at = None
+            if (
+                pending_restart_at is not None
+                and pending_restart_profile
+                and crashed_at == pending_crash_at
+                and now >= pending_restart_at
+            ):
+                if db.get("profiles", pending_restart_profile):
+                    scheduled_job(
+                        "start_model",
+                        {"profile_id": pending_restart_profile, "auto_restart": True},
+                    )
+                    auto_restart_timestamps.append(now)
+                last_handled_crash_at = pending_crash_at
+                pending_restart_at = None
+                pending_restart_profile = None
+        elif state.get("state") != "failed":
+            pending_restart_at = None
+            pending_restart_profile = None
 
 
 @contextlib.asynccontextmanager
@@ -656,6 +709,7 @@ def create_app() -> FastAPI:
             "idle_unload_minutes",
             "autostart_profile",
             "restore_model_on_boot",
+            "auto_restart_on_crash",
             "host",
             "port",
             "locale",
@@ -805,6 +859,16 @@ def create_app() -> FastAPI:
     @admin.post("/runtimes/offline")
     def runtime_offline(payload: dict):
         return scheduled_job("import_offline", {"path": str(payload.get("path", ""))})
+
+    @admin.post("/runtimes/{id}/activate")
+    def runtime_activate(id: str):
+        runtime = db.get("runtimes", id)
+        if not runtime:
+            raise HTTPException(404, "Runtime not found")
+        if not runtime.get("validated") or not Path(str(runtime.get("python_path") or "")).is_file():
+            raise ValueError("该运行包不可用或未通过校验 / Runtime is not validated or python executable is missing")
+        migrated = runtimes.activate_runtime_as_default(runtime)
+        return {"runtime_id": id, "migrated_profiles": migrated}
 
     @admin.post("/runtimes/{id}/export")
     def runtime_export(id: str):
@@ -1374,9 +1438,26 @@ def create_app() -> FastAPI:
 
     @admin.get("/requests/aggregate")
     def requests_aggregate(window_s: float = Query(default=2.0, ge=0.1, le=60.0), agent_task_id: str | None = None):
-        from .decode_metrics import aggregator
+        from .decode_metrics import aggregator, engine_rate_tracker
 
-        return aggregator.snapshot(window_s, agent_task_id)
+        snap = aggregator.snapshot(window_s, agent_task_id)
+        if agent_task_id is None and (not snap.get("decode_tokens_s")):
+            state = engine.private_state()
+            if state.get("state") == "ready" and state.get("port"):
+                fallback = engine_rate_tracker.sample(int(state["port"]), state.get("api_key"), window_s)
+                if fallback and (fallback["decode_tokens_s"] > 0 or fallback["active_requests"] > 0):
+                    rate = fallback["decode_tokens_s"]
+                    snap["active_requests"] = max(int(snap.get("active_requests") or 0), fallback["active_requests"])
+                    snap["waiting_requests"] = max(int(snap.get("waiting_requests") or 0), fallback["waiting_requests"])
+                    if rate > 0:
+                        snap["decode_tokens_s"] = rate
+                        snap["buckets"]["total"] = rate
+                        if not snap["buckets"].get("api"):
+                            snap["buckets"]["api"] = rate
+                        snap["source"] = "engine_metrics"
+                        snap["quality"] = "complete"
+                        snap["reason"] = None
+        return snap
 
     @admin.get("/requests/usage")
     def request_usage(days: int = 1, model: str = "", source: str = ""):

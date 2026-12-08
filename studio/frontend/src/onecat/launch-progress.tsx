@@ -2,7 +2,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowRight, LoaderCircle, Check, ChevronRight, CircleStop, Clock3, Eraser, Layers3, Radio, RotateCcw, Sparkles, Square, X } from "lucide-react";
+import { ArrowRight, AlertTriangle, LoaderCircle, Check, ChevronRight, CircleStop, Clock3, Eraser, Layers3, Radio, RotateCcw, Sparkles, Square, X } from "lucide-react";
+import { toast } from "sonner";
 import { Button, Progress } from "@/onecat/ui";
 import { Action, ErrorNotice, useText, jobLabel } from "./common";
 import { mutation, useQuery, type Engine } from "./api";
@@ -28,6 +29,8 @@ export function LaunchProgress({ compact = false }: { compact?: boolean }) {
     5000,
   );
   const prevStateRef = useRef<string | undefined>(undefined);
+  const lastToastedCrashRef = useRef<number>(0);
+  const [dismissedCrashAt, setDismissedCrashAt] = useState<number>(0);
   const lastElapsedRef = useRef<number>(0);
   const [justReady, setJustReady] = useState<{
     name: string;
@@ -52,8 +55,25 @@ export function LaunchProgress({ compact = false }: { compact?: boolean }) {
     } else if (cur && cur !== "ready") {
       setJustReady(null);
     }
+    if (
+      compact &&
+      prev === "ready" &&
+      cur === "failed" &&
+      e?.crashed_at &&
+      e.crashed_at !== lastToastedCrashRef.current
+    ) {
+      lastToastedCrashRef.current = e.crashed_at;
+      const headline =
+        e.crash_kind === "oom"
+          ? t("推理引擎因显存耗尽（OOM）已异常退出", "Inference engine crashed due to GPU OOM")
+          : t("推理引擎运行中异常退出", "Inference engine exited unexpectedly");
+      toast.error(headline, {
+        description: e.crash_detail?.summary || t("点击顶部提醒或前往服务页查看诊断与重试。", "Open Service page for diagnosis and retry."),
+        duration: 10000,
+      });
+    }
     prevStateRef.current = cur;
-  }, [e?.state, e?.elapsed_s, e?.profile?.name, e?.profile?.served_model_name, e?.profile?.max_model_len]);
+  }, [compact, e?.state, e?.crashed_at, e?.crash_kind, e?.crash_detail?.summary, e?.elapsed_s, e?.profile?.name, e?.profile?.served_model_name, e?.profile?.max_model_len, t]);
 
   useEffect(() => {
     if (!justReady) return;
@@ -61,11 +81,19 @@ export function LaunchProgress({ compact = false }: { compact?: boolean }) {
     return () => window.clearTimeout(timer);
   }, [justReady]);
 
+  const showCompactCrash = Boolean(
+    compact &&
+      e?.state === "failed" &&
+      e.crashed_at &&
+      e.crashed_at !== dismissedCrashAt,
+  );
+
   if (
     !e ||
     (compact &&
       !error &&
       !justReady &&
+      !showCompactCrash &&
       !["loading", "unavailable"].includes(e.state))
   )
     return vramModal;
@@ -175,6 +203,46 @@ export function LaunchProgress({ compact = false }: { compact?: boolean }) {
           </AnimatePresence>
           {vramModal}
         </>
+      );
+    }
+    if (showCompactCrash) {
+      const crashHeadline =
+        e.crash_kind === "oom"
+          ? t("显存耗尽，引擎已崩溃", "Engine crashed (GPU OOM)")
+          : t("推理引擎异常退出", "Engine crashed unexpectedly");
+      return (
+        <div className="oc-launch-banner" role="alert">
+          <Link
+            className="oc-launch-summary"
+            to="/service"
+            title={e.error || t("查看崩溃诊断详情", "View crash diagnosis")}
+          >
+            <span className="oc-launch-mark" aria-hidden="true">
+              <AlertTriangle size={15} />
+            </span>
+            <span className="oc-launch-summary-text">
+              <strong>{crashHeadline}</strong>
+              <small>
+                {e.crash_detail?.summary
+                  ? e.crash_detail.summary.slice(0, 80)
+                  : t("前往服务页查看原因与进程占用", "Open Service page for cause & GPU processes")}
+              </small>
+            </span>
+            <ChevronRight className="oc-launch-chevron" size={15} aria-hidden="true" />
+          </Link>
+          <div className="oc-launch-tools">
+            {actions}
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={t("忽略本次崩溃提示", "Dismiss crash alert")}
+              onClick={() => setDismissedCrashAt(e.crashed_at || 0)}
+            >
+              <X size={13} />
+            </Button>
+          </div>
+          {vramModal}
+        </div>
       );
     }
     const loading = e.state === "loading" && !error;

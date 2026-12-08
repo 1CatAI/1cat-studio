@@ -11,7 +11,7 @@ from .config import state_root
 
 
 def _cuda_compat_lib_dirs(python_path: str | None) -> list[str]:
-    """Ensure ctypes.CDLL('libcudart.so') resolves inside isolated venvs without host CUDA Toolkit."""
+    """Ensure venv CUDA runtime & cuBLAS libs resolve ahead of host CUDA Toolkit."""
     if not python_path:
         return []
     try:
@@ -20,6 +20,7 @@ def _cuda_compat_lib_dirs(python_path: str | None) -> list[str]:
     except OSError:
         return []
     candidates: list[Path] = []
+    extra_nvidia_dirs: list[str] = []
     for pattern in (
         "lib/python*/site-packages/nvidia/cuda_runtime/lib",
         "lib64/python*/site-packages/nvidia/cuda_runtime/lib",
@@ -27,7 +28,15 @@ def _cuda_compat_lib_dirs(python_path: str | None) -> list[str]:
         for lib_dir in sorted(env_root.glob(pattern)):
             if lib_dir.is_dir():
                 candidates.append(lib_dir)
-    if not candidates:
+    for subpkg in ("cublas", "cusparse", "cusolver", "nvjitlink"):
+        for pattern in (
+            f"lib/python*/site-packages/nvidia/{subpkg}/lib",
+            f"lib64/python*/site-packages/nvidia/{subpkg}/lib",
+        ):
+            for lib_dir in sorted(env_root.glob(pattern)):
+                if lib_dir.is_dir() and str(lib_dir) not in extra_nvidia_dirs:
+                    extra_nvidia_dirs.append(str(lib_dir))
+    if not candidates and not extra_nvidia_dirs:
         return []
 
     dirs: list[str] = []
@@ -35,7 +44,8 @@ def _cuda_compat_lib_dirs(python_path: str | None) -> list[str]:
     for lib_dir in candidates:
         dirs.append(str(lib_dir))
         if (lib_dir / "libcudart.so").exists():
-            return dirs
+            compat_target = None
+            break
         if compat_target is None:
             for name in ("libcudart.so.12", "libcudart.so.13", "libcudart.so.11"):
                 candidate = lib_dir / name
@@ -62,6 +72,9 @@ def _cuda_compat_lib_dirs(python_path: str | None) -> list[str]:
             dirs.insert(0, str(compat_dir))
         except OSError:
             pass
+    for extra in extra_nvidia_dirs:
+        if extra not in dirs:
+            dirs.append(extra)
     return dirs
 
 

@@ -114,11 +114,67 @@ def _ple_elem_bytes_from_config(cfg: dict) -> float:
     return 2.0
 
 
+def _ple_bytes_from_safetensors(folder: Path) -> int:
+    """Measure exact PLE/N-gram tensor bytes from safetensors index + file headers (<2ms)."""
+    import struct
+
+    def _header_ple_bytes(st_path: Path, keys: set[str] | None = None) -> int:
+        try:
+            with st_path.open("rb") as f:
+                raw_len = f.read(8)
+                if len(raw_len) < 8:
+                    return 0
+                hdr_len = struct.unpack("<Q", raw_len)[0]
+                if hdr_len <= 0 or hdr_len > 64 * 1024 * 1024:
+                    return 0
+                hdr = json.loads(f.read(hdr_len).decode("utf-8"))
+        except (OSError, ValueError, struct.error):
+            return 0
+        total = 0
+        for name, meta in hdr.items():
+            if name == "__metadata__" or not isinstance(meta, dict):
+                continue
+            if keys is not None and name not in keys:
+                continue
+            low = name.lower()
+            if keys is None and not (".ple." in low or "ple_embedding" in low or "ngram" in low):
+                continue
+            offsets = meta.get("data_offsets")
+            if isinstance(offsets, list) and len(offsets) == 2:
+                span = int(offsets[1]) - int(offsets[0])
+                if span > 0:
+                    total += span
+        return total
+
+    index_file = folder / "model.safetensors.index.json"
+    if index_file.is_file():
+        try:
+            weight_map = (json.loads(index_file.read_bytes()) or {}).get("weight_map") or {}
+        except (OSError, ValueError):
+            weight_map = {}
+        if isinstance(weight_map, dict):
+            by_file: dict[str, set[str]] = {}
+            for tensor_name, shard in weight_map.items():
+                low = str(tensor_name).lower()
+                if ".ple." in low or "ple_embedding" in low or "ngram" in low:
+                    by_file.setdefault(str(shard), set()).add(str(tensor_name))
+            if by_file:
+                total = 0
+                for shard, keys in by_file.items():
+                    total += _header_ple_bytes(folder / shard, keys)
+                if total > 0:
+                    return total
+    single = folder / "model.safetensors"
+    if single.is_file():
+        return _header_ple_bytes(single)
+    return 0
+
+
 def _estimate_local_ple_offload_bytes(folder: Path, cfg: dict, total_weight_bytes: int) -> int:
     """Estimate bytes of host-RAM / disk-mmap PLE N-gram weights that do not occupy GPU VRAM."""
     if total_weight_bytes <= 0:
         return 0
-    # 1. Dedicated PLE/N-gram shard files (e.g. RadixArk Flash-Next NVFP4 split shards).
+    # 1. Dedicated PLE/N-gram shard files (e.g. split PLE shards).
     shard_bytes = 0
     try:
         for child in folder.iterdir():
@@ -132,7 +188,12 @@ def _estimate_local_ple_offload_bytes(folder: Path, cfg: dict, total_weight_byte
     if shard_bytes > 0:
         return min(shard_bytes, max(0, total_weight_bytes - _GIB))
 
-    # 2. Inline PLE/N-gram tables described in config.json (e.g. Qwen4-35B-A3B, Qwen3.8-Flash-Next).
+    # 2. Exact byte measurement from safetensors index + tensor headers (distinguishes FP8 vs BF16 PLE).
+    exact_bytes = _ple_bytes_from_safetensors(folder)
+    if exact_bytes > 0:
+        return min(exact_bytes, max(0, total_weight_bytes - _GIB))
+
+    # 3. Inline PLE/N-gram tables described in config.json fallback.
     text = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
     ngram_vocab = int(text.get("ngram_vocab_size_base") or text.get("ple_vocab_size") or 0)
     ple_dim = int(text.get("ple_embed_dim") or 0)
@@ -211,8 +272,15 @@ def _inspect_local_model_cached(path_str: str, dir_mtime_ns: int, cfg_mtime_ns: 
         linear = 0
         mamba_bytes_total = int(32 * 1024 * 1024)
     elif isinstance(layer_types, list) and layer_types:
-        full_attn = sum(1 for lt in layer_types if lt == "full_attention")
-        linear = len(layer_types) - full_attn
+        full_attn = sum(
+            1
+            for lt in layer_types
+            if str(lt).lower() in {"full_attention", "qwen_sparse_attention", "attention"}
+            or "sparse_attention" in str(lt).lower()
+        )
+        if full_attn == 0:
+            full_attn = sum(1 for lt in layer_types if "sliding" in str(lt).lower())
+        linear = max(0, len(layer_types) - full_attn)
         mamba_bytes_total = 0
     elif int(text.get("full_attention_interval") or 0) > 1:
         interval = int(text["full_attention_interval"])
@@ -231,6 +299,17 @@ def _inspect_local_model_cached(path_str: str, dir_mtime_ns: int, cfg_mtime_ns: 
         ssm_elem = 4 if model_type in {"qwen4_moe", "qwen4_moe_text", "qwen4_exp", "qwen4_exp_text"} else 2
         mamba_bytes_total = linear * v_heads * k_dim * v_dim * ssm_elem
 
+    indexer_kv_heads = int(text.get("indexer_kv_heads") or 0)
+    indexer_head_dim = int(text.get("indexer_head_dim") or 0)
+    if indexer_kv_heads <= 0 and model_type in {
+        "qwen4_moe",
+        "qwen4_moe_text",
+        "qwen4_exp",
+        "qwen4_exp_text",
+    }:
+        indexer_kv_heads = 1
+        indexer_head_dim = 128
+
     offloaded_weight_bytes = _estimate_local_ple_offload_bytes(folder, cfg, weight_bytes)
 
     spec.update(
@@ -240,6 +319,8 @@ def _inspect_local_model_cached(path_str: str, dir_mtime_ns: int, cfg_mtime_ns: 
             "linear_layers": max(0, linear),
             "num_kv_heads": max(1, num_kv_heads),
             "head_dim": max(32, head_dim),
+            "indexer_kv_heads": max(0, indexer_kv_heads),
+            "indexer_head_dim": max(0, indexer_head_dim),
             "mamba_bytes_per_seq_total": mamba_bytes_total,
             "model_type": model_type,
             "source": "config.json",
@@ -456,6 +537,71 @@ def _format_tokens_short(tokens: int) -> str:
     return str(max(0, tokens))
 
 
+def _studio_owned_pids() -> set[int]:
+    """Return PIDs belonging to Studio's own managed/attached inference engine (which will unload on reload)."""
+    import os
+    import psutil
+
+    owned: set[int] = set()
+    roots: list[int] = []
+    try:
+        active = db.get("engine", "active", {}) or {}
+        if isinstance(active.get("pid"), int) and active["pid"] > 1:
+            roots.append(active["pid"])
+    except Exception:
+        pass
+    raw_attach = os.environ.get("ONECAT_STUDIO_ATTACH_PID", "").strip()
+    if raw_attach.isdigit():
+        roots.append(int(raw_attach))
+    for pid in roots:
+        owned.add(pid)
+        try:
+            proc = psutil.Process(pid)
+            for child in proc.children(recursive=True):
+                owned.add(child.pid)
+        except Exception:
+            pass
+    return owned
+
+
+def _external_vram_summary(selected: list[dict]) -> tuple[float, int | None, float]:
+    """Compute (max_external_used_gb, bottleneck_gpu_index, min_available_gb) excluding Studio's own engine."""
+    if not selected:
+        return 0.0, None, 0.0
+    owned = _studio_owned_pids()
+    max_ext_gb = 0.0
+    bottleneck_idx: int | None = None
+    min_avail_gb = float("inf")
+    for dev in selected:
+        total_gb = max(0.0, float(dev.get("memory_total_mib") or 0) / 1024.0)
+        procs = dev.get("processes")
+        ext_mib = 0.0
+        if isinstance(procs, list):
+            for p in procs:
+                if not isinstance(p, dict):
+                    continue
+                pid = p.get("pid")
+                if isinstance(pid, int) and pid in owned:
+                    continue
+                mem = p.get("memory_mib")
+                if isinstance(mem, (int, float)) and mem > 0:
+                    ext_mib += float(mem)
+        elif not owned:
+            used_mib = float(dev.get("memory_used_mib") or 0)
+            if used_mib > 512.0:
+                ext_mib = used_mib
+        ext_gb = ext_mib / 1024.0
+        avail_gb = max(0.0, total_gb - ext_gb)
+        if ext_gb > max_ext_gb:
+            max_ext_gb = ext_gb
+            bottleneck_idx = dev.get("index")
+        if avail_gb < min_avail_gb:
+            min_avail_gb = avail_gb
+    if min_avail_gb == float("inf"):
+        min_avail_gb = 0.0
+    return max_ext_gb, bottleneck_idx, min_avail_gb
+
+
 def estimate_vram(
     *,
     model_path: str | None = None,
@@ -534,9 +680,9 @@ def estimate_vram(
     )
     if is_inkling_loop and tp >= 2:
         weights_per_gpu_gb += 2.00
-    # Qwen4 PLE/MoE replicates small non-TP buffers (vision encoder / norms / router, ~0.22 GiB/rank on TP4).
+    # Qwen4 PLE/MoE replicates non-TP weights (vision tower / norms / routers / NVFP4 scale pads; calibrated ~0.90 GiB/rank on TP4).
     if offloaded_weight_bytes > 0 and tp >= 2:
-        weights_per_gpu_gb += 0.22
+        weights_per_gpu_gb += 0.90
 
     spec_method = str((speculative_config or {}).get("method") or "").lower()
     if spec_method == "dflash":
@@ -567,6 +713,24 @@ def estimate_vram(
     # GQA TP sharding: vLLM replicates KV heads when tp > num_kv_heads, so floor is 1 head/rank.
     kv_heads_per_gpu = max(1, math.ceil(spec["num_kv_heads"] / tp))
     kv_bytes_per_tok_gpu = spec["full_attn_layers"] * 2 * kv_heads_per_gpu * spec["head_dim"] * kv_elem
+    # QSA indexer K-cache per full-attention layer (always FP16, replicated per rank).
+    idx_heads = int(spec.get("indexer_kv_heads") or 0)
+    idx_dim = int(spec.get("indexer_head_dim") or 0)
+    if idx_heads <= 0 and spec.get("model_type") in {
+        "qwen4_moe",
+        "qwen4_moe_text",
+        "qwen4moeforconditionalgeneration",
+        "qwen4_exp",
+        "qwen4_exp_text",
+        "qwen4expforconditionalgeneration",
+    }:
+        idx_heads = 1
+        idx_dim = 128
+    if idx_heads > 0 and idx_dim > 0:
+        kv_bytes_per_tok_gpu += spec["full_attn_layers"] * idx_heads * idx_dim * 2.0
+    # DFlash2 draft model also allocates its own FP16 KV cache (5 layers * 2 * 1 kv_head * 128 * 2B = 2560 B/tok/GPU).
+    if spec_method == "dflash":
+        kv_bytes_per_tok_gpu += 5 * 2 * 1 * 128 * 2.0
 
     seqs = max(1, int(max_num_seqs or 1))
     ctx = max(512, int(max_model_len or 32768))
@@ -674,7 +838,11 @@ def estimate_vram(
     if ple_mode not in {"auto", "ram", "disk"}:
         ple_mode = "auto"
     has_ple_ngram = offloaded_weights_gb >= 0.5
-    host_ram_total_gb, host_ram_avail_gb = _host_ram_gb() if has_ple_ngram else (0.0, 0.0)
+    host_ram_total_gb, host_ram_avail_gb = (
+        _host_ram_gb()
+        if (has_ple_ngram or spec.get("model_type") in {"qwen4_exp", "qwen4_exp_text"})
+        else (0.0, 0.0)
+    )
     ple_ram_recommended_gb = (
         round(offloaded_weights_gb + max(16.0, 3.0 * tp + 6.0), 1)
         if has_ple_ngram
@@ -713,6 +881,66 @@ def estimate_vram(
             advice_zh += f"（另 {offloaded_weights_gb:.1f} GB N-gram 权重常驻内存，不占用显存）"
             advice_en += f" ({offloaded_weights_gb:.1f} GB N-gram table stays in pinned host RAM, not GPU VRAM.)"
 
+    # Shared-GPU external process awareness & dynamic safe utilization recommendation.
+    ext_used_gb, ext_gpu_idx, min_avail_gb = _external_vram_summary(selected)
+    headroom_after_alloc_gb = (
+        round(min_avail_gb - budget_per_gpu_gb, 2) if min_gpu_gb > 0 else None
+    )
+    recommended_utilization: float | None = None
+    if min_gpu_gb > 0 and ext_used_gb >= 0.5:
+        safety_margin_gb = 2.5 if min_gpu_gb >= 24.0 else 1.5
+        raw_safe = (min_avail_gb - safety_margin_gb) / min_gpu_gb
+        safe_step = math.floor(max(0.30, min(0.90, raw_safe)) * 20.0) / 20.0
+        gpu_label = f"GPU{ext_gpu_idx}" if ext_gpu_idx is not None else "GPU"
+        if budget_per_gpu_gb > min_avail_gb - 0.1:
+            status = "overflow"
+            recommended_utilization = safe_step if safe_step < util else None
+            advice_zh = (
+                f"{gpu_label} 已有外部进程占用 {ext_used_gb:.1f} GB（剩余 {min_avail_gb:.1f} GB），"
+                f"当前 {int(util * 100)}% 上限（{budget_per_gpu_gb:.1f} GB）超出可用显存，极易启动失败或运行期 OOM；"
+                + (
+                    f"建议将显存上限调至 {int(safe_step * 100)}% 或迁走外部进程。"
+                    if recommended_utilization
+                    else "请先释放同卡外部进程显存。"
+                )
+            )
+            advice_en = (
+                f"{gpu_label} has {ext_used_gb:.1f} GB used by external processes ({min_avail_gb:.1f} GB free); "
+                f"the {int(util * 100)}% limit ({budget_per_gpu_gb:.1f} GB) exceeds available VRAM. "
+                + (
+                    f"Lower utilization to {int(safe_step * 100)}% or move external workloads."
+                    if recommended_utilization
+                    else "Free external GPU workloads before loading."
+                )
+            )
+        elif headroom_after_alloc_gb is not None and headroom_after_alloc_gb < 2.0:
+            if status == "ok":
+                status = "tight"
+            if safe_step < util and safe_step * min_gpu_gb > static_per_gpu_gb:
+                recommended_utilization = safe_step
+            advice_zh += (
+                f" 注意：{gpu_label} 有外部进程占用 {ext_used_gb:.1f} GB，按当前 {int(util * 100)}% 分配后仅剩 "
+                f"{max(0.0, headroom_after_alloc_gb):.1f} GB 缓冲，满批 prefill 易触发 OOM"
+                + (f"，建议调至 {int(safe_step * 100)}%。" if recommended_utilization else "。")
+            )
+            advice_en += (
+                f" Note: {gpu_label} has {ext_used_gb:.1f} GB external usage leaving only "
+                f"{max(0.0, headroom_after_alloc_gb):.1f} GB headroom after allocation"
+                + (f"; recommend lowering utilization to {int(safe_step * 100)}%." if recommended_utilization else ".")
+            )
+
+    # Low host RAM compact_tier warning for Qwen3.8-Flash-Next (qsa_host_kv_state_blocks=44 needs seqs<=4).
+    if (
+        spec.get("model_type") in {"qwen4_exp", "qwen4_exp_text"}
+        and host_ram_total_gb > 0
+        and host_ram_total_gb < 44.0
+        and seqs > 4
+    ):
+        if status == "ok":
+            status = "tight"
+        advice_zh += f" 本机物理内存仅 {host_ram_total_gb:.0f} GB（< 44 GB），建议将服务并发设为 4 或以下避免状态池不足。"
+        advice_en += f" Host RAM is {host_ram_total_gb:.0f} GB (< 44 GB); set concurrency to 4 or lower to fit the compact host state pool."
+
     return {
         "status": status,
         "gpu_count": gpu_count,
@@ -721,6 +949,11 @@ def estimate_vram(
         "total_gpu_vram_gb": round(total_gpu_gb, 2),
         "utilization": round(util, 3),
         "budget_per_gpu_gb": round(budget_per_gpu_gb, 2),
+        "external_used_per_gpu_gb": round(ext_used_gb, 2),
+        "external_bottleneck_gpu": ext_gpu_idx,
+        "min_available_per_gpu_gb": round(min_avail_gb, 2),
+        "headroom_after_alloc_gb": headroom_after_alloc_gb,
+        "recommended_utilization": recommended_utilization,
         "weights_total_gb": round(weights_total_gb, 2),
         "weights_per_gpu_gb": round(weights_per_gpu_gb, 2),
         "offloaded_weights_gb": round(offloaded_weights_gb, 2),

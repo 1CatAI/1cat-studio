@@ -33,7 +33,10 @@ def test_settings_restart_required_only_when_listener_changes(client):
 def test_lan_address_waits_for_listener_restart(client, monkeypatch):
     from onecat import app
 
+    assert db.settings()['host'] == '0.0.0.0'
     monkeypatch.setattr(app, 'lan_api_urls', lambda port: [f'http://192.168.3.60:{port}/v1'])
+    client.put('/api/settings', json={'host': '127.0.0.1'})
+    client.app.state.listen_host = '127.0.0.1'
     assert client.get('/api/inference/status').json()['lan_api_urls'] == []
     result = client.put('/api/settings', json={'host': '0.0.0.0'}).json()
     assert result['restart_required']

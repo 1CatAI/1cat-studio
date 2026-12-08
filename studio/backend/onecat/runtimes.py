@@ -868,6 +868,51 @@ def export_runtime(job: Job):
     return {"download_path": str(target), "bytes": target.stat().st_size}
 
 
+def _deduplicate_managed_profiles() -> list[str]:
+    """Collapse duplicate catalog-default/auto-default presets pointing to the same model+runtime."""
+    active_profile_id = db.get("engine", "active", {}).get("profile_id")
+    settings = db.settings()
+    autostart_id = settings.get("autostart_profile")
+    groups: dict[tuple[str, str, str, str], list[dict]] = {}
+    for profile in db.all_records("profiles"):
+        source = str(profile.get("source") or "")
+        if source not in {"catalog-default", "auto-default"}:
+            continue
+        key = (
+            source,
+            str(profile.get("model_path") or ""),
+            str(profile.get("catalog_id") or ""),
+            str(profile.get("runtime_id") or ""),
+        )
+        groups.setdefault(key, []).append(profile)
+    removed: list[str] = []
+    for items in groups.values():
+        if len(items) <= 1:
+            continue
+        items.sort(
+            key=lambda p: (
+                p.get("id") == active_profile_id,
+                p.get("id") == autostart_id,
+                bool(p.get("ple_offload")),
+                str(p.get("id") or ""),
+            ),
+            reverse=True,
+        )
+        keeper = items[0]
+        for dup in items[1:]:
+            dup_id = dup["id"]
+            if autostart_id == dup_id:
+                settings["autostart_profile"] = keeper["id"]
+                db.put("settings", "main", settings)
+                autostart_id = keeper["id"]
+            for model in db.all_records("models"):
+                if model.get("default_profile_id") == dup_id:
+                    db.patch("models", model["id"], {"default_profile_id": keeper["id"]})
+            db.delete("profiles", dup_id)
+            removed.append(dup_id)
+    return removed
+
+
 def _migrate_managed_profiles_to_runtime(record: dict) -> list[str]:
     """Point managed default presets to a newly installed OTA runtime without stopping active inference."""
     from . import catalog
@@ -887,6 +932,7 @@ def _migrate_managed_profiles_to_runtime(record: dict) -> list[str]:
         updated = {**profile, "runtime_id": record["id"]}
         db.put("profiles", profile["id"], updated)
         migrated.append(profile["id"])
+    _deduplicate_managed_profiles()
     return migrated
 
 

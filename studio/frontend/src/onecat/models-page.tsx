@@ -512,7 +512,11 @@ export function ProfileEditor({
           </button>
         </div>
       )}
-      <VramMeter estimate={vramEstimate} totalHostGpus={gpus?.gpus.length} />
+      <VramMeter
+        estimate={vramEstimate}
+        totalHostGpus={gpus?.gpus.length}
+        onApplyUtilization={(u) => set("gpu_memory_utilization", u)}
+      />
       <div ref={transitionRef} className="oc-form-grid">
         <div className="oc-field">
           <NumberField

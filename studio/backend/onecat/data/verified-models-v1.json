@@ -6504,9 +6504,9 @@
         "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5"
       ],
       "tool_parser": "qwen3_coder",
-      "vision": false,
-      "vision_reason": "此配方用于文本推理；Flash-Next 视觉路径待单独验证 / Text recipe; Flash-Next vision awaits dedicated validation",
-      "max_images": 0,
+      "vision": true,
+      "vision_reason": "",
+      "max_images": 4,
       "draft_repo_id": null,
       "accelerators": [
         "mtp"
@@ -6527,7 +6527,6 @@
         "gpu_memory_utilization": 0.89,
         "extra_args": [
           "--trust-remote-code",
-          "--language-model-only",
           "--mamba-ssm-cache-dtype",
           "float32",
           "--reasoning-parser",
@@ -6545,7 +6544,7 @@
           "--partial-prefix-cache",
           "--enable-prompt-tokens-details",
           "--kernel-config",
-          "{\"sm70_hcx\": true, \"sm70_qsa_prep\": true, \"sm70_hcx_local_schedule\": true, \"qsa_host_kv\": true, \"qsa_host_kv_dtype\": \"fp8_e4m3\", \"qsa_host_kv_hot_dtype\": \"fp8_e4m3\", \"qsa_host_kv_hot_tokens\": 32768, \"qsa_host_kv_prefill_stage_tokens\": 262144}"
+          "{\"sm70_hcx\": true, \"sm70_qsa_prep\": true, \"sm70_hcx_local_schedule\": true, \"qsa_host_kv\": true, \"qsa_host_kv_dtype\": \"int8_per_token_head\", \"qsa_host_kv_hot_dtype\": \"int8_per_token_head\", \"qsa_host_kv_hot_tokens\": 32768, \"qsa_host_kv_prefill_stage_tokens\": 262144}"
         ],
         "enable_prefix_caching": true,
         "served_model_name": "qwen3.8-flash-next-fp8",
@@ -8682,9 +8681,9 @@
         "https://github.com/1CatAI/1Cat-vLLM/pull/389"
       ],
       "tool_parser": "qwen3_coder",
-      "vision": false,
-      "vision_reason": "此配方用于文本模型。图片输入待验证 / This recipe is for the text model. Image input awaits validation",
-      "max_images": 0,
+      "vision": true,
+      "vision_reason": "",
+      "max_images": 4,
       "draft_repo_id": null,
       "accelerators": [
         "mtp"
@@ -8705,7 +8704,6 @@
         "gpu_memory_utilization": 0.89,
         "extra_args": [
           "--trust-remote-code",
-          "--language-model-only",
           "--mamba-ssm-cache-dtype",
           "float32",
           "--reasoning-parser",
@@ -8723,7 +8721,7 @@
           "--partial-prefix-cache",
           "--enable-prompt-tokens-details",
           "--kernel-config",
-          "{\"sm70_hcx\": true, \"sm70_qsa_prep\": true, \"sm70_hcx_local_schedule\": true, \"qsa_host_kv\": true, \"qsa_host_kv_dtype\": \"fp8_e4m3\", \"qsa_host_kv_hot_dtype\": \"fp8_e4m3\", \"qsa_host_kv_hot_tokens\": 32768, \"qsa_host_kv_prefill_stage_tokens\": 262144}"
+          "{\"sm70_hcx\": true, \"sm70_qsa_prep\": true, \"sm70_hcx_local_schedule\": true, \"qsa_host_kv\": true, \"qsa_host_kv_dtype\": \"int8_per_token_head\", \"qsa_host_kv_hot_dtype\": \"int8_per_token_head\", \"qsa_host_kv_hot_tokens\": 32768, \"qsa_host_kv_prefill_stage_tokens\": 262144}"
         ],
         "enable_prefix_caching": true,
         "served_model_name": "qwen3.8-flash-next-nvfp4",
@@ -9019,9 +9017,9 @@
         "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5"
       ],
       "tool_parser": "qwen3_coder",
-      "vision": false,
-      "vision_reason": "此配方用于文本推理；Flash-Next 视觉路径待单独验证 / Text recipe; Flash-Next vision awaits dedicated validation",
-      "max_images": 0,
+      "vision": true,
+      "vision_reason": "",
+      "max_images": 4,
       "draft_repo_id": null,
       "accelerators": [
         "mtp"
@@ -9042,7 +9040,6 @@
         "gpu_memory_utilization": 0.89,
         "extra_args": [
           "--trust-remote-code",
-          "--language-model-only",
           "--mamba-ssm-cache-dtype",
           "float32",
           "--reasoning-parser",
@@ -9060,7 +9057,7 @@
           "--partial-prefix-cache",
           "--enable-prompt-tokens-details",
           "--kernel-config",
-          "{\"sm70_hcx\": true, \"sm70_qsa_prep\": true, \"sm70_hcx_local_schedule\": true, \"qsa_host_kv\": true, \"qsa_host_kv_dtype\": \"fp8_e4m3\", \"qsa_host_kv_hot_dtype\": \"fp8_e4m3\", \"qsa_host_kv_hot_tokens\": 32768, \"qsa_host_kv_prefill_stage_tokens\": 262144}"
+          "{\"sm70_hcx\": true, \"sm70_qsa_prep\": true, \"sm70_hcx_local_schedule\": true, \"qsa_host_kv\": true, \"qsa_host_kv_dtype\": \"int8_per_token_head\", \"qsa_host_kv_hot_dtype\": \"int8_per_token_head\", \"qsa_host_kv_hot_tokens\": 32768, \"qsa_host_kv_prefill_stage_tokens\": 262144}"
         ],
         "enable_prefix_caching": true,
         "served_model_name": "qwen3.8-flash-next-awq-int4",
@@ -9451,9 +9448,9 @@
         "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5"
       ],
       "tool_parser": "qwen3_coder",
-      "vision": false,
-      "vision_reason": "此配方用于文本推理；Flash-Next 视觉路径待单独验证 / Text recipe; Flash-Next vision awaits dedicated validation",
-      "max_images": 0,
+      "vision": true,
+      "vision_reason": "",
+      "max_images": 4,
       "draft_repo_id": null,
       "accelerators": [
         "mtp"
@@ -9474,7 +9471,6 @@
         "gpu_memory_utilization": 0.89,
         "extra_args": [
           "--trust-remote-code",
-          "--language-model-only",
           "--mamba-ssm-cache-dtype",
           "float32",
           "--reasoning-parser",
@@ -9492,7 +9488,7 @@
           "--partial-prefix-cache",
           "--enable-prompt-tokens-details",
           "--kernel-config",
-          "{\"sm70_hcx\": true, \"sm70_qsa_prep\": true, \"sm70_hcx_local_schedule\": true, \"qsa_host_kv\": true, \"qsa_host_kv_dtype\": \"fp8_e4m3\", \"qsa_host_kv_hot_dtype\": \"fp8_e4m3\", \"qsa_host_kv_hot_tokens\": 32768, \"qsa_host_kv_prefill_stage_tokens\": 262144}"
+          "{\"sm70_hcx\": true, \"sm70_qsa_prep\": true, \"sm70_hcx_local_schedule\": true, \"qsa_host_kv\": true, \"qsa_host_kv_dtype\": \"int8_per_token_head\", \"qsa_host_kv_hot_dtype\": \"int8_per_token_head\", \"qsa_host_kv_hot_tokens\": 32768, \"qsa_host_kv_prefill_stage_tokens\": 262144}"
         ],
         "enable_prefix_caching": true,
         "served_model_name": "swift-1.5-qwen3.8-flash-next-w4a16-awq",
@@ -11643,9 +11639,9 @@
         "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.5"
       ],
       "tool_parser": "qwen3_coder",
-      "vision": false,
-      "vision_reason": "此配方用于文本推理；Flash-Next 视觉路径待单独验证 / Text recipe; Flash-Next vision awaits dedicated validation",
-      "max_images": 0,
+      "vision": true,
+      "vision_reason": "",
+      "max_images": 4,
       "draft_repo_id": null,
       "accelerators": [
         "mtp"
@@ -11666,7 +11662,6 @@
         "gpu_memory_utilization": 0.89,
         "extra_args": [
           "--trust-remote-code",
-          "--language-model-only",
           "--mamba-ssm-cache-dtype",
           "float32",
           "--reasoning-parser",
@@ -11684,7 +11679,7 @@
           "--partial-prefix-cache",
           "--enable-prompt-tokens-details",
           "--kernel-config",
-          "{\"sm70_hcx\": true, \"sm70_qsa_prep\": true, \"sm70_hcx_local_schedule\": true, \"qsa_host_kv\": true, \"qsa_host_kv_dtype\": \"fp8_e4m3\", \"qsa_host_kv_hot_dtype\": \"fp8_e4m3\", \"qsa_host_kv_hot_tokens\": 32768, \"qsa_host_kv_prefill_stage_tokens\": 262144}"
+          "{\"sm70_hcx\": true, \"sm70_qsa_prep\": true, \"sm70_hcx_local_schedule\": true, \"qsa_host_kv\": true, \"qsa_host_kv_dtype\": \"int8_per_token_head\", \"qsa_host_kv_hot_dtype\": \"int8_per_token_head\", \"qsa_host_kv_hot_tokens\": 32768, \"qsa_host_kv_prefill_stage_tokens\": 262144}"
         ],
         "enable_prefix_caching": true,
         "served_model_name": "qwen3.8-flash-next-cybersecurity-nvfp4",
@@ -13852,7 +13847,8 @@
       "hardware": "4 × V100 32 GB · TP4 / PP1",
       "features": [
         "基础推理 / Base inference",
-        "MTP"
+        "MTP",
+        "多模态 / Vision"
       ],
       "note": "RadixArk 量化版 Qwen3.8-Flash-Next NVFP4（4×V100 32GB 可直接运行，含 PLE N-gram 卸载与 MTP 加速）。"
     },
@@ -13871,7 +13867,8 @@
       "features": [
         "破限 / Abliterated",
         "网络安全 / Cybersecurity",
-        "MTP"
+        "MTP",
+        "多模态 / Vision"
       ],
       "note": "DealignAI 社区去对齐/网络安全专精微调版（NVFP4），126 GB 权重，支持 MTP。"
     },

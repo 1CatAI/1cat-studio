@@ -224,6 +224,7 @@ KillMode=process
 TimeoutStopSec=30
 UMask=0027
 LimitNOFILE=1048576
+LimitMEMLOCK=infinity
 
 [Install]
 WantedBy=multi-user.target

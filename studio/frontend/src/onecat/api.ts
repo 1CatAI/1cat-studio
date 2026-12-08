@@ -331,6 +331,13 @@ export type Engine = {
   profile?: Profile;
   port?: number;
   error?: string;
+  crashed_at?: number;
+  crash_kind?: string;
+  crash_detail?: {
+    kind?: string;
+    summary?: string;
+    gpu_processes?: { gpu: number; pid: number; name: string; memory_mib: number }[];
+  };
   supervisor?: string;
   systemd_unit?: string;
   hardware_recovery?: { error: string; run_id: string } | null;
@@ -380,6 +387,8 @@ export type Settings = {
   idle_unload_minutes: number;
   autostart_profile: string | null;
   restore_model_on_boot: boolean;
+  auto_restart_on_crash?: boolean;
+  default_runtime_id?: string | null;
   host: string;
   port: number;
   locale: "zh-CN" | "en";

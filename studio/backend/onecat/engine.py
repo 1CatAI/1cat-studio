@@ -148,11 +148,95 @@ def private_state() -> dict:
     return db.get("engine", "active", {"state": "stopped"})
 
 
+def diagnose_unexpected_exit(data: dict) -> tuple[str, dict]:
+    """Identify root cause when a running engine exits unexpectedly (prioritizing OOM over cascading Xid/CUDA errors)."""
+    log_path = state_root() / "logs" / "engine.log"
+    text = redact_log(read_log_tail(log_path, 512 * 1024), data.get("api_key"))
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()][-350:]
+    joined = "\n".join(lines)
+
+    # Capture non-Studio GPU process snapshot for crash context
+    ext_procs: list[dict] = []
+    try:
+        from . import gpu
+
+        target_uuids = set((data.get("profile") or {}).get("gpu_uuids") or [])
+        for g in gpu.snapshot().get("gpus", []):
+            if target_uuids and g.get("uuid") not in target_uuids:
+                continue
+            for proc in g.get("processes") or []:
+                mem = proc.get("memory_mib") or 0
+                if mem >= 64:
+                    ext_procs.append(
+                        {
+                            "gpu": g.get("index"),
+                            "pid": proc.get("pid"),
+                            "name": proc.get("name"),
+                            "memory_mib": mem,
+                        }
+                    )
+    except Exception:
+        pass
+
+    # 1. Prioritize OOM root cause over cascading `CUDA error: unspecified launch failure` / Xid 43
+    oom_line = next(
+        (
+            line
+            for line in lines
+            if re.search(r"torch\.OutOfMemoryError|CUDA out of memory|Tried to allocate\s+[\d.]+\s*[GMK]i?B", line, re.I)
+        ),
+        None,
+    )
+    if oom_line:
+        alloc_match = re.search(r"(Tried to allocate\s+[^\n;]{1,180})", oom_line, re.I)
+        detail_short = alloc_match.group(1).strip().rstrip(".") if alloc_match else oom_line[-180:]
+        has_cascade = bool(re.search(r"unspecified launch failure|Xid\s*43", joined, re.I))
+        cascade_zh = "（后续 CUDA unspecified launch failure / Xid 43 为 OOM 连带效应）" if has_cascade else ""
+        cascade_en = " (subsequent CUDA launch failure / Xid 43 are cascading effects)" if has_cascade else ""
+        ext_summary = ""
+        if ext_procs:
+            top = ", ".join(f"GPU{p['gpu']}:{p['name']}({p['memory_mib']}MiB)" for p in ext_procs[:4])
+            ext_summary = f"；同卡进程: {top}"
+        msg = (
+            f"推理引擎因显存耗尽（OOM）异常退出：{detail_short}{cascade_zh}{ext_summary}。"
+            f"建议降低显存利用率或迁走同卡外部进程。 / "
+            f"Engine crashed due to GPU OOM: {detail_short}{cascade_en}."
+        )
+        return msg, {"kind": "oom", "summary": detail_short, "gpu_processes": ext_procs}
+
+    # 2. Host state pool / KV admission errors
+    state_pool_line = next((line for line in reversed(lines) if "State pool needs at least" in line), None)
+    if state_pool_line:
+        msg = (
+            f"推理引擎因 Host 状态池块数不足退出（{state_pool_line[-160:]}），建议降低服务并发（如设为 4）。 / "
+            f"Engine exited due to insufficient host state pool blocks; lower max concurrency."
+        )
+        return msg, {"kind": "state_pool", "summary": state_pool_line[-160:], "gpu_processes": ext_procs}
+
+    # 3. Other causal exceptions (NCCL / cuBLAS / CUDA / Python exception)
+    candidates = [
+        line
+        for line in lines
+        if _ENGINE_FAILURE_MARKERS.search(line)
+        and not any(marker in line.lower() for marker in _ENGINE_WRAPPER_ERRORS)
+    ]
+    if candidates:
+        cause = candidates[-1][-240:]
+        msg = f"推理引擎异常退出：{cause} / Engine process exited unexpectedly: {cause}"
+        return msg, {"kind": "runtime_error", "summary": cause, "gpu_processes": ext_procs}
+
+    return (
+        "推理引擎进程已异常退出（未捕获具体报错，请查看运行日志或系统 dmesg 是否触发 OOM killer）。 / Engine process has exited unexpectedly.",
+        {"kind": "unknown", "summary": "", "gpu_processes": ext_procs},
+    )
+
+
 def status() -> dict:
     data = private_state()
     if data.get("pid") and not same_process(data["pid"], data.get("process_created")):
         from .lifecycle import patch_instance
 
+        crash_msg, crash_detail = diagnose_unexpected_exit(data)
         data = (
             patch_instance(
                 data,
@@ -160,12 +244,34 @@ def status() -> dict:
                     "state": "failed",
                     "phase": "failed",
                     "pid": None,
-                    "error": "Engine process has exited",
+                    "error": crash_msg,
+                    "crashed_at": time.time(),
+                    "crash_kind": crash_detail.get("kind"),
+                    "crash_detail": crash_detail,
                 },
             )
             or private_state()
         )
-    result = {k: v for k, v in data.items() if k not in {"api_key", "environment"}}
+    if (
+        data.get("state") == "ready"
+        and data.get("acceleration") is None
+        and data.get("port")
+        and not data.get("_accel_checked")
+        and time.time() - float(data.get("ready_at") or 0) >= 2.0
+    ):
+        from .lifecycle import patch_instance
+
+        accel = None
+        try:
+            with httpx.Client(timeout=0.6) as client:
+                accel = read_acceleration(data, client)
+        except Exception:
+            accel = None
+        data = (
+            patch_instance(data, {"acceleration": accel, "_accel_checked": True})
+            or private_state()
+        )
+    result = {k: v for k, v in data.items() if k not in {"api_key", "environment", "_accel_checked"}}
     result["maintenance"] = db.get("engine", "maintenance")
     result["hardware_recovery"] = db.get("engine", "hardware_recovery")
     job = db.get("jobs", data.get("job_id", ""), {})
@@ -1041,6 +1147,10 @@ def start(job: Job, profile_id: str):
                             resolved_profile["enable_prefix_caching"] = m["enable_prefix_caching"]
                         if profile.get("auto_profile") and profile.get("source") == "auto-default":
                             db.put("profiles", profile_id, resolved_profile)
+                    accel_info = read_acceleration(data, client)
+                    if accel_info is None:
+                        time.sleep(0.6)
+                        accel_info = read_acceleration(data, client)
                     patch_instance(
                         data,
                         {
@@ -1050,7 +1160,7 @@ def start(job: Job, profile_id: str):
                             "error": None,
                             "health_failures": 0,
                             "profile": resolved_profile,
-                            "acceleration": read_acceleration(data, client),
+                            "acceleration": accel_info,
                             "onecat_status": onecat_info,
                         },
                     )
