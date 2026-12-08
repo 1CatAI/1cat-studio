@@ -312,7 +312,10 @@ def _build_runtime_update(
     if isinstance(manifest, dict):
         raw = manifest.get("runtime_wheel") or manifest.get("runtime")
         if isinstance(raw, dict) and raw.get("version"):
-            manifest_rt = raw
+            from . import runtime_releases as releases
+
+            if not releases.glibc_incompatibility(raw):
+                manifest_rt = raw
 
     catalog_rt = _catalog_runtime_candidate(force=force)
 

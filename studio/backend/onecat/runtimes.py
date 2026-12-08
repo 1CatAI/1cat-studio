@@ -208,9 +208,9 @@ def inspect_runtime(record: dict) -> dict:
         if glibc_match:
             needed = glibc_match.group(1)
             raise ValueError(
-                f"当前系统 glibc 版本过低（缺少 {needed}，例如 Ubuntu 22.04 为 glibc 2.35），"
-                f"此推理引擎包需要 Ubuntu 24.04+（{needed}+） / "
-                f"Host glibc is too old for this runtime wheel (missing {needed}; Ubuntu 24.04+ required).\n{detail}"
+                f"当前引擎包需要 {needed}+（Ubuntu 24.04+），本机 glibc 较低（例如 Ubuntu 22.04 为 glibc 2.35）。"
+                f"1Cat Studio 支持 Ubuntu 22.04，请在「设置 → 运行环境」中选择兼容版（如 1.6.1.post1+cu128） / "
+                f"This runtime wheel requires {needed}+ (Ubuntu 24.04+); Studio supports Ubuntu 22.04 — install the compatible 1.6.1.post1+cu128 runtime in Settings.\n{detail}"
             )
         raise ValueError("Runtime could not import torch/vllm: " + detail)
     capabilities = json.loads(marker)
@@ -571,6 +571,21 @@ VALID_RUNTIME_RELEASE_ID = re.compile(
 )
 
 
+MIN_RUNTIME_INSTALL_FREE_GIB = 20
+
+
+def ensure_install_disk_space(root: Path | None = None, min_gib: int = MIN_RUNTIME_INSTALL_FREE_GIB) -> None:
+    target = root or (state_root() / "runtimes")
+    target.mkdir(parents=True, exist_ok=True)
+    free_bytes = shutil.disk_usage(target).free
+    if free_bytes < min_gib * 1024**3:
+        free_gib = free_bytes / (1024**3)
+        raise RuntimeError(
+            f"磁盘空间不足：当前可用 {free_gib:.1f} GiB，安装推理引擎至少需要 {min_gib} GiB 可用空间（请先清理旧版运行环境或模型缓存） / "
+            f"Runtime installation requires at least {min_gib} GiB of available disk space ({free_gib:.1f} GiB free)"
+        )
+
+
 def install(job: Job):
     from . import gpu, runtime_releases
 
@@ -617,10 +632,7 @@ def install(job: Job):
                 raise ValueError(
                     "This directory already belongs to a runtime. Use that runtime or select a different release."
                 )
-        if shutil.disk_usage(root).free < 20 * 1024**3:
-            raise RuntimeError(
-                "Runtime installation requires at least 20 GiB of available disk space"
-            )
+        ensure_install_disk_space(root)
         folder.mkdir(exist_ok=True)
         paths = []
         for index, asset in enumerate(release["assets"]):
@@ -1014,4 +1026,100 @@ def register_staged_ota_runtime() -> dict | None:
         return record
     except Exception:
         return None
+
+
+def _dir_size_bytes(path: Path) -> int:
+    total = 0
+    try:
+        for root, _, files in os.walk(path):
+            for name in files:
+                try:
+                    fp = Path(root) / name
+                    if not fp.is_symlink():
+                        total += fp.stat().st_size
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total
+
+
+def delete_runtime(runtime_id: str) -> dict:
+    """Remove a runtime record and (for Studio-managed installs) delete its files safely."""
+    from . import engine, jobs as job_mod
+
+    runtime = db.get("runtimes", runtime_id)
+    if not runtime:
+        raise KeyError("Runtime not found")
+    status = engine.status()
+    active_profile = status.get("profile") or {}
+    if status.get("state") in {"ready", "loading", "unavailable"} and (
+        active_profile.get("runtime_id") == runtime_id
+        or (
+            runtime.get("python_path")
+            and status.get("runtime_python")
+            and str(runtime.get("python_path")) == str(status.get("runtime_python"))
+        )
+    ):
+        raise ValueError(
+            "当前运行中的推理服务正在使用该运行环境，请先停止模型后再删除 / "
+            "Cannot delete the runtime used by an active model; stop the model first"
+        )
+    for job in job_mod.list_jobs():
+        if job.get("state") in job_mod.TERMINAL:
+            continue
+        if job.get("kind") in {"install_runtime", "export_runtime"} and (
+            job.get("runtime_release_id") == runtime_id
+            or (db.get("jobs", job["id"], {}).get("payload") or {}).get("runtime_id") == runtime_id
+        ):
+            raise ValueError(
+                "该运行环境存在进行中的安装或导出任务，请等待完成后再删除 / "
+                "Wait for active install or export tasks on this runtime before deleting"
+            )
+
+    freed_bytes = 0
+    files_deleted = False
+    runtimes_root = (state_root() / "runtimes").resolve()
+    if runtime.get("managed") and runtime.get("install_directory"):
+        folder = Path(runtime["install_directory"]).resolve()
+        if folder != runtimes_root and folder.is_relative_to(runtimes_root) and folder.exists():
+            freed_bytes += _dir_size_bytes(folder)
+            shutil.rmtree(folder)
+            files_deleted = True
+        for extra_dir in (
+            state_root() / "cache" / runtime_id,
+            state_root() / "downloads" / runtime_id,
+        ):
+            if extra_dir.exists() and extra_dir.is_dir():
+                freed_bytes += _dir_size_bytes(extra_dir)
+                shutil.rmtree(extra_dir, ignore_errors=True)
+        lock_file = runtimes_root / f"{runtime_id}.lock"
+        lock_file.unlink(missing_ok=True)
+
+    db.delete("runtimes", runtime_id)
+
+    remaining = [
+        r
+        for r in db.all_records("runtimes")
+        if r.get("validated") and Path(str(r.get("python_path") or "")).is_file()
+    ]
+    replacement = remaining[0] if remaining else None
+    settings = db.settings()
+    if settings.get("default_runtime_id") == runtime_id:
+        settings["default_runtime_id"] = replacement["id"] if replacement else None
+        db.put("settings", "main", settings)
+    if replacement:
+        for profile in db.all_records("profiles"):
+            if profile.get("runtime_id") == runtime_id:
+                db.put("profiles", profile["id"], {**profile, "runtime_id": replacement["id"]})
+        _deduplicate_managed_profiles()
+
+    return {
+        "deleted": True,
+        "runtime_id": runtime_id,
+        "files_deleted": files_deleted,
+        "freed_bytes": freed_bytes,
+        "new_default_runtime_id": settings.get("default_runtime_id"),
+    }
+
 

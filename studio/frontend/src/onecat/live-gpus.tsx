@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Activity, ChevronDown, Cpu, HardDrive, Layers, MemoryStick, Server, Thermometer } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -212,42 +212,34 @@ export function LiveGPUs({changes, devices, pending}: Props) {
   const power = fresh ? sum(allBoards ? reporting : readings) : null;
   const limit = sum(ids.map(id => gpus.find(g => g.uuid === id)?.power_limit_w));
   const tpsSamples = tpsRing.current;
-  const points = (data?.history || []).map(p => {
-    const samples = ids.map(id => p.board_w?.[id]);
-    let matchedTps: number | null = null;
-    for (let i = tpsSamples.length - 1; i >= 0; i--) {
-      if (Math.abs(tpsSamples[i].time - p.timestamp) <= 2.2) {
-        matchedTps = tpsSamples[i].tps;
-        break;
+  const points = (data?.history || [])
+    .map(p => {
+      const samples = ids.map(id => p.board_w?.[id]);
+      let matchedTps: number | null = null;
+      for (let i = tpsSamples.length - 1; i >= 0; i--) {
+        if (Math.abs(tpsSamples[i].time - p.timestamp) <= 2.2) {
+          matchedTps = tpsSamples[i].tps;
+          break;
+        }
       }
-    }
-    return {
-      time: p.timestamp,
-      watts: sum(allBoards ? samples.filter(w => w != null) : samples),
-      tps: matchedTps,
-    };
-  });
+      return {
+        time: p.timestamp,
+        watts: sum(allBoards ? samples.filter(w => w != null) : samples),
+        tps: matchedTps,
+      };
+    })
+    .sort((a, b) => a.time - b.time);
   const liveTps =
     rateFresh && decode?.decode_tokens_s != null && decode.active_requests > 0
       ? decode.decode_tokens_s
       : null;
   const efficiencyTokPerJ =
     liveTps != null && power != null && power > 1 ? liveTps / power : null;
-  const end = data?.timestamp || now;
+  const rawEnd = data?.timestamp || now;
+  const endRef = useRef(rawEnd);
+  if (rawEnd > endRef.current) endRef.current = rawEnd;
+  const end = endRef.current;
   const plot = useRef<HTMLDivElement>(null);
-  const previous = useRef(end);
-  useLayoutEffect(() => {
-    const elapsed = end - previous.current;
-    previous.current = end;
-    const node = plot.current;
-    if (!node || !fresh || elapsed <= 0 || elapsed > 3 || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const width = node.querySelector(".recharts-cartesian-grid")?.getBoundingClientRect().width || 0;
-    const offset = width * elapsed / 120;
-    const animations = Array.from(node.querySelectorAll(".recharts-area, .recharts-reference-line")).map(el =>
-      el.animate([{transform: `translateX(${offset}px)`}, {transform: "translateX(0)"}],
-        {duration: Math.min(1000, elapsed * 1000), easing: "linear"}));
-    return () => animations.forEach(a => a.cancel());
-  }, [end, fresh]);
   function modeName(id?: string | null) {
     if (id === "eco") return t("省电", "Eco");
     if (id === "balanced") return t("均衡", "Balanced");

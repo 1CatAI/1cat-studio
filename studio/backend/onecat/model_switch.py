@@ -72,6 +72,16 @@ def schedule(kind, payload):
             ):
                 return {k: v for k, v in job.items() if k != "payload"}
         scope = gpu_scope(kind, payload)
+        force_stop = kind == "stop_model" and bool(payload.get("force"))
+        if force_stop:
+            # Break out of any graceful stop_model or benchmark stuck in drain()/operation_lock.
+            for job in db.all_records("jobs"):
+                if job["state"] in TERMINAL:
+                    continue
+                if job["kind"] == "benchmark" or (
+                    job["kind"] == "stop_model" and not job.get("payload", {}).get("force")
+                ):
+                    request_cancel(job["id"])
         for job in pending:
             if job["kind"] not in {"start_model", "creative_load"}:
                 continue

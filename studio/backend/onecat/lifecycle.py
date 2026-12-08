@@ -73,7 +73,7 @@ def healthy(data: dict, client=None) -> bool:
     if not data.get("port") or not data.get("profile", {}).get("served_model_name"):
         return False
     owned = client is None
-    client = client or httpx.Client(timeout=2, trust_env=False)
+    client = client or httpx.Client(timeout=4, trust_env=False)
     base = f"http://127.0.0.1:{int(data['port'])}"
     headers = {"Authorization": "Bearer " + data.get("api_key", "")}
     try:
@@ -167,12 +167,19 @@ def reconcile_owned():
         return
     if data.get("state") in {"ready", "unavailable"}:
         # One transient health timeout does not declare a live engine dead.
+        # Under heavy prefill/concurrent load, give a live serving process more grace
+        # so Studio does not falsely flip it back to "checking_service" / 503.
         failures = data.get("health_failures", 0) + 1
+        threshold = 6 if data.get("state") == "ready" and engine.active_requests() > 0 else 3
         patch_instance(
             data,
             {
                 "health_failures": failures,
-                **({"state": "unavailable", "phase": "checking_service"} if failures >= 3 else {}),
+                **(
+                    {"state": "unavailable", "phase": "checking_service"}
+                    if failures >= threshold
+                    else {}
+                ),
             },
         )
     else:

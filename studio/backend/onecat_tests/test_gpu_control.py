@@ -185,18 +185,16 @@ def test_external_task_allowed_and_fixed_target(hardware, monkeypatch):
     assert not db.get("engine", "maintenance")
 
 
-def test_overlap_drains_and_failure_releases_lock(hardware, monkeypatch):
+def test_overlap_applies_live_without_maintenance_or_drain(hardware, monkeypatch):
     db.put("engine", "active", {"state": "ready", "profile": {"gpu_uuids": [U1]}})
     job = control.queue([U1], mode="eco")
-    drained = []
 
-    def drain(job):
-        assert db.get("engine", "maintenance")["job_id"] == job.id
-        drained.append(True)
-
-    monkeypatch.setattr(engine, "drain", drain)
+    monkeypatch.setattr(
+        engine, "drain", lambda job: pytest.fail("Live GPU power/clock changes must not drain inference")
+    )
 
     def fail(values, **kwargs):
+        assert not db.get("engine", "maintenance")
         raise control.ControlFailure(
             "driver failure", {"devices": {U1: {"state": "restore_failed"}}}
         )
@@ -204,7 +202,7 @@ def test_overlap_drains_and_failure_releases_lock(hardware, monkeypatch):
     monkeypatch.setattr(control, "apply_settings", fail)
     with pytest.raises(control.ControlFailure):
         control.execute(Job(job["id"]))
-    assert drained and not db.get("engine", "maintenance")
+    assert not db.get("engine", "maintenance")
     assert db.get("jobs", job["id"])["result"]["devices"][U1]["state"] == "restore_failed"
     assert not db.get("gpu_policies", U1)
 

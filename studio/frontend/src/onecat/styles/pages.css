@@ -3766,6 +3766,100 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 .oc-ota-runtime-link:hover {
   background: color-mix(in srgb, var(--primary) 20%, transparent);
 }
+.oc-ota-runtime-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px 14px 12px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--border));
+  background: color-mix(in srgb, var(--primary) 5%, var(--secondary));
+}
+.oc-ota-runtime-progress-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.oc-ota-runtime-progress-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.oc-ota-runtime-progress-title > svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--oc-accent-text);
+}
+.oc-ota-runtime-progress-title > div {
+  min-width: 0;
+  flex: 1;
+}
+.oc-ota-runtime-progress-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--foreground);
+}
+.oc-ota-runtime-ver {
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--oc-accent-text);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+}
+.oc-ota-runtime-progress-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.oc-ota-runtime-progress-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.oc-ota-runtime-pct {
+  font-family: var(--font-heading);
+  font-size: 15px;
+  font-weight: 660;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+.oc-ota-rail-compact {
+  padding-top: 0;
+}
+.oc-ota-rail-compact small {
+  font-size: 11px;
+}
+.oc-ota-bar-fill[data-shimmer] {
+  position: relative;
+  overflow: hidden;
+}
+.oc-ota-bar-fill[data-shimmer]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.38) 50%,
+    transparent 100%
+  );
+  animation: oc-ota-shimmer 1.4s ease-in-out infinite;
+}
+@keyframes oc-ota-shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
 
 /* Calm inline changelog preview inside available state */
 .oc-ota-brief-notes {

@@ -336,18 +336,11 @@ def recover_pending():
 
 
 def execute(job: Job):
-    uuids = job.payload["uuids"]
+    # Live GPU power-limit and clock changes take effect through NVML without
+    # restarting the model, so they must not block API traffic with maintenance
+    # mode or wait in engine.drain() behind active inference requests.
     with engine.operation_lock(job):
-        affected = set(uuids).union(pending_uuids())
-        state = engine.private_state()
-        overlaps = state.get("state") in {"ready", "loading", "unavailable", "stopping"} and bool(
-            affected.intersection(state.get("profile", {}).get("gpu_uuids", []))
-        )
-        if overlaps:
-            db.put("engine", "maintenance", {"job_id": job.id, "kind": KIND})
         try:
-            if overlaps:
-                engine.drain(job)
             job.check_cancelled()
             job.update("recovering_gpu_settings")
             recovery = recover_pending()
@@ -363,9 +356,6 @@ def execute(job: Job):
         except ControlFailure as error:
             job.update("gpu_control_failed", ignore_cancel=True, result=error.result)
             raise
-        finally:
-            if db.get("engine", "maintenance", {}).get("job_id") == job.id:
-                db.delete("engine", "maintenance")
 
 
 def ensure_saved(uuids):

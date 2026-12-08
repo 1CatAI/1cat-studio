@@ -588,6 +588,51 @@ def installed_runtime(release: dict) -> dict | None:
     return None
 
 
+def _parse_glibc_tuple(raw: str | None) -> tuple[int, int] | None:
+    match = re.search(r"(\d+)\.(\d+)", str(raw or ""))
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def host_glibc_version() -> tuple[int, int] | None:
+    if platform.system() != "Linux":
+        return None
+    libc_name, libc_ver = platform.libc_ver()
+    if libc_name.lower() != "glibc":
+        return None
+    return _parse_glibc_tuple(libc_ver)
+
+
+def required_glibc_version(release: dict) -> tuple[int, int] | None:
+    explicit = _parse_glibc_tuple(release.get("min_glibc"))
+    if explicit:
+        return explicit
+    version = str(release.get("version") or "").strip().lower()
+    # 1.6.1.post1+cu128 is dual-compatible (max GLIBC_2.34, supports Ubuntu 22.04 & 24.04).
+    if "1.6.1.post1" in version:
+        return (2, 34)
+    # 1.6.1.post2+cu128 (and unpatched 1.6.1 / 1.6.0 / 1.5.x builds on Ubuntu 24.04) need GLIBC_2.38.
+    notes = str(release.get("notes") or "") + " " + str(release.get("title") or "")
+    if "1.6.1.post2" in version or re.search(r"glibc\s*2\.38", notes, re.IGNORECASE):
+        return (2, 38)
+    return None
+
+
+def glibc_incompatibility(release: dict) -> str | None:
+    host = host_glibc_version()
+    needed = required_glibc_version(release)
+    if host and needed and host < needed:
+        host_str = f"{host[0]}.{host[1]}"
+        need_str = f"{needed[0]}.{needed[1]}"
+        return (
+            f"此运行包需要 glibc {need_str}+（Ubuntu 24.04+），当前系统为 glibc {host_str}"
+            f"（如 Ubuntu 22.04），请选择 1.6.1.post1+cu128 兼容版 / "
+            f"Requires glibc {need_str}+ (Ubuntu 24.04+); host has glibc {host_str} — choose 1.6.1.post1+cu128"
+        )
+    return None
+
+
 def availability(release: dict, devices: list[dict]) -> list[str]:
     problems = list(release.get("problems", []))
     if platform.system() != "Linux" or platform.machine() != "x86_64":
@@ -596,6 +641,9 @@ def availability(release: dict, devices: list[dict]) -> list[str]:
         )
     elif not set(release.get("platforms", [])) & set(platform_tags()):
         problems.append("此 wheel 与本机平台不兼容 / Wheel platform is incompatible")
+    glibc_problem = glibc_incompatibility(release)
+    if glibc_problem:
+        problems.append(glibc_problem)
     if not any(d.get("compute_capability") == [7, 0] for d in devices):
         problems.append("此安装流程适用于 V100/SM70 / This installation targets V100/SM70")
     return problems

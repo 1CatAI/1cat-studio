@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Activity, CircleCheck, CloudDownload, Download, HardDriveDownload, LoaderCircle, ScanLine, Play, Search, Square, Trash2, X } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { Activity, CircleCheck, CloudDownload, Download, HardDriveDownload, LoaderCircle, Pause, ScanLine, Play, Search, Square, Trash2, X } from "lucide-react";
 import { Checkbox, Input } from "@/onecat/ui";
 import { Button } from "@/onecat/ui";
-import { Phase } from "./motion";
+import { Phase, useInterfaceMotion } from "./motion";
 import { useBrowserState } from "./browser-state";
 import { useQuery, mutation, api, type Profile, type Job, type Engine, type Model } from "./api";
 import { Action, Empty, ErrorNotice, Modal, bytes, useText } from "./common";
@@ -42,6 +43,7 @@ const libraryStates = {
   running: { icon: Activity, zh: "运行中", en: "Running" },
   starting: { icon: LoaderCircle, zh: "启动中", en: "Starting" },
   downloading: { icon: HardDriveDownload, zh: "下载中", en: "Downloading" },
+  paused: { icon: Pause, zh: "已暂停", en: "Paused" },
   verifying: { icon: ScanLine, zh: "校验中", en: "Verifying" },
   downloaded: { icon: CircleCheck, zh: "已下载", en: "Downloaded" },
   available: { icon: CloudDownload, zh: "可下载", en: "Download available" },
@@ -247,6 +249,7 @@ export function SupportedModels({
   externalQuery?: string;
 }) {
   const t = useText();
+  const { enabled: motionEnabled } = useInterfaceMotion();
   const { runWithVramCheck, vramModal } = useVramGuardedLaunch();
   const translate = (text: string) => {
     const separator = text.indexOf(" / ");
@@ -278,10 +281,9 @@ export function SupportedModels({
   const all = (data?.items || []).filter(item => item.downloadable);
   const scopedBase = downloadedOnly ? all.filter(item => !!item.model_id) : all;
   // The task endpoint includes transfer timestamps and avoids rescanning GPUs.
+  const terminalStates = ["completed", "failed", "cancelled", "paused"];
   const hasDownload = all.some(
-    (item) =>
-      item.job &&
-      !["completed", "failed", "cancelled"].includes(item.job.state),
+    (item) => item.job && !terminalStates.includes(item.job.state),
   );
   const { data: jobs } = useQuery<{ items: Job[] }>(
     hasDownload ? "/api/jobs" : null,
@@ -290,13 +292,19 @@ export function SupportedModels({
   const activeDownloads = all
     .map((item) => {
       const liveJob =
-        item.job &&
-        !["completed", "failed", "cancelled"].includes(item.job.state)
+        item.job && !terminalStates.includes(item.job.state)
           ? jobs?.items.find((j) => j.id === item.job?.id) || item.job
           : null;
       return liveJob ? { item, job: liveJob } : null;
     })
-    .filter((entry): entry is { item: Support; job: Job & { state: string; cancel_requested?: boolean } } => !!entry);
+    .filter((entry): entry is { item: Support; job: Job & { state: string; cancel_requested?: boolean; pause_requested?: boolean } } => !!entry);
+  const pausedDownloads = all
+    .map((item) => {
+      if (item.model_id) return null;
+      const pausedJob = item.job?.state === "paused" ? item.job : null;
+      return pausedJob ? { item, job: pausedJob } : null;
+    })
+    .filter((entry): entry is { item: Support; job: Job & { state: string } } => !!entry);
 
   useEffect(() => {
     const activeIds = new Set(activeDownloads.map((d) => d.item.id));
@@ -464,8 +472,8 @@ export function SupportedModels({
         </div>
       )}
 
-      {!downloadedOnly && activeDownloads.length > 0 && (
-        <div className="oc-active-downloads" role="status" aria-label={t("正在下载的模型", "Active model downloads")}>
+      {!downloadedOnly && (activeDownloads.length > 0 || pausedDownloads.length > 0) && (
+        <div className="oc-active-downloads" role="status" aria-label={t("模型下载队列", "Model downloads")}>
           {activeDownloads.map(({ item, job }) => (
             <div className="oc-active-download-row" key={job.id}>
               <div className="oc-active-download-info">
@@ -473,27 +481,89 @@ export function SupportedModels({
                   <strong>{item.name}</strong>
                   <span className="oc-quant-badge">{item.quantization}</span>
                   <span className="oc-muted">
-                    {job.cancel_requested
-                      ? t("正在取消…", "Cancelling…")
-                      : job.stage === "checking_model"
-                        ? t("正在校验文件…", "Verifying files…")
-                        : t("正在下载…", "Downloading…")}
+                    {job.pause_requested
+                      ? t("正在暂停…", "Pausing…")
+                      : job.cancel_requested
+                        ? t("正在取消…", "Cancelling…")
+                        : job.stage === "checking_model"
+                          ? t("正在校验文件…", "Verifying files…")
+                          : t("正在下载…", "Downloading…")}
                   </span>
                 </div>
                 <DownloadProgressBar job={job} expectedBytes={item.bytes} />
               </div>
-              <Action
-                size="sm"
-                variant="outline"
-                disabled={job.cancel_requested}
-                run={() => mutation(`/api/jobs/${job.id}/cancel`)}
-                success={t("已请求取消下载", "Download cancellation requested")}
-              >
-                <X size={14} />
-                {job.cancel_requested ? t("取消中…", "Cancelling…") : t("取消下载", "Cancel download")}
-              </Action>
+              <div className="oc-actions">
+                <Action
+                  size="sm"
+                  variant="outline"
+                  disabled={job.cancel_requested || job.pause_requested}
+                  run={() => mutation(`/api/jobs/${job.id}/pause`)}
+                  success={t("已暂停下载，进度已保留，随时可继续", "Download paused; progress saved for resume")}
+                >
+                  <Pause size={14} />
+                  {job.pause_requested ? t("暂停中…", "Pausing…") : t("暂停下载", "Pause")}
+                </Action>
+                <Action
+                  size="sm"
+                  variant="ghost"
+                  disabled={job.cancel_requested}
+                  run={() => mutation(`/api/jobs/${job.id}/cancel`)}
+                  success={t("已请求取消下载", "Download cancellation requested")}
+                >
+                  <X size={14} />
+                  {job.cancel_requested && !job.pause_requested ? t("取消中…", "Cancelling…") : t("取消", "Cancel")}
+                </Action>
+              </div>
             </div>
           ))}
+          {pausedDownloads.map(({ item, job }) => {
+            const doneBytes = item.incomplete_bytes || job.downloaded_bytes || 0;
+            const totalBytes = item.bytes || job.expected_bytes || 0;
+            const pct = totalBytes > 0 ? Math.min(99.9, (doneBytes / totalBytes) * 100) : job.progress || 0;
+            return (
+              <div className="oc-active-download-row is-paused" key={job.id}>
+                <div className="oc-active-download-info">
+                  <div className="oc-active-download-head">
+                    <strong>{item.name}</strong>
+                    <span className="oc-quant-badge">{item.quantization}</span>
+                    <span className="oc-muted">
+                      {t("已暂停（支持断点续传）", "Paused (resumable)")}
+                      {doneBytes > 0 && totalBytes > 0
+                        ? ` · ${pct.toFixed(1)}% (${bytes(doneBytes)} / ${bytes(totalBytes)})`
+                        : ""}
+                    </span>
+                  </div>
+                </div>
+                <div className="oc-actions">
+                  <Action
+                    size="sm"
+                    run={() => mutation("/api/hub/download", { repo_id: item.catalog_id })}
+                    success={t("正在从断点继续下载", "Resuming download from saved progress")}
+                  >
+                    <Play size={14} />
+                    {t("继续下载", "Resume")}
+                  </Action>
+                  {item.catalog_id && (item.incomplete_bytes ?? 0) > 0 && (
+                    <Action
+                      size="sm"
+                      variant="ghost"
+                      run={() =>
+                        mutation(
+                          `/api/models/incomplete?catalog_id=${encodeURIComponent(item.catalog_id!)}`,
+                          undefined,
+                          "DELETE",
+                        )
+                      }
+                      success={t("已清理未完成残留文件", "Partial download cleaned")}
+                    >
+                      <Trash2 size={14} />
+                      {t("删除残留", "Discard")}
+                    </Action>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -618,28 +688,46 @@ export function SupportedModels({
         </div>
       )}
       <ErrorNotice error={error} />
-      {!data && !error && !downloadedOnly && (
-        <div className="oc-model-grid oc-support-grid" aria-busy="true" aria-label={t("加载模型列表", "Loading models")}>
-          {Array.from({ length: 6 }).map((_, idx) => (
-            <div className="oc-model-card oc-support-card oc-model-skeleton" key={idx}>
-              <div className="oc-skel-line" style={{ width: "38%", height: 18 }} />
-              <div className="oc-skel-line" style={{ width: "68%", height: 24 }} />
-              <div className="oc-skel-line" style={{ width: "90%", height: 14 }} />
-              <div className="oc-skel-line" style={{ width: "78%", height: 14 }} />
-              <div className="oc-skel-line" style={{ width: "100%", height: 38, marginTop: "auto" }} />
-            </div>
-          ))}
-        </div>
-      )}
-      <div className="oc-model-grid oc-support-grid">
+      <AnimatePresence mode="wait" initial={false}>
+        {!data && !error && !downloadedOnly ? (
+          <motion.div
+            key="catalog-skeleton"
+            className="oc-model-grid oc-support-grid"
+            aria-busy="true"
+            aria-label={t("加载模型列表", "Loading models")}
+            initial={false}
+            exit={motionEnabled ? { opacity: 0 } : undefined}
+            transition={{ duration: 0.16 }}
+          >
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div className="oc-model-card oc-support-card oc-model-skeleton" key={idx}>
+                <div className="oc-skel-line" style={{ width: "38%", height: 18 }} />
+                <div className="oc-skel-line" style={{ width: "68%", height: 24 }} />
+                <div className="oc-skel-line" style={{ width: "90%", height: 14 }} />
+                <div className="oc-skel-line" style={{ width: "78%", height: 14 }} />
+                <div className="oc-skel-line" style={{ width: "100%", height: 38, marginTop: "auto" }} />
+              </div>
+            ))}
+          </motion.div>
+        ) : (
+          <motion.div
+            key="catalog-grid"
+            className="oc-model-grid oc-support-grid"
+            initial={motionEnabled ? { opacity: 0, y: 10 } : false}
+            animate={{ opacity: 1, y: 0 }}
+            transition={
+              motionEnabled
+                ? { duration: 0.26, ease: [0.22, 1, 0.36, 1] }
+                : { duration: 0 }
+            }
+          >
         {downloadable.map((item) => {
           const job =
-            item.job &&
-            !["completed", "failed", "cancelled"].includes(item.job.state)
+            item.job && !terminalStates.includes(item.job.state)
               ? jobs?.items.find((job) => job.id === item.job?.id) || item.job
               : item.job;
-          const downloading =
-            !!job && !["completed", "failed", "cancelled"].includes(job.state);
+          const downloading = !!job && !terminalStates.includes(job.state);
+          const paused = !downloading && !item.model_id && job?.state === "paused";
           const verifying = downloading && job?.stage === "checking_model";
           const isActive = !!engine?.profile && (engine.profile.catalog_id === item.catalog_id ||
             models?.items.some(model => model.id === item.model_id && model.path === engine.profile?.model_path));
@@ -658,7 +746,7 @@ export function SupportedModels({
                   <span className="oc-kicker">{item.family}</span>
                   <span className="oc-quant-badge">{item.quantization}</span>
                 </div>
-                <LibraryStatus state={ready ? "running" : starting ? "starting" : verifying ? "verifying" : downloading ? "downloading" : item.model_id ? "downloaded" : "available"} />
+                <LibraryStatus state={ready ? "running" : starting ? "starting" : verifying ? "verifying" : downloading ? "downloading" : paused ? "paused" : item.model_id ? "downloaded" : "available"} />
               </div>
               <h2><button className="oc-model-name-button" onClick={event => openDetails(item, event.currentTarget)}>{item.name}</button></h2>
               <ModelIdentity repo={item.catalog_id!} onOpen={button => openDetails(item, button)} />
@@ -677,25 +765,25 @@ export function SupportedModels({
                 </p>
               )}
               {item.vram_estimate && <VramMeter estimate={item.vram_estimate} compact />}
-              {(downloading || item.job?.state === "failed" || item.job?.state === "cancelled") && <div className="oc-download-stage"><Phase phase={downloading ? job?.cancel_requested ? "cancelling" : job?.stage || "downloading" : item.model_id ? "downloaded" : item.job?.state || "available"} className="oc-download-phase">
+              {(downloading || paused || item.job?.state === "failed" || item.job?.state === "cancelled") && <div className="oc-download-stage"><Phase phase={downloading ? job?.pause_requested ? "pausing" : job?.cancel_requested ? "cancelling" : job?.stage || "downloading" : item.model_id ? "downloaded" : item.job?.state || "available"} className="oc-download-phase">
               {downloading && (
                 <div className="oc-model-download" role="status">
                   <span>
-                    {job?.cancel_requested
-                      ? t("正在取消…", "Cancelling…")
-                      : job?.stage === "checking_model"
-                        ? t("正在校验模型…", "Verifying model…")
-                        : t("正在下载…", "Downloading…")}
+                    {job?.pause_requested
+                      ? t("正在暂停…", "Pausing…")
+                      : job?.cancel_requested
+                        ? t("正在取消…", "Cancelling…")
+                        : job?.stage === "checking_model"
+                          ? t("正在校验模型…", "Verifying model…")
+                          : t("正在下载…", "Downloading…")}
                   </span>
                   <DownloadProgressBar job={job!} expectedBytes={item.bytes} />
-                  <Action
-                    variant="ghost"
-                    disabled={job?.cancel_requested}
-                    run={() => mutation(`/api/jobs/${job!.id}/cancel`)}
-                  >
-                    {t("取消下载", "Cancel download")}
-                  </Action>
                 </div>
+              )}
+              {paused && (
+                <span className="oc-muted">
+                  {t("下载已暂停，支持从断点继续", "Download paused — resumable anytime")}
+                </span>
               )}
               {!downloading && item.job?.state === "failed" && (
                 <p role="alert" className="oc-status-warn">
@@ -797,15 +885,27 @@ export function SupportedModels({
                     {ready ? <Button asChild><Link to="/chat">{t("开始聊天", "Chat now")}</Link></Button>
                     : starting ? <Button asChild variant="outline"><Link to="/service">{t("查看启动进度", "View startup")}</Link></Button>
                     : downloading && job ? (
-                      <Action
-                        variant="outline"
-                        disabled={job.cancel_requested}
-                        run={() => mutation(`/api/jobs/${job.id}/cancel`)}
-                        success={t("已请求取消下载", "Download cancellation requested")}
-                      >
-                        <Square size={14} />
-                        {job.cancel_requested ? t("正在取消下载…", "Cancelling download…") : t("取消下载", "Cancel download")}
-                      </Action>
+                      <div className="oc-actions" style={{ width: "100%" }}>
+                        <Action
+                          variant="outline"
+                          style={{ flex: 1 }}
+                          disabled={job.cancel_requested || job.pause_requested}
+                          run={() => mutation(`/api/jobs/${job.id}/pause`)}
+                          success={t("已暂停下载，进度已保留", "Download paused; progress saved")}
+                        >
+                          <Pause size={14} />
+                          {job.pause_requested ? t("正在暂停…", "Pausing…") : t("暂停下载", "Pause")}
+                        </Action>
+                        <Action
+                          variant="ghost"
+                          disabled={job.cancel_requested}
+                          run={() => mutation(`/api/jobs/${job.id}/cancel`)}
+                          success={t("已请求取消下载", "Download cancellation requested")}
+                        >
+                          <Square size={14} />
+                          {t("取消", "Cancel")}
+                        </Action>
+                      </div>
                     )
                     : item.model_id && !item.compatible ? needsRuntime
                       ? <Button asChild variant="outline"><Link to="/setup">{t("准备运行环境", "Set up runtime")}</Link></Button>
@@ -835,18 +935,22 @@ export function SupportedModels({
                       success={
                         item.model_id
                           ? t("模型正在启动", "Model is starting")
-                          : t(
-                              "已加入 ModelScope 下载队列",
-                              "Added to ModelScope downloads",
-                            )
+                          : paused || (item.incomplete_bytes ?? 0) > 0
+                            ? t("正在从断点继续下载", "Resuming download from saved progress")
+                            : t(
+                                "已加入 ModelScope 下载队列",
+                                "Added to ModelScope downloads",
+                              )
                       }
                     >
-                      {item.model_id ? <Play /> : <Download />}
+                      {item.model_id || paused ? <Play /> : <Download />}
                       {item.model_id
                         ? launchCtx[item.id] && launchCtx[item.id] !== 262144
                           ? t(`以 ${formatContextLen(launchCtx[item.id])} 上下文启动`, `Start (${formatContextLen(launchCtx[item.id])} ctx)`)
                           : t("使用推荐预设启动", "Start with recommended profile")
-                        : t("ModelScope 下载", "Download via ModelScope")}
+                        : paused || (item.incomplete_bytes ?? 0) > 0
+                          ? t("继续下载", "Resume download")
+                          : t("ModelScope 下载", "Download via ModelScope")}
                     </Action>}
                   </div>
                 )}
@@ -854,7 +958,9 @@ export function SupportedModels({
             </article>
           );
         })}
-      </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
       {data && !downloadable.length && !(downloadedOnly && hasLocalModels && !query && !effectiveFamily && !effectiveQuant && !publisher) && (
         <div className="oc-library-empty">
           <Empty title={downloadedOnly ? t("还没有已下载的模型", "No downloaded models yet") : t("没有符合筛选条件的模型", "No models match these filters")}

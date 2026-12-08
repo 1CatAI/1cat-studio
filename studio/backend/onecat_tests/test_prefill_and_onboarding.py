@@ -160,3 +160,20 @@ def test_onboarding_probe_and_setup_preferences(tmp_path, monkeypatch):
         # Logged-out client cannot access probe once initialized.
         client.post("/api/auth/logout")
         assert client.get("/api/onboarding/probe").status_code == 401
+
+
+def test_onboarding_probe_and_setup_allow_lan_and_tunnel_hosts(tmp_path, monkeypatch):
+    monkeypatch.setenv("ONECAT_STUDIO_HOME", str(tmp_path))
+    app = create_app()
+    with TestClient(app, base_url="http://dx.1catai.com:52475") as client:
+        probe = client.get("/api/onboarding/probe")
+        assert probe.status_code == 200
+        assert probe.json()["initialized"] is False
+
+        res = client.post(
+            "/api/auth/setup",
+            headers={"Origin": "http://dx.1catai.com:52475"},
+            json={"password": "TestPassword123!"},
+        )
+        assert res.status_code == 200
+        assert client.get("/api/auth/status").json() == {"initialized": True, "authenticated": True}

@@ -738,8 +738,8 @@ export function ChatPage() {
               </AnimatePresence>}
             </div>
             {!ready && <div className="oc-readiness" role="status">
-              <span>{engineError ? t("连接中断，正在重新确认模型状态。草稿已保留。", "Reconnecting to the model service. Your draft is saved.") : engine?.state === "loading" ? t("模型正在准备，草稿会保留。", "Model preparing. Your draft is saved.") : engine?.state === "failed" ? t("模型启动未完成，草稿已保留。", "Model startup failed. Your draft is saved.") : t("模型尚未就绪，可以先写草稿。", "No model is ready. You can still draft a message.")}</span>
-              <Link to={engineError || engine?.state === "loading" || engine?.state === "failed" ? "/service" : "/models"}>{engineError || engine?.state === "loading" || engine?.state === "failed" ? t("查看状态", "View status") : t("准备模型", "Prepare a model")}</Link>
+              <span>{engineError ? t("连接中断，正在重新确认模型状态。草稿已保留。", "Reconnecting to the model service. Your draft is saved.") : engine?.state === "ready" && engine?.maintenance ? t("模型正在维护或停止中，新请求暂时暂停。草稿已保留。", "Model maintenance is in progress; new requests are paused. Your draft is saved.") : engine?.state === "loading" ? t("模型正在准备，草稿会保留。", "Model preparing. Your draft is saved.") : engine?.state === "failed" ? t("模型启动未完成，草稿已保留。", "Model startup failed. Your draft is saved.") : t("模型尚未就绪，可以先写草稿。", "No model is ready. You can still draft a message.")}</span>
+              <Link to={engineError || engine?.state === "loading" || engine?.state === "failed" || (engine?.state === "ready" && Boolean(engine?.maintenance)) ? "/service" : "/models"}>{engineError || engine?.state === "loading" || engine?.state === "failed" || (engine?.state === "ready" && Boolean(engine?.maintenance)) ? t("查看状态", "View status") : t("准备模型", "Prepare a model")}</Link>
             </div>}
             <Textarea
               ref={composerInput}

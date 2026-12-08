@@ -619,6 +619,7 @@ def estimate_vram(
     draft_repo_id: str | None = None,
     ple_offload: str = "auto",
     auto_profile: bool = False,
+    include_external_usage: bool = True,
 ) -> dict:
     """Compute a per-GPU and total VRAM estimate for a model + launch configuration."""
     all_gpus = devices if devices is not None else gpu.snapshot().get("gpus", [])
@@ -887,7 +888,7 @@ def estimate_vram(
         round(min_avail_gb - budget_per_gpu_gb, 2) if min_gpu_gb > 0 else None
     )
     recommended_utilization: float | None = None
-    if min_gpu_gb > 0 and ext_used_gb >= 0.5:
+    if include_external_usage and min_gpu_gb > 0 and ext_used_gb >= 0.5:
         safety_margin_gb = 2.5 if min_gpu_gb >= 24.0 else 1.5
         raw_safe = (min_avail_gb - safety_margin_gb) / min_gpu_gb
         safe_step = math.floor(max(0.30, min(0.90, raw_safe)) * 20.0) / 20.0

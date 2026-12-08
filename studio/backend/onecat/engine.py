@@ -123,9 +123,9 @@ def engine_failure_message(path: Path, api_key: str | None = None) -> str:
     if glibc_match:
         needed = glibc_match.group(1)
         prefix = (
-            f"当前系统 glibc 版本过低（缺少 {needed}，例如 Ubuntu 22.04 为 glibc 2.35），"
-            f"此推理引擎需要 Ubuntu 24.04+（{needed}+） / "
-            f"Host glibc is too old for this runtime wheel (missing {needed}; Ubuntu 24.04+ required).\n\n"
+            f"当前引擎包需要 {needed}+（Ubuntu 24.04+），本机 glibc 较低（例如 Ubuntu 22.04 为 glibc 2.35）。"
+            f"1Cat Studio 支持 Ubuntu 22.04，请在「设置 → 运行环境」中选择兼容版（如 1.6.1.post1+cu128） / "
+            f"This runtime wheel requires {needed}+ (Ubuntu 24.04+); Studio supports Ubuntu 22.04 — switch to 1.6.1.post1+cu128 in Settings.\n\n"
         )
         return prefix + excerpt[-2400:]
     return "Engine startup failed. Most relevant engine log:\n" + (
@@ -327,6 +327,11 @@ def status() -> dict:
             job and job.get("state") not in TERMINAL and result.get("state") == "loading"
         ),
         "stop": bool(data.get("pid") and not result["maintenance"]),
+        "force_stop": bool(
+            data.get("pid")
+            and result["maintenance"]
+            and result["maintenance"].get("kind") in {"stop_model", "benchmark", "apply_gpu_settings"}
+        ),
         "retry": data.get("state") in {"failed", "stopped"} and not result["maintenance"],
     }
     return result
@@ -1151,12 +1156,20 @@ def start(job: Job, profile_id: str):
                     if accel_info is None:
                         time.sleep(0.6)
                         accel_info = read_acceleration(data, client)
+                    latest_state = private_state()
+                    patch_target = (
+                        latest_state
+                        if latest_state.get("launch_id") == data["launch_id"]
+                        and latest_state.get("pid") == data["pid"]
+                        and latest_state.get("state") in {"loading", "ready"}
+                        else data
+                    )
                     patch_instance(
-                        data,
+                        patch_target,
                         {
                             "state": "ready",
                             "phase": "ready",
-                            "ready_at": time.time(),
+                            "ready_at": latest_state.get("ready_at") or time.time(),
                             "error": None,
                             "health_failures": 0,
                             "profile": resolved_profile,

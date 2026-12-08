@@ -8,6 +8,7 @@ import {
   cloneElement,
   useLayoutEffect,
   useRef,
+  type CSSProperties,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -259,6 +260,7 @@ export function Action({
   variant = "default",
   size,
   disabled = false,
+  style,
 }: {
   children: ReactNode;
   run: () => Promise<unknown>;
@@ -266,6 +268,7 @@ export function Action({
   variant?: "default" | "outline" | "ghost" | "destructive";
   size?: "default" | "sm" | "lg" | "icon" | "icon-sm";
   disabled?: boolean;
+  style?: CSSProperties;
 }) {
   const [state, setState] = useState("idle");
   const inFlight = useRef(false);
@@ -274,7 +277,7 @@ export function Action({
   const nodes = Children.toArray(children);
   const icon = isValidElement(nodes[0]) ? nodes.shift() : null;
   return (
-    <Button variant={variant} size={size} aria-busy={state === "busy" || undefined} disabled={state === "busy" || disabled}
+    <Button variant={variant} size={size} style={style} aria-busy={state === "busy" || undefined} disabled={state === "busy" || disabled}
       onClick={async () => {
         if (inFlight.current) return;
         inFlight.current = true;

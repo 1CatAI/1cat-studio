@@ -75,7 +75,19 @@ def run(id: str):
             from .gpu_control import execute
 
             result = execute(job)
-        elif kind in {"start_model", "stop_model", "apply_hardware", "benchmark", "adopt_service"}:
+        elif kind == "apply_hardware":
+            from . import engine
+            from .gpu_control import apply_settings
+
+            with engine.operation_lock(job):
+                state = engine.private_state()
+                if job.payload.get("profile_id", state.get("profile_id")) != state.get(
+                    "profile_id"
+                ):
+                    raise ValueError("The active model changed; select the power mode again")
+                uuids = state.get("profile", {}).get("gpu_uuids", [])
+                result = apply_settings({u: job.payload["setting"] for u in uuids}, persist=True)
+        elif kind in {"start_model", "stop_model", "benchmark", "adopt_service"}:
             from . import db, engine
 
             with engine.maintenance(job):
@@ -89,17 +101,6 @@ def run(id: str):
                 elif kind == "stop_model":
                     engine.stop(job, force=job.payload.get("force", False))
                     result = {"state": "stopped"}
-                elif kind == "apply_hardware":
-                    engine.drain(job)
-                    state = engine.private_state()
-                    if job.payload.get("profile_id", state.get("profile_id")) != state.get(
-                        "profile_id"
-                    ):
-                        raise ValueError("The active model changed; select the power mode again")
-                    uuids = state.get("profile", {}).get("gpu_uuids", [])
-                    from .gpu_control import apply_settings
-
-                    result = apply_settings({u: job.payload["setting"] for u in uuids}, persist=True)
                 else:
                     from .efficiency import benchmark
 

@@ -10,6 +10,7 @@ import {
   FileDown,
   Sparkles,
   Sun,
+  Trash2,
 } from "lucide-react";
 import { Segments } from "./motion";
 import { Button } from "@/onecat/ui";
@@ -27,6 +28,7 @@ import {
   refreshData,
   type Settings,
   type Runtime,
+  type Engine,
   type GPU,
 } from "./api";
 import {
@@ -35,6 +37,7 @@ import {
   Action,
   ErrorNotice,
   Modal,
+  bytes,
   useText,
   saveFile,
 } from "./common";
@@ -74,7 +77,9 @@ function SettingInput({ value, onCommit, type = "text", min, max, ...label }: {
 export function SettingsPage() {
   const t = useText();
   const { data, error, refresh } = useQuery<Settings>("/api/settings");
-  const { data: runtimes } = useQuery<{ items: Runtime[] }>("/api/runtimes");
+  const { data: runtimes, refresh: refreshRuntimes } = useQuery<{ items: Runtime[] }>("/api/runtimes");
+  const { data: engine } = useQuery<Engine>("/api/inference/status");
+  const [deleteTarget, setDeleteTarget] = useState<Runtime | null>(null);
   const { data: updateInfo } = useQuery<{
     runtime_update?: {
       name: string;
@@ -255,6 +260,10 @@ export function SettingsPage() {
         </div>
         {runtimes?.items.map((r) => {
           const isDefault = settings.default_runtime_id === r.id;
+          const isInUse =
+            !!engine &&
+            ["ready", "loading", "unavailable"].includes(engine.state) &&
+            engine.profile?.runtime_id === r.id;
           return (
             <div className="oc-list-row" key={r.id}>
               <div>
@@ -263,6 +272,11 @@ export function SettingsPage() {
                   {isDefault && (
                     <span className="oc-badge oc-badge-ready">
                       {t("当前默认", "Default")}
+                    </span>
+                  )}
+                  {isInUse && (
+                    <span className="oc-badge">
+                      {t("运行中", "Active")}
                     </span>
                   )}
                 </strong>
@@ -302,6 +316,20 @@ export function SettingsPage() {
                     {t("导出离线运行包", "Export offline runtime")}
                   </Action>
                 )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={isInUse}
+                  title={
+                    isInUse
+                      ? t("当前正在运行的模型正在使用此环境，请先停止模型", "Stop the active model before deleting this runtime")
+                      : t("删除运行环境并释放空间", "Delete runtime environment")
+                  }
+                  onClick={() => setDeleteTarget(r)}
+                >
+                  <Trash2 size={14} />
+                  {t("删除", "Delete")}
+                </Button>
               </div>
             </div>
           );
@@ -435,6 +463,70 @@ export function SettingsPage() {
           </Action>
         </details>
       </div>
+      <Modal
+        open={!!deleteTarget}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        title={t("删除运行环境", "Delete runtime environment")}
+      >
+        {deleteTarget && (
+          <div className="oc-stack">
+            <p>
+              {t(
+                `确定要删除「${deleteTarget.name}」吗？`,
+                `Delete "${deleteTarget.name}"?`,
+              )}
+            </p>
+            <p className="oc-muted">
+              {deleteTarget.managed
+                ? t(
+                    "将同步删除 Studio 管理的该运行环境目录与缓存，释放磁盘空间；若它原本是默认运行包，会自动切换到其余可用版本。",
+                    "This removes the Studio-managed runtime directory and caches to free disk space. If it was the default runtime, another validated runtime will be selected automatically.",
+                  )
+                : t(
+                    "此环境为外部导入环境，仅从 Studio 列表中移除登记，不会删除您磁盘上的原文件。",
+                    "This external runtime will only be unregistered from Studio; files on disk will not be deleted.",
+                  )}
+            </p>
+            <div className="oc-actions">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setDeleteTarget(null)}
+              >
+                {t("取消", "Cancel")}
+              </Button>
+              <Action
+                variant="destructive"
+                run={async () => {
+                  const res = await mutation<{ freed_bytes?: number; files_deleted?: boolean }>(
+                    `/api/runtimes/${deleteTarget.id}`,
+                    undefined,
+                    "DELETE",
+                  );
+                  const freed = res?.freed_bytes || 0;
+                  toast.success(
+                    res?.files_deleted && freed > 0
+                      ? t(
+                          `已删除运行环境（释放 ${bytes(freed)}）`,
+                          `Runtime deleted (${bytes(freed)} freed)`,
+                        )
+                      : t("已删除运行环境", "Runtime deleted"),
+                  );
+                  setDeleteTarget(null);
+                  refreshRuntimes();
+                  refresh();
+                  refreshData();
+                }}
+              >
+                <Trash2 size={14} />
+                {t("确认删除", "Confirm delete")}
+              </Action>
+            </div>
+          </div>
+        )}
+      </Modal>
       <Modal
         open={passwordOpen}
         onOpenChange={setPasswordOpen}

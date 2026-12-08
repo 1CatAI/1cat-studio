@@ -14,7 +14,7 @@ import psutil
 from . import db
 from .config import backend_root, initialize_paths
 
-TERMINAL = {"completed", "failed", "cancelled"}
+TERMINAL = {"completed", "failed", "cancelled", "paused"}
 DOWNLOAD_CANCEL_GRACE = 5
 
 
@@ -89,8 +89,12 @@ def list_jobs() -> list[dict]:
             and time.time() - record.get("created_at", time.time()) > 30
         ):
             record = db.patch("jobs", record["id"], {
-                "state": "cancelled" if record.get("cancel_requested") else "failed",
-                "error": "Background task could not start; retry the operation",
+                "state": "paused"
+                if record.get("pause_requested")
+                else ("cancelled" if record.get("cancel_requested") else "failed"),
+                "error": "Download paused; resume anytime"
+                if record.get("pause_requested")
+                else "Background task could not start; retry the operation",
                 "finished_at": time.time(),
             })
         if record["state"] not in TERMINAL and record.get("pid"):
@@ -116,14 +120,20 @@ def list_jobs() -> list[dict]:
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     pass
             if not same_process(record["pid"], record.get("process_created")):
+                is_paused = bool(record.get("pause_requested"))
+                is_cancelled = bool(record.get("cancel_requested"))
                 record = db.patch(
                     "jobs",
                     record["id"],
                     {
-                        "state": "cancelled" if record.get("cancel_requested") else "failed",
-                        "error": "Operation cancelled; partial downloads can be resumed"
-                        if record.get("cancel_requested")
-                        else "Worker exited before completing the operation",
+                        "state": "paused" if is_paused else ("cancelled" if is_cancelled else "failed"),
+                        "error": "Download paused; partial files kept for resume"
+                        if is_paused
+                        else (
+                            "Operation cancelled; partial downloads can be resumed"
+                            if is_cancelled
+                            else "Worker exited before completing the operation"
+                        ),
                         "finished_at": time.time(),
                     },
                 )
@@ -131,24 +141,28 @@ def list_jobs() -> list[dict]:
     return result
 
 
-def request_cancel(id: str):
+def request_cancel(id: str, *, pause: bool = False):
     record = db.get("jobs", id)
-    if not record or record["state"] in TERMINAL or record.get("cancel_requested"):
+    if not record or record["state"] in TERMINAL:
+        return
+    if record.get("cancel_requested") and (not pause or record.get("pause_requested")):
         return
     patch = {
         "cancel_requested": True,
         "cancel_requested_at": record.get("cancel_requested_at") or time.time(),
     }
+    if pause:
+        patch["pause_requested"] = True
     if record.get("state") == "queued" and not same_process(
         record.get("pid"), record.get("process_created")
     ):
         patch.update(
-            state="cancelled",
-            error="Operation cancelled",
+            state="paused" if pause else "cancelled",
+            error="Download paused; partial files kept for resume" if pause else "Operation cancelled",
             finished_at=time.time(),
         )
     db.patch("jobs", id, patch)
-    if patch.get("state") == "cancelled":
+    if patch.get("state") in {"cancelled", "paused"}:
         return
     # Interrupt blocking network calls too. GPU/lifecycle jobs use cooperative
     # cancellation so their teardown and hardware restoration remain in control.
@@ -203,12 +217,18 @@ class Job:
         )
 
     def fail(self, error: Exception):
+        latest = db.get("jobs", self.id) or {}
+        is_paused = isinstance(error, Cancelled) and bool(latest.get("pause_requested"))
         db.patch(
             "jobs",
             self.id,
             {
-                "state": "cancelled" if isinstance(error, Cancelled) else "failed",
-                "error": str(error)[-3000:],
+                "state": "paused"
+                if is_paused
+                else ("cancelled" if isinstance(error, Cancelled) else "failed"),
+                "error": "Download paused; partial files kept for resume"
+                if is_paused
+                else str(error)[-3000:],
                 "finished_at": time.time(),
             },
         )

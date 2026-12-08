@@ -430,13 +430,6 @@ def create_app() -> FastAPI:
         initialized = db.get("auth", "admin") is not None
         if initialized:
             auth.require_admin(request)
-        else:
-            if request.client and request.client.host not in {"127.0.0.1", "::1", "testclient"}:
-                raise HTTPException(
-                    403, "Inspect first-run hardware through localhost or an SSH port forward"
-                )
-            if request.url.hostname not in {"127.0.0.1", "::1", "localhost", "testserver"}:
-                raise HTTPException(403, "Inspect first-run hardware through its localhost address")
         root = state_root()
         disk = shutil.disk_usage(root)
         snap = gpu.snapshot()
@@ -495,12 +488,6 @@ def create_app() -> FastAPI:
 
     @app.post("/api/auth/setup")
     def setup(payload: SetupRequest, request: Request, response: Response):
-        if request.client and request.client.host not in {"127.0.0.1", "::1", "testclient"}:
-            raise HTTPException(
-                403, "Create the first administrator through localhost or an SSH port forward"
-            )
-        if request.url.hostname not in {"127.0.0.1", "::1", "localhost", "testserver"}:
-            raise HTTPException(403, "Initialize Studio through its localhost address")
         if request.headers.get("origin") and request.headers["origin"].rstrip("/") != str(
             request.base_url
         ).rstrip("/"):
@@ -702,7 +689,7 @@ def create_app() -> FastAPI:
         }
 
     @admin.put("/settings")
-    def set_settings(payload: dict):
+    def set_settings(request: Request, payload: dict):
         allowed = {
             "model_directory",
             "modelscope_endpoint",
@@ -734,7 +721,16 @@ def create_app() -> FastAPI:
             raise ValueError("Model directory is not available: " + str(error)) from error
         values["model_directory"] = str(directory)
         db.put("settings", "main", values)
-        return {**values, "restart_required": any(values[k] != before[k] for k in ("host", "port"))}
+        # In auto-bind mode (default systemd/CLI launch), uvicorn already listens on 0.0.0.0;
+        # toggle lan_api_only live so switching between 0.0.0.0 and 127.0.0.1 takes effect immediately.
+        explicit_bind = os.environ.get("ONECAT_STUDIO_BIND_MODE") == "explicit"
+        if not explicit_bind:
+            request.app.state.lan_api_only = values["host"] == "127.0.0.1"
+            request.app.state.listen_host = values["host"]
+        restart_required = (values["port"] != before["port"]) or (
+            explicit_bind and values["host"] != before["host"]
+        )
+        return {**values, "restart_required": restart_required}
 
     @admin.put("/settings/modelscope-token")
     def modelscope_token(payload: dict):
@@ -846,6 +842,10 @@ def create_app() -> FastAPI:
                 "runtime_id": existing["id"],
                 "version": target["version"],
             }
+        try:
+            runtimes.ensure_install_disk_space()
+        except RuntimeError as exc:
+            raise ValueError(str(exc)) from exc
         with _runtime_install_lock:
             return scheduled_job(
                 "install_runtime",
@@ -875,6 +875,13 @@ def create_app() -> FastAPI:
         if not db.get("runtimes", id):
             raise HTTPException(404, "Runtime not found")
         return scheduled_job("export_runtime", {"runtime_id": id})
+
+    @admin.delete("/runtimes/{id}")
+    def runtime_delete(id: str):
+        try:
+            return runtimes.delete_runtime(id)
+        except KeyError as exc:
+            raise HTTPException(404, "Runtime not found") from exc
 
     @admin.get("/models/list")
     def model_list():
@@ -1265,6 +1272,17 @@ def create_app() -> FastAPI:
         if record["state"] not in TERMINAL:
             request_cancel(id)
         return {"ok": True}
+
+    @admin.post("/jobs/{id}/pause")
+    def pause_job(id: str):
+        record = db.get("jobs", id)
+        if not record:
+            raise HTTPException(404, "Task not found")
+        if record.get("kind") not in {"download_model", "creative_download"}:
+            raise ValueError("Only download tasks can be paused")
+        if record["state"] not in TERMINAL:
+            request_cancel(id, pause=True)
+        return {"ok": True, "paused": True}
 
     @admin.post("/jobs/{id}/retry")
     def retry_job(id: str):

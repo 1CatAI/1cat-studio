@@ -285,3 +285,25 @@ def test_setting_validation_reuses_snapshot(monkeypatch):
     gpu.validate_setting(["g1"], {"power_limit_w": 185}, devices=devices)
     with pytest.raises(ValueError, match="unsupported"):
         gpu.validate_setting(["g1"], {"power_limit_w": 400}, devices=devices)
+
+
+def test_force_stop_cancels_waiting_graceful_stop_and_exposes_action(queue):
+    pid = os.getpid()
+    db.put(
+        "engine",
+        "active",
+        {
+            "state": "ready",
+            "pid": pid,
+            "process_created": psutil.Process(pid).create_time(),
+            "profile": {"gpu_uuids": ["g1"]},
+        },
+    )
+    graceful = model_switch.schedule("stop_model", {"force": False})
+    db.put("engine", "maintenance", {"job_id": graceful["id"], "kind": "stop_model"})
+    status = engine.status()
+    assert status["actions"]["stop"] is False
+    assert status["actions"]["force_stop"] is True
+    forced = model_switch.schedule("stop_model", {"force": True})
+    assert forced["id"] != graceful["id"]
+    assert db.get("jobs", graceful["id"])["cancel_requested"] is True

@@ -247,23 +247,38 @@ export function ServicePage() {
               <FileText size={14} />
               {t("日志", "Logs")}
             </Button>
-            <Action
-              variant="outline"
-              disabled={!engine?.actions?.stop}
-              run={() => mutation("/api/inference/unload", {})}
-            >
-              <Square size={14} />
-              {t("停止模型", "Stop model")}
-            </Action>
+            {engine?.actions?.force_stop ? (
+              <Action
+                variant="outline"
+                run={() => mutation("/api/inference/unload", { force: true })}
+              >
+                <Square size={14} />
+                {t("强制停止", "Force stop")}
+              </Action>
+            ) : (
+              <Action
+                variant="outline"
+                disabled={!engine?.actions?.stop}
+                run={() => mutation("/api/inference/unload", {})}
+              >
+                <Square size={14} />
+                {t("停止模型", "Stop model")}
+              </Action>
+            )}
           </div>
         </div>
 
         {engine?.maintenance && (
           <p className="oc-status-warn oc-spaced">
-            {t(
-              "维护中，新请求已暂停。",
-              "Maintenance in progress. New requests are paused.",
-            )}
+            {engine.maintenance.kind === "stop_model"
+              ? t(
+                  "正在等待当前请求结束后停止模型（新请求已暂停）。如需立即释放，可点击「强制停止」。",
+                  "Waiting for in-flight requests to finish before stopping (new requests are paused). Click Force stop to stop immediately.",
+                )
+              : t(
+                  "维护中，新请求已暂停。",
+                  "Maintenance in progress. New requests are paused.",
+                )}
           </p>
         )}
         {engine?.error && (

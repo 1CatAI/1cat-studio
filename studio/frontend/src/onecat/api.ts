@@ -103,6 +103,11 @@ function subscribeEngine(listener: () => void) {
     }
   };
 }
+const queryCache = new Map<string, unknown>();
+if (typeof window !== "undefined") {
+  window.addEventListener("onecat:auth-expired", () => queryCache.clear());
+}
+
 export function useQuery<T>(path: string | null, interval = 0) {
   const shared = useSyncExternalStore(
     useCallback(
@@ -112,7 +117,11 @@ export function useQuery<T>(path: string | null, interval = 0) {
     ),
     () => engineSnapshot,
   );
-  const [result, setResult] = useState<{ path: string; data?: T; error: string }>();
+  const [result, setResult] = useState<{ path: string; data?: T; error: string } | undefined>(() =>
+    path && path !== "/api/inference/status" && queryCache.has(path)
+      ? { path, data: queryCache.get(path) as T, error: "" }
+      : undefined,
+  );
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision((v) => v + 1), []);
   useEffect(() => {
@@ -121,6 +130,13 @@ export function useQuery<T>(path: string | null, interval = 0) {
   }, [refresh]);
   useEffect(() => {
     if (!path || path === "/api/inference/status") return;
+    if (queryCache.has(path)) {
+      setResult((current) =>
+        current?.path === path && current.data !== undefined
+          ? current
+          : { path, data: queryCache.get(path) as T, error: "" },
+      );
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
     async function read() {
@@ -129,11 +145,19 @@ export function useQuery<T>(path: string | null, interval = 0) {
           ? await readQuery<T>(path!, controller.signal)
           : await api<T>(path!, { signal: controller.signal });
         if (!controller.signal.aborted) {
+          queryCache.set(path!, value);
           setResult({ path: path!, data: value, error: "" });
         }
       } catch (e) {
-        if (!controller.signal.aborted) setResult(current => ({ path: path!,
-          data: current?.path === path ? current.data : undefined, error: String((e as Error).message) }));
+        if (!controller.signal.aborted)
+          setResult((current) => ({
+            path: path!,
+            data:
+              current?.path === path
+                ? current.data
+                : (queryCache.get(path!) as T | undefined),
+            error: String((e as Error).message),
+          }));
       }
       if (interval && !controller.signal.aborted)
         timer = setTimeout(read, interval);
@@ -144,14 +168,21 @@ export function useQuery<T>(path: string | null, interval = 0) {
       clearTimeout(timer);
     };
   }, [path, interval, revision]);
+  const cachedData =
+    path && path !== "/api/inference/status"
+      ? (queryCache.get(path) as T | undefined)
+      : undefined;
   return path === "/api/inference/status"
     ? {
         data: shared.data as T | undefined,
         error: shared.error,
         refresh: readEngine,
       }
-    : { data: result?.path === path ? result?.data : undefined,
-        error: result?.path === path ? result?.error || "" : "", refresh };
+    : {
+        data: result?.path === path ? result?.data : cachedData,
+        error: result?.path === path ? result?.error || "" : "",
+        refresh,
+      };
 }
 
 export type Job = {
@@ -160,7 +191,9 @@ export type Job = {
   state: string;
   stage: string;
   progress: number;
+  detail?: string;
   cancel_requested?: boolean;
+  pause_requested?: boolean;
   error?: string;
   runtime_release_id?: string;
   runtime_version?: string;
@@ -355,7 +388,7 @@ export type Engine = {
     stage?: string;
     cancel_requested?: boolean;
   } | null;
-  actions?: { cancel: boolean; stop: boolean; retry: boolean };
+  actions?: { cancel: boolean; stop: boolean; force_stop?: boolean; retry: boolean };
 };
 export type Thread = {
   id: string;

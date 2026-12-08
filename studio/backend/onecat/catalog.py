@@ -321,9 +321,10 @@ def supported():
                 draft_repo_id=checkpoint.get("draft_repo_id"),
                 ple_offload=str(rec.get("ple_offload") or "auto"),
                 auto_profile=True,
+                include_external_usage=False,
             )
         incomplete_bytes = 0
-        if checkpoint and not model and (not job or job.get("state") in {"completed", "failed", "cancelled"}):
+        if checkpoint and not model and (not job or job.get("state") in {"completed", "failed", "cancelled", "paused"}):
             from .models import incomplete_download_bytes
 
             incomplete_bytes = incomplete_download_bytes(checkpoint["id"])
