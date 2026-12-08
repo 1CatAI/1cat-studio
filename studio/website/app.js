@@ -1,28 +1,28 @@
 (() => {
   const FALLBACK_RELEASE = {
-    version: "0.7.1-e42b2a20b2",
-    deb_version: "0.7.1+1796314232.e42b2a20b2",
-    display_name: "1Cat Studio 0.7.1",
-    headline: "Agent 深度对齐 DeepSeek Harness 交互 · 实时流式反馈、遥测 HUD、思考强度与项目管理",
-    url: "/releases/onecat-studio_0.7.1+1796314232.e42b2a20b2_amd64.deb",
-    mirrors: ["http://156.226.174.161:8089/onecat/studio/onecat-studio_0.7.1+1796314232.e42b2a20b2_amd64.deb"],
-    sha256: "1d2faf307a39ac4aac679366a76be4351802143c396c252bd9f11a5ab119e5b2",
-    size: 188179674,
-    release_date: "2026-12-03T16:14:47Z",
+    version: "0.7.19-910efbf015",
+    deb_version: "0.7.19+1796739344.910efbf015",
+    display_name: "1Cat Studio 0.7.19",
+    headline: "解除首次初始化 localhost 限制 · Ubuntu 22.04 自动选兼容引擎 · 局域网实时生效 · GPU 调节与停止模型死锁修复",
+    url: "/releases/onecat-studio_0.7.19+1796739344.910efbf015_amd64.deb",
+    mirrors: ["http://156.226.174.161:8089/onecat/studio/onecat-studio_0.7.19+1796739344.910efbf015_amd64.deb"],
+    sha256: "2a9f4e5973d1b3d2149eb7fe52c5a9fbd9a8fba47ee96ff3763152ef426a0aad",
+    size: 204896928,
+    release_date: "2026-12-08T14:24:55Z",
     runtime: {
-      name: "1Cat-vLLM 1.5.5",
-      version: "1.5.5",
-      notes: "支持 Inkling-2-Mini Loop 架构思考强度调节、Gemma 4 原生多模态与 39 款精选 SM70 模型"
+      name: "1Cat-vLLM 1.6.1.post2+cu128",
+      version: "1.6.1.post2+cu128",
+      notes: "1.6.1 稳定版（Ubuntu 24.04 / glibc 2.38+；Ubuntu 22.04 自动匹配 1.6.1.post1+cu128 双兼容版）"
     },
     highlights: [
       {
-        category: "DeepSeek Harness 交互体验旗舰升级",
-        title: "流式实时反馈、底部遥测 HUD、Inkling 思考强度解锁与完整项目管理",
+        category: "开箱与局域网",
+        title: "全面解除首次初始化限制 · Ubuntu 22.04 自动选版 · 局域网实时切换",
         items: [
-          "多工作区与多会话分组管理：按目录组织项目，同一项目内支持多会话并行执行，首轮对话自动生成精简会话标题",
-          "DeepSeek Harness 底部实时遥测 HUD：实时显示首字延迟（TTFT）、生成速度（tok/s）、工具调用总耗时及上下文占比",
-          "解锁 Inkling-2-Mini Loop 思考强度调节：支持在 Chat 与 Agent 中自由切换关闭、低、中、高、极高思考深度",
-          "基于模型架构与真实权重的 DFlash2 / MTP 推测解码自动识别，社区后训练变体开箱即用"
+          "彻底移除首次创建管理员必须通过 localhost / SSH 端口转发的限制，局域网与远程服务器开箱即可直接在浏览器完成初始化",
+          "新增宿主机 glibc 版本自动检测：Ubuntu 22.04（glibc 2.35）自动匹配并推荐 1Cat-vLLM 1.6.1.post1+cu128 兼容版",
+          "设置页切换「局域网与本机 (0.0.0.0) / 仅本机 (127.0.0.1)」改为即时生效无需重启服务",
+          "修复 GPU 功耗调节死锁、停止模型卡死与误报未就绪，并支持模型下载暂停/继续与模型库 0ms 秒开"
         ]
       }
     ]
@@ -157,7 +157,7 @@
   };
 
   let activeRelease = FALLBACK_RELEASE;
-  let activeDebFilename = "onecat-studio_0.7.1+1796314232.e42b2a20b2_amd64.deb";
+  let activeDebFilename = "onecat-studio_0.7.19+1796739344.910efbf015_amd64.deb";
   let activeDebHref = "/releases/" + activeDebFilename;
   let activeShowcase = SHOWCASE_ITEMS[0];
   let showcaseDark = true;
@@ -186,7 +186,7 @@
   }
 
   function shortVersion(ver) {
-    if (!ver) return "v0.7.1";
+    if (!ver) return "v0.7.19";
     const core = String(ver).split("-")[0].split("+")[0];
     return core.startsWith("v") ? core : "v" + core;
   }
