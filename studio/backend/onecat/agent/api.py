@@ -57,6 +57,8 @@ class NewTask(StrictModel):
     mode: Literal["default", "plan"] = "default"
     engine: Literal["dsh", "codex", "pi"] = "dsh"
     collaboration: Literal["single", "auto", "swarm"] = "single"
+    model: str | None = Field(default=None, max_length=200)
+    instance_id: str | None = Field(default=None, max_length=200)
 
 
 class ContinueTask(StrictModel):
@@ -71,6 +73,8 @@ class ContinueTask(StrictModel):
     mode: Literal["default", "plan"] | None = None
     engine: Literal["dsh", "codex", "pi"] | None = None
     collaboration: Literal["single", "auto", "swarm"] | None = None
+    model: str | None = Field(default=None, max_length=200)
+    instance_id: str | None = Field(default=None, max_length=200)
 
 
 class SteerTask(StrictModel):
@@ -100,10 +104,30 @@ async def status(local: bool = Depends(agent_access)):
         "ready": state.get("state") == "ready",
         "name": profile.get("served_model_name"),
         "label": profile.get("name"),
+        "instance_id": engine.instance_id_of(state) or None,
+        "profile_id": state.get("profile_id"),
         "tool_calling": bool(profile.get("tool_calling")),
+        "vision_enabled": bool(profile.get("vision_enabled")),
         "context_window": profile.get("max_model_len"),
         "max_num_seqs": profile.get("max_num_seqs", DEFAULT_MAX_NUM_SEQS),
     }
+    result["models"] = [
+        {
+            "instance_id": engine.instance_id_of(inst),
+            "profile_id": inst.get("profile_id"),
+            "name": (inst.get("profile") or {}).get("served_model_name"),
+            "label": (inst.get("profile") or {}).get("name")
+            or (inst.get("profile") or {}).get("served_model_name"),
+            "ready": inst.get("state") == "ready",
+            "tool_calling": bool((inst.get("profile") or {}).get("tool_calling")),
+            "vision_enabled": bool((inst.get("profile") or {}).get("vision_enabled")),
+            "context_window": (inst.get("profile") or {}).get("max_model_len"),
+            "max_num_seqs": (inst.get("profile") or {}).get("max_num_seqs", DEFAULT_MAX_NUM_SEQS),
+            "gpu_uuids": (inst.get("profile") or {}).get("gpu_uuids") or [],
+            "thinking": thinking_support(inst.get("profile") or {}),
+        }
+        for inst in engine.ready_instances()
+    ]
     from ..decode_metrics import aggregator
 
     aggregate = aggregator.snapshot(2)
@@ -365,6 +389,8 @@ async def new_task(data: NewTask, local: bool = Depends(agent_access)):
         mode=data.mode,
         thinking=data.thinking,
         thinking_effort=data.thinking_effort,
+        model=data.model,
+        instance_id=data.instance_id,
     )
 
 
@@ -390,6 +416,8 @@ async def continue_task(task_id: str, data: ContinueTask):
         mode=data.mode,
         thinking=data.thinking,
         thinking_effort=data.thinking_effort,
+        model=data.model or record.get("model"),
+        instance_id=data.instance_id,
     )
 
 

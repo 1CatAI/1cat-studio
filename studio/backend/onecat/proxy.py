@@ -48,11 +48,44 @@ def track_agent(context):
     return release
 
 
-def connection() -> tuple[str, dict, dict]:
-    state = engine.private_state()
-    if state.get("state") != "ready":
-        raise HTTPException(503, "No model is ready")
-    if db.get("engine", "maintenance"):
+def connection(
+    *,
+    model: str | None = None,
+    instance_id: str | None = None,
+    profile_id: str | None = None,
+) -> tuple[str, dict, dict]:
+    ready = engine.ready_instances()
+    if not ready:
+        state = engine.private_state()
+        if state.get("state") != "ready":
+            raise HTTPException(503, "No model is ready")
+        ready = [state]
+    state = None
+    if instance_id:
+        state = next((i for i in ready if engine.instance_id_of(i) == instance_id), None)
+    if state is None and profile_id:
+        state = next((i for i in ready if i.get("profile_id") == profile_id), None)
+    if state is None and model:
+        state = next(
+            (i for i in ready if (i.get("profile") or {}).get("served_model_name") == model),
+            None,
+        )
+        if state is None:
+            aliases = [
+                str((i.get("profile") or {}).get("served_model_name") or "")
+                for i in ready
+                if (i.get("profile") or {}).get("served_model_name")
+            ]
+            if len(aliases) == 1:
+                raise HTTPException(404, f"The active model is {aliases[0]}")
+            raise HTTPException(404, f"Active models are: {', '.join(aliases)}")
+    if state is None:
+        if instance_id or profile_id:
+            raise HTTPException(503, "Requested model instance is not ready")
+        active = engine.private_state()
+        aid = engine.instance_id_of(active)
+        state = next((i for i in ready if engine.instance_id_of(i) == aid), ready[0])
+    if engine.is_instance_under_maintenance(state):
         raise HTTPException(503, "Model maintenance or calibration is in progress")
     base = f"http://127.0.0.1:{state['port']}"
     headers = {"Authorization": f"Bearer {state['api_key']}"} if state.get("api_key") else {}
@@ -76,17 +109,43 @@ def begin(
     *,
     expected_instance=None,
     agent_context: dict | None = None,
+    instance_id: str | None = None,
 ) -> tuple[str, float]:
     id, now = db.uid(), time.time()
+    iid = instance_id or (expected_instance[0] if expected_instance else None)
     with db.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        active = conn.execute(
-            "SELECT data FROM records WHERE bucket='engine' AND id='active'"
+        state = {}
+        from_instances_bucket = False
+        if iid:
+            inst_row = conn.execute(
+                "SELECT data FROM records WHERE bucket='engine_instances' AND id=?",
+                (str(iid),),
+            ).fetchone()
+            if inst_row:
+                state = json.loads(inst_row[0])
+                from_instances_bucket = True
+        if not state:
+            rows = conn.execute(
+                "SELECT data FROM records WHERE bucket='engine_instances'"
+            ).fetchall()
+            for (raw,) in rows:
+                cand = json.loads(raw)
+                if cand.get("port") == expected_port:
+                    state = cand
+                    iid = engine.instance_id_of(cand)
+                    from_instances_bucket = True
+                    break
+        if not state:
+            active = conn.execute(
+                "SELECT data FROM records WHERE bucket='engine' AND id='active'"
+            ).fetchone()
+            state = json.loads(active[0]) if active else {}
+        maint_row = conn.execute(
+            "SELECT data FROM records WHERE bucket='engine' AND id='maintenance'"
         ).fetchone()
-        state = json.loads(active[0]) if active else {}
-        locked = conn.execute(
-            "SELECT 1 FROM records WHERE bucket='engine' AND id='maintenance'"
-        ).fetchone()
+        maint = json.loads(maint_row[0]) if maint_row else None
+        locked = engine.is_instance_under_maintenance(state, maint)
         if (
             locked
             or state.get("state") != "ready"
@@ -98,19 +157,24 @@ def begin(
         ):
             raise HTTPException(503, "Model maintenance is in progress; retry when ready")
         overlap = (
-            conn.execute("SELECT COUNT(*) FROM requests WHERE status IS NULL").fetchone()[0] > 0
+            conn.execute(
+                "SELECT COUNT(*) FROM requests WHERE status IS NULL AND model=?",
+                (model,),
+            ).fetchone()[0]
+            > 0
         )
         if overlap:
-            conn.execute("UPDATE requests SET overlapped=1 WHERE status IS NULL")
+            conn.execute("UPDATE requests SET overlapped=1 WHERE status IS NULL AND model=?", (model,))
         # A new request can contaminate delayed Prometheus flushes from an
         # earlier completion even when their token streams never overlapped.
         # Only mark rows that are still awaiting /metrics harvesting, not rows
         # that already finished /metrics and are only waiting for power samples.
         conn.execute(
             "UPDATE requests SET metrics=json_set(metrics, '$.window_overlap', json('true')) "
-            "WHERE status IS NOT NULL AND ("
+            "WHERE status IS NOT NULL AND model=? AND ("
             "json_extract(metrics,'$.metrics_pending')=1 OR "
-            "(json_extract(metrics,'$.metrics_pending') IS NULL AND json_extract(metrics,'$.pending')=1))"
+            "(json_extract(metrics,'$.metrics_pending') IS NULL AND json_extract(metrics,'$.pending')=1))",
+            (model,),
         )
         context = agent_context or {}
         metrics = {"agent_engine": context.get("engine"), "agent_task_id": context.get("task_id"),
@@ -119,7 +183,10 @@ def begin(
             "INSERT INTO requests(id,started,model,source,overlapped,metrics) VALUES(?,?,?,?,?,?)",
             (id, now, model, source, int(overlap), json.dumps(metrics)),
         )
-    db.patch("engine", "active", {"last_request_at": now})
+    if from_instances_bucket and iid:
+        db.patch("engine_instances", str(iid), {"last_request_at": now})
+    if engine.instance_id_of(engine.private_state()) == engine.instance_id_of(state):
+        db.patch("engine", "active", {"last_request_at": now})
     context = agent_context or {}
     bucket = context.get("engine") if source == "agent" else source
     if bucket not in {"dsh", "pi", "codex"}:
@@ -308,16 +375,25 @@ async def forward(request: Request, endpoint: str, source: str = "api"):
 
 
 async def _forward(request: Request, endpoint: str, source: str):
-    base, headers, state = connection()
-    agent_context = getattr(request.state, "onecat_agent_context", None)
-    if agent_context:
-        source = "agent"
-        identity = agent_context.get("engine_identity")
-        if identity is not None and tuple(identity) != instance_identity(state):
-            raise HTTPException(409, "模型实例已切换，请继续任务 / Model changed; resume the task")
     body = await request.json()
     if not isinstance(body, dict):
         raise HTTPException(422, "Request body must be an object")
+    agent_context = getattr(request.state, "onecat_agent_context", None)
+    requested_model = body.get("model") if isinstance(body.get("model"), str) else None
+    agent_instance_id = None
+    if agent_context:
+        source = "agent"
+        identity = agent_context.get("engine_identity")
+        if identity:
+            agent_instance_id = identity[0]
+    base, headers, state = connection(
+        model=requested_model,
+        instance_id=agent_instance_id,
+    )
+    if agent_context:
+        identity = agent_context.get("engine_identity")
+        if identity is not None and tuple(identity) != instance_identity(state):
+            raise HTTPException(409, "模型实例已切换，请继续任务 / Model changed; resume the task")
     alias = state["profile"]["served_model_name"]
     if body.get("model") != alias:
         raise HTTPException(404, f"The active model is {alias}")
@@ -373,6 +449,7 @@ async def _forward(request: Request, endpoint: str, source: str):
         state["port"],
         expected_instance=instance_identity(state),
         agent_context=agent_context,
+        instance_id=engine.instance_id_of(state) or None,
     )
     client = httpx.AsyncClient(timeout=httpx.Timeout(1800, connect=10), trust_env=False)
     before = {}

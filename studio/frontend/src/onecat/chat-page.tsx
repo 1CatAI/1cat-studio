@@ -31,6 +31,8 @@ import { Input } from "@/onecat/ui";
 import { TooltipIconButton } from "@/onecat/ui";
 import { latestRun, observeRun, type ChatRun } from "./chat-run";
 import { ThinkingToggle, ModelPicker, thinkingEffort, type ThinkingSupport, type ThinkingEffort } from "./model-controls";
+import { readyInstancesOf, resolveActiveInstance, useSelectedModelAlias } from "./selected-model";
+import { modelLabel } from "./model-label";
 import { useBrowserState } from "./browser-state";
 import { toast } from "sonner";
 import {
@@ -129,7 +131,12 @@ export function ChatPage() {
   const hasLiveRuns = !!activeRun || (runs?.items || []).some((r) => r.state === "running");
   useQuery<{ items: ChatRun[] }>(hasLiveRuns ? "/api/chat/runs" : null, 1500);
   const { data: engine, error: engineError } = useQuery<Engine>("/api/inference/status", 3000);
-  const { data: options } = useQuery<{ thinking: ThinkingSupport }>("/api/inference/options?profile=" + (engine?.profile_id || ""));
+  const [selectedAlias, setSelectedAlias] = useSelectedModelAlias();
+  const readyInstances = readyInstancesOf(engine, false);
+  const activeInstance = resolveActiveInstance(engine, selectedAlias, false);
+  const activeProfile = activeInstance?.profile || engine?.profile;
+  const activeProfileId = activeInstance?.profile_id || engine?.profile_id || "";
+  const { data: options } = useQuery<{ thinking: ThinkingSupport }>("/api/inference/options?profile=" + encodeURIComponent(activeProfileId));
   const [hydratedThread, setHydratedThread] = useState<string>();
   const [input, setInput] = useBrowserState("onecat:chat-draft:" + (scope || "new"), "");
   const [messages, setMessages] = useState<Message[]>([]),
@@ -147,7 +154,7 @@ export function ChatPage() {
   type Settings = { system_prompt: string; max_tokens: number | null; thinking: boolean; thinking_effort?: ThinkingEffort };
   const [settingsDraft, setSettingsDraft] = useBrowserState<Settings | null>("onecat:chat-settings:" + (scope || "new"), null);
   const settings = settingsDraft || { system_prompt: "", max_tokens: null, thinking: false,
-    ...(threadId && loaded?.thread.id === threadId ? loaded.thread.settings : engine?.profile?.default_sampling) } as Settings;
+    ...(threadId && loaded?.thread.id === threadId ? loaded.thread.settings : activeProfile?.default_sampling) } as Settings;
   const { system_prompt: systemPrompt, max_tokens: maxTokens, thinking } = settings;
   const setSystemPrompt = (value: string) => setSettingsDraft({ ...settings, system_prompt: value });
   const setMaxTokens = (value: number | null) => setSettingsDraft({ ...settings, max_tokens: value });
@@ -173,7 +180,7 @@ export function ChatPage() {
     return () => { uploadController.current?.abort(); uploadController.current = null; };
   }, [scope]);
   const fileInput = useRef<HTMLInputElement>(null);
-  const imagesEnabled = !!engine?.profile?.vision_enabled;
+  const imagesEnabled = !!activeProfile?.vision_enabled;
   async function uploadImages(files: File[]) {
     if (uploadController.current || !files.length) return;
     if (!imagesEnabled) {
@@ -382,11 +389,12 @@ export function ChatPage() {
   }, []);
   const ready =
     !engineError &&
-    engine?.state === "ready" &&
-    !engine.maintenance &&
+    !!activeInstance &&
+    activeInstance.state === "ready" &&
+    !activeInstance.maintenance &&
     (!threadId || hydratedThread === threadId);
   async function generate(base: Message[], userText?: string, images = attachments, outputLimit = maxTokens) {
-    if (!ready || running.current || Boolean(stopAttempt.current)) return;
+    if (!ready || !activeProfile || running.current || Boolean(stopAttempt.current)) return;
     runObserver.current?.abort();
     running.current = true; setBusy(true); setError(""); follow.current = true; setShowBottom(false);
     const abort = new AbortController(); controller.current = abort;
@@ -395,7 +403,7 @@ export function ChatPage() {
     try {
       const requestSettings = { system_prompt: systemPrompt,
         max_tokens: outputLimit, max_tokens_mode: outputLimit == null ? "auto" : "manual", thinking: !!options?.thinking.supported && thinking, thinking_effort: effort };
-      const identity = JSON.stringify({ base, userText, images, settings: requestSettings, model: engine?.profile_id });
+      const identity = JSON.stringify({ base, userText, images, settings: requestSettings, model: activeProfileId });
       const retry = submission?.identity === identity ? submission : null;
       const user = retry?.user ?? newMessageId();
       const assistant = retry?.assistant ?? newMessageId();
@@ -415,7 +423,7 @@ export function ChatPage() {
       setOutgoing({ scope, messages: [...submitted, placeholder], fromComposer });
 
       const id = retry?.thread ?? threadId ?? (await mutation<Thread>("/api/chat/threads", {
-        title: "", modelId: engine!.profile!.served_model_name,
+        title: "", modelId: activeProfile.served_model_name,
       })).id;
       if (abort.signal.aborted || scopeRef.current !== originalScope) return;
       if (!retry) setSubmission({ identity, thread: id, assistant, user, createdAt });
@@ -424,7 +432,7 @@ export function ChatPage() {
       if (systemPrompt) requestMessages.unshift({ role: "system", content: [{ type: "text", text: systemPrompt }] });
       const result = mutation<ChatRun>(`/api/chat/threads/${id}/generate`, {
         message_id: assistant, messages: current, expected_message_ids: messages.map(m => m.id), settings: requestSettings,
-        request: { model: engine!.profile!.served_model_name, messages: requestMessages,
+        request: { model: activeProfile.served_model_name, messages: requestMessages,
           max_tokens: outputLimit, max_tokens_mode: outputLimit == null ? "auto" : "manual",
           chat_template_kwargs: options?.thinking.supported ? { enable_thinking: thinking, ...(thinking && effort ? { reasoning_effort: effort } : {}) } : {} },
       });
@@ -805,7 +813,24 @@ export function ChatPage() {
                 </>
               )}
               <ThinkingToggle value={thinking} effort={effort} onChange={setThinking} support={options?.thinking} disabled={busy} />
-              <ModelPicker compact disabled={busy} />
+              {readyInstances.length >= 2 ? (
+                <select
+                  className="oc-agent-model"
+                  aria-label={t("切换当前运行模型", "Switch active running model")}
+                  disabled={busy}
+                  value={activeProfile?.served_model_name || ""}
+                  onChange={(e) => setSelectedAlias(e.target.value)}
+                  style={{ maxWidth: 210, cursor: "pointer" }}
+                >
+                  {readyInstances.map((inst) => (
+                    <option key={inst.instance_id} value={inst.profile?.served_model_name || ""}>
+                      {modelLabel(inst.model?.name || inst.profile || "")}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <ModelPicker compact disabled={busy} />
+              )}
               <Button type={busy ? "button" : "submit"} size="icon" disabled={stopping || (!busy && (!ready || uploading || (!input.trim() && !attachments.length)))}
                 aria-label={busy ? t("停止生成", "Stop generation") : t("发送消息", "Send message")}
                 onClick={busy ? stopGeneration : undefined}>
@@ -888,8 +913,8 @@ export function ChatPage() {
             <Field
               label={t("最大生成长度", "Maximum generated tokens")}
               hint={t(
-                    `总上下文 ${engine?.profile?.max_model_len?.toLocaleString() || "—"} tokens。自动模式按剩余上下文分配生成长度。`,
-                    `Total context ${engine?.profile?.max_model_len?.toLocaleString() || "—"} tokens. Auto uses the remaining context for generation.`,
+                    `总上下文 ${activeProfile?.max_model_len?.toLocaleString() || "—"} tokens。自动模式按剩余上下文分配生成长度。`,
+                    `Total context ${activeProfile?.max_model_len?.toLocaleString() || "—"} tokens. Auto uses the remaining context for generation.`,
               )}
             >
               <Input

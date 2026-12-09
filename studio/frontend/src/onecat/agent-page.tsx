@@ -17,6 +17,7 @@ import {
   FolderOpen,
   GitBranch,
   Globe,
+  ImagePlus,
   LoaderCircle,
   PanelLeftOpen,
   Play,
@@ -42,6 +43,8 @@ import { MOTION, Phase, SPRING, useInterfaceMotion } from "./motion";
 import { activeAgent, reduceAgent, latestAgentAnswer, agentItemText, type AgentTask, type AgentFileChange, type AgentItem, type Approval } from "./agent-state";
 import { agentCommands, matchingAgentCommands, parseAgentCommand } from "./agent-commands";
 import { ModelPicker, ThinkingToggle, thinkingEffort, type ThinkingSupport, type ThinkingEffort } from "./model-controls";
+import { modelLabel } from "./model-label";
+import { useSelectedModelAlias } from "./selected-model";
 import { AgentStats, formatDuration } from "./agent-stats";
 import { PreviewPanel } from "./preview-panel";
 import { SubagentTree } from "./agent-swarm";
@@ -59,23 +62,29 @@ type EngineStatus = {
   upstream_commit?: string;
   capabilities?: Record<string, boolean>;
 };
+type AgentModelInfo = {
+  instance_id?: string | null;
+  profile_id?: string | null;
+  ready: boolean;
+  name?: string;
+  label?: string;
+  context_window?: number;
+  tool_calling: boolean;
+  vision_enabled?: boolean;
+  max_num_seqs?: number;
+  running_requests?: number;
+  waiting_requests?: number;
+  gpu_uuids?: string[];
+  thinking?: ThinkingSupport;
+};
 type AgentStatus = EngineStatus & {
   desktop?: boolean;
   source: string;
   dsh?: EngineStatus;
   pi?: EngineStatus;
   engines?: { dsh?: EngineStatus; codex?: EngineStatus; pi?: EngineStatus };
-  model: {
-    ready: boolean;
-    name?: string;
-    label?: string;
-    context_window?: number;
-    tool_calling: boolean;
-    max_num_seqs?: number;
-    running_requests?: number;
-    waiting_requests?: number;
-    thinking?: ThinkingSupport;
-  };
+  model: AgentModelInfo;
+  models?: AgentModelInfo[];
 };
 
 // Mirror ChatComposerForm's FLIP glide when moving from welcome state to an active task.
@@ -465,6 +474,26 @@ export function AgentPage() {
   const currentAggregate = aggregateError ? undefined : taskAggregate || task?.decode_aggregate;
   const { data: projects, error: projectsError } = useQuery<{ items: AgentProject[] }>("/api/agent/projects", 15000);
   const { data: status, error: statusError } = useQuery<AgentStatus>("/api/agent/status", 10000);
+  const [selectedModelAlias, setSelectedModelAlias] = useSelectedModelAlias();
+  const readyAgentModels = useMemo(
+    () => (status?.models || []).filter((m) => m.ready && m.name),
+    [status?.models],
+  );
+  const toolAgentModels = useMemo(
+    () => readyAgentModels.filter((m) => m.tool_calling),
+    [readyAgentModels],
+  );
+  const activeAgentModel: AgentModelInfo | undefined = useMemo(() => {
+    if (readyAgentModels.length) {
+      if (selectedModelAlias) {
+        const picked = readyAgentModels.find((m) => m.name === selectedModelAlias);
+        if (picked) return picked;
+      }
+      if (toolAgentModels.length) return toolAgentModels[0];
+      return readyAgentModels[0];
+    }
+    return status?.model;
+  }, [readyAgentModels, toolAgentModels, selectedModelAlias, status?.model]);
   const [selected, select] = useBrowserState("onecat:agent-project", "");
   const projectId = taskId ? task?.project_id || selected : selected;
   const project = projects?.items.find((p) => p.id === projectId);
@@ -475,8 +504,8 @@ export function AgentPage() {
 
   const [thinking, setThinking] = useBrowserState<boolean | null>("onecat:agent-thinking:" + (taskId || projectId || "new"), null);
   const [effort, setEffort] = useBrowserState<ThinkingEffort | null>("onecat:agent-thinking-effort:" + (taskId || projectId || "new"), null);
-  const effectiveThinking = status?.model.thinking?.supported ? thinking ?? task?.thinking ?? true : false;
-  const selectedEffort = thinkingEffort(status?.model.thinking, effort || task?.thinking_effort);
+  const effectiveThinking = activeAgentModel?.thinking?.supported ? thinking ?? task?.thinking ?? true : false;
+  const selectedEffort = thinkingEffort(activeAgentModel?.thinking, effort || task?.thinking_effort);
 
   const scope = taskId || projectId || "new";
   const currentScope = useRef(scope);
@@ -575,6 +604,60 @@ export function AgentPage() {
   const [preview, setPreview] = useState<Artifact>();
   const previewOrigin = useRef<{ item?: string; index?: number; path?: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const imageInput = useRef<HTMLInputElement>(null);
+  const [pastedImages, setPastedImages] = useState<{ id: string; file: File; previewUrl: string; name: string }[]>([]);
+  const pastedImagesRef = useRef(pastedImages);
+  pastedImagesRef.current = pastedImages;
+  useEffect(() => {
+    return () => {
+      for (const img of pastedImagesRef.current) {
+        URL.revokeObjectURL(img.previewUrl);
+      }
+    };
+  }, []);
+  const clearPastedImages = useCallback(() => {
+    setPastedImages((prev) => {
+      for (const img of prev) URL.revokeObjectURL(img.previewUrl);
+      return [];
+    });
+  }, []);
+  const addPastedImages = useCallback(
+    (files: File[]) => {
+      const allowed = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+      const valid: { id: string; file: File; previewUrl: string; name: string }[] = [];
+      for (const file of files) {
+        if (!allowed.has(file.type)) {
+          setError(t("仅支持 PNG、JPEG、WebP 或 GIF 图片。", "Only PNG, JPEG, WebP, or GIF images are supported."));
+          continue;
+        }
+        if (file.size > 10 * 1024 * 1024) {
+          setError(t("单张图片不能超过 10 MiB。", "Each image must be at most 10 MiB."));
+          continue;
+        }
+        const ext = file.type === "image/jpeg" ? "jpg" : file.type === "image/webp" ? "webp" : file.type === "image/gif" ? "gif" : "png";
+        const baseName = file.name && file.name !== "image.png" ? file.name : `paste-${Date.now()}-${valid.length + 1}.${ext}`;
+        const safeName = baseName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-80) || `paste-${Date.now()}.${ext}`;
+        valid.push({
+          id: newMessageId(),
+          file,
+          previewUrl: URL.createObjectURL(file),
+          name: safeName,
+        });
+      }
+      if (valid.length) {
+        setError("");
+        setPastedImages((prev) => [...prev, ...valid].slice(0, 8));
+      }
+    },
+    [t],
+  );
+  const removePastedImage = useCallback((id: string) => {
+    setPastedImages((prev) => {
+      const target = prev.find((i) => i.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((i) => i.id !== id);
+    });
+  }, []);
   const sending = useRef(false);
   const uploadController = useRef<AbortController | null>(null);
   useEffect(() => () => uploadController.current?.abort(), [scope]);
@@ -735,9 +818,9 @@ export function AgentPage() {
         ? selectedRuntime?.error ||
           selectedRuntime?.sandbox_error ||
           t("DeepSeek Harness 运行环境不可用，请检查安装状态。", "DeepSeek Harness is unavailable. Check the runtime setup.")
-        : !status.model.ready
+        : !activeAgentModel?.ready
           ? t("请在输入框下方选择并启动模型。", "Choose and start a model below the input.")
-          : !status.model.tool_calling
+          : !activeAgentModel?.tool_calling
             ? t("请在模型启动预设中启用工具调用。", "Enable tool calling in the model's launch profile.")
             : source && !taskId && !sourceChat
               ? sourceError || t("正在读取背景对话…", "Loading conversation context…")
@@ -747,8 +830,9 @@ export function AgentPage() {
     : reason || (!project ? t("请在左上角新建或选择一个项目。", "Create or select a project at the top left.") : "");
 
   async function submit(text = draft) {
-    if (sending.current || !text.trim()) return;
-    let prompt = text.trim();
+    const pendingImages = text === draft ? pastedImages : [];
+    if (sending.current || (!text.trim() && !pendingImages.length)) return;
+    let prompt = text.trim() || t("请查看并分析附加的图片。", "Please inspect and analyze the attached image(s).");
     let operation = "turn";
     const command = parseAgentCommand(prompt);
     setNotice("");
@@ -864,6 +948,29 @@ export function AgentPage() {
     setFollowing(true);
 
     try {
+      const uploadedImagePaths: string[] = [];
+      if (pendingImages.length && projectId) {
+        const stamp = Date.now();
+        for (let idx = 0; idx < pendingImages.length; idx += 1) {
+          const item = pendingImages[idx];
+          const relPath = `.onecat-attachments/${stamp}-${idx + 1}-${item.name}`;
+          const form = new FormData();
+          form.append("file", item.file, item.name);
+          await api(`/api/agent/projects/${projectId}/files?path=${encodeURIComponent(relPath)}`, {
+            method: "POST",
+            body: form,
+          });
+          uploadedImagePaths.push(relPath);
+        }
+        clearPastedImages();
+      }
+      if (uploadedImagePaths.length) {
+        const listText = uploadedImagePaths.map((p) => `- ${p}`).join("\n");
+        prompt = `${prompt}\n\n${t(
+          "已粘贴并保存到工作区的图片文件（请使用 read_image 工具查看图片内容）：",
+          "Attached image files saved in workspace (use read_image to inspect them):",
+        )}\n${listText}`;
+      }
       if (!taskId && sourceChat && operation === "turn") {
         const context = sourceChat.messages
           .map((m) => `${m.role}: ${m.content.filter((p) => p.type === "text").map((p) => p.text || "").join("")}`)
@@ -871,6 +978,8 @@ export function AgentPage() {
         prompt = `${t("背景对话", "Conversation context")}:\n${context.slice(-32000)}\n\n${t("当前任务", "Task")}:\n${prompt}`;
       }
       const requestedThinking = effectiveThinking;
+      const chosenModelName = activeAgentModel?.name || undefined;
+      const chosenInstanceId = activeAgentModel?.instance_id || undefined;
       const identity = JSON.stringify({
         prompt,
         operation,
@@ -880,6 +989,7 @@ export function AgentPage() {
         collaboration,
         thinking: requestedThinking,
         thinking_effort: selectedEffort,
+        model: chosenModelName,
         turn: running ? task?.current_turn : undefined,
       });
       const requestId = submission?.text === identity ? submission.id : newMessageId();
@@ -903,6 +1013,8 @@ export function AgentPage() {
                   collaboration,
                   thinking: requestedThinking,
                   thinking_effort: selectedEffort,
+                  ...(chosenModelName ? { model: chosenModelName } : {}),
+                  ...(chosenInstanceId ? { instance_id: chosenInstanceId } : {}),
                 }
               : {
                   prompt,
@@ -916,6 +1028,8 @@ export function AgentPage() {
                   collaboration,
                   thinking: requestedThinking,
                   thinking_effort: selectedEffort,
+                  ...(chosenModelName ? { model: chosenModelName } : {}),
+                  ...(chosenInstanceId ? { instance_id: chosenInstanceId } : {}),
                 },
           );
       setSubmission(null);
@@ -1550,6 +1664,24 @@ export function AgentPage() {
                 ))}
               </div>
             )}
+            {pastedImages.length > 0 && (
+              <div className="oc-image-list">
+                {pastedImages.map((image) => (
+                  <div className="oc-image-thumb" key={image.id}>
+                    <img src={image.previewUrl} alt={image.name} />
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="secondary"
+                      onClick={() => removePastedImage(image.id)}
+                      aria-label={t("移除图片", "Remove image")}
+                    >
+                      <X size={14} />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
             <Textarea
               ref={input}
               rows={1}
@@ -1561,6 +1693,21 @@ export function AgentPage() {
               aria-autocomplete="list"
               aria-controls={commands.length ? "agent-command-list" : undefined}
               aria-activedescendant={commands[selectedCommand] ? `agent-command-${commands[selectedCommand][0]}` : undefined}
+              onPaste={(event) => {
+                if (running || busy || !project) return;
+                const directFiles = [...event.clipboardData.files].filter((f) =>
+                  f.type.startsWith("image/"),
+                );
+                const itemFiles = [...event.clipboardData.items]
+                  .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+                  .map((item) => item.getAsFile())
+                  .filter((f): f is File => Boolean(f));
+                const files = directFiles.length ? directFiles : itemFiles;
+                if (files.length) {
+                  event.preventDefault();
+                  addPastedImages(files);
+                }
+              }}
               onChange={(e) => {
                 setDraft(e.target.value);
                 setCommandIndex(0);
@@ -1568,8 +1715,8 @@ export function AgentPage() {
               }}
               placeholder={
                 taskId
-                  ? t("补充要求，或输入 / 查看命令…", "Add instructions, or type / for commands…")
-                  : t("描述任务，或输入 / 查看命令…", "Describe a task, or type / for commands…")
+                  ? t("补充要求，支持粘贴截图，或输入 / 查看命令…", "Add instructions, paste screenshots, or type / for commands…")
+                  : t("描述任务，支持粘贴截图，或输入 / 查看命令…", "Describe a task, paste screenshots, or type / for commands…")
               }
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return;
@@ -1604,6 +1751,17 @@ export function AgentPage() {
               <input
                 hidden
                 type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                ref={imageInput}
+                onChange={(e) => {
+                  addPastedImages([...(e.target.files || [])]);
+                  e.target.value = "";
+                }}
+              />
+              <input
+                hidden
+                type="file"
                 multiple
                 ref={(element) => {
                   folderInput.current = element;
@@ -1621,6 +1779,17 @@ export function AgentPage() {
                 onClick={() => fileInput.current?.click()}
               >
                 <Plus size={18} />
+              </Button>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                aria-label={t("添加或粘贴图片", "Attach or paste images")}
+                title={t("添加图片（也可直接 Ctrl/Cmd+V 粘贴截图）", "Attach images (or paste with Ctrl/Cmd+V)")}
+                disabled={!project || running || busy}
+                onClick={() => imageInput.current?.click()}
+              >
+                <ImagePlus size={16} />
               </Button>
               <button
                 type="button"
@@ -1643,16 +1812,33 @@ export function AgentPage() {
                   setThinking(enabledValue);
                   setEffort(level || null);
                 }}
-                support={status?.model.thinking}
+                support={activeAgentModel?.thinking}
                 disabled={running || busy}
               />
-              <ModelPicker
-                agent
-                compact
-                disabled={running || busy}
-                opened={infoPanel === "model"}
-                onOpenChange={(open) => setInfoPanel(open ? "model" : null)}
-              />
+              {toolAgentModels.length >= 2 ? (
+                <select
+                  className="oc-agent-model"
+                  aria-label={t("选择 Agent 模型", "Select Agent model")}
+                  disabled={running || busy}
+                  value={activeAgentModel?.name || ""}
+                  onChange={(e) => setSelectedModelAlias(e.target.value)}
+                  style={{ maxWidth: 210, cursor: "pointer" }}
+                >
+                  {toolAgentModels.map((m) => (
+                    <option key={m.instance_id || m.name} value={m.name || ""}>
+                      {modelLabel(m.label || m.name || "")}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <ModelPicker
+                  agent
+                  compact
+                  disabled={running || busy}
+                  opened={infoPanel === "model"}
+                  onOpenChange={(open) => setInfoPanel(open ? "model" : null)}
+                />
+              )}
               {running && canSteer && draft.trim() && (
                 <Button type="submit" size="icon" aria-label={t("补充要求", "Add instructions")} disabled={busy}>
                   {busy ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}
@@ -1681,7 +1867,7 @@ export function AgentPage() {
                   type="submit"
                   size="icon"
                   aria-label={taskId ? t("继续任务", "Continue task") : t("开始任务", "Start task")}
-                  disabled={busy || !draft.trim() || (!draft.startsWith("/") && (!project || !!reason || (!!taskId && !task)))}
+                  disabled={busy || (!draft.trim() && !pastedImages.length) || (!draft.startsWith("/") && (!project || !!reason || (!!taskId && !task)))}
                 >
                   <Phase phase={busy ? "busy" : "send"} className="oc-action-icon">
                     {busy ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}

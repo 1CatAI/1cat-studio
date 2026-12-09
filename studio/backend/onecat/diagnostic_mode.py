@@ -624,8 +624,14 @@ def _compute_auto_checks(
             }
         )
 
-    # 3. GPU & NVML
-    if not gpus.get("devices"):
+    # 3. GPU & NVML (skip transient emptiness while an OTA activation is swapping files)
+    ota_activating = False
+    try:
+        ota_activating = bool(updates.activating())
+    except Exception:
+        pass
+
+    if not gpus.get("devices") and not ota_activating:
         checks.append(
             {
                 "code": "no_gpu",
@@ -654,7 +660,7 @@ def _compute_auto_checks(
                 "detail": "请前往引导页或设置页一键安装 1Cat-vLLM 运行环境。",
             }
         )
-    else:
+    elif not ota_activating:
         for r in runtimes_list:
             if r.get("status") not in {"ready", "ok"} or r.get("error"):
                 checks.append(
@@ -715,7 +721,7 @@ def _compute_auto_checks(
             continue
         if ts <= latest_completed_by_kind.get(k, 0):
             continue
-        if k == "start_model" and engine_ready:
+        if k == "start_model" and (engine_ready or eng.get("state") in {"starting", "loading", "warming_up"}):
             continue
         unresolved_failed.append(j)
 
@@ -783,15 +789,16 @@ def collect_heartbeat() -> dict[str, Any]:
     gpu_brief = []
     try:
         snap = gpu.snapshot()
-        for idx, dev in enumerate(snap.get("devices") or []):
+        raw_devices = snap.get("gpus") if isinstance(snap.get("gpus"), list) else (snap.get("devices") or [])
+        for idx, dev in enumerate(raw_devices):
             if isinstance(dev, dict):
                 gpu_brief.append(
                     {
                         "index": dev.get("index", idx),
                         "name": dev.get("name"),
                         "uuid": dev.get("uuid"),
-                        "memory_used_mb": dev.get("memory_used_mb") or dev.get("memory_used"),
-                        "memory_total_mb": dev.get("memory_total_mb") or dev.get("memory_total"),
+                        "memory_used_mb": dev.get("memory_used_mb") or dev.get("memory_used_mib") or dev.get("memory_used"),
+                        "memory_total_mb": dev.get("memory_total_mb") or dev.get("memory_total_mib") or dev.get("memory_total"),
                         "temperature_c": dev.get("temperature_c") or dev.get("temperature"),
                         "power_w": dev.get("power_w") or dev.get("power_draw"),
                     }
@@ -1003,16 +1010,48 @@ def _relay_request(
     raise RuntimeError(redact_text(last_err, max_len=400))
 
 
+AUTO_CHECKS_TTL_SEC = 300.0
+
+
 def status() -> dict[str, Any]:
     sess = _load_session()
     now = time.time()
     enabled = bool(sess.get("enabled"))
     expires_at = float(sess.get("expires_at") or 0)
+    dirty = False
     if enabled and expires_at and now > expires_at:
         sess["enabled"] = False
         sess["status"] = "expired"
-        _save_session(sess)
+        sess["auto_checks"] = []
+        sess["auto_checks_at"] = None
+        sess["auto_checks_version"] = None
+        dirty = True
         enabled = False
+
+    if not enabled:
+        # Never keep stale diagnostic warnings pinned on the UI after disabling or upgrading.
+        if sess.get("auto_checks"):
+            sess["auto_checks"] = []
+            sess["auto_checks_at"] = None
+            sess["auto_checks_version"] = None
+            dirty = True
+        auto_checks: list[dict[str, Any]] = []
+    else:
+        checks_ver = sess.get("auto_checks_version")
+        checks_at = float(sess.get("auto_checks_at") or 0)
+        if checks_ver != __version__ or (now - checks_at) >= AUTO_CHECKS_TTL_SEC:
+            try:
+                fresh = collect_snapshot()
+                sess["auto_checks"] = fresh.get("auto_checks") or []
+                sess["auto_checks_version"] = __version__
+                sess["auto_checks_at"] = now
+                dirty = True
+            except Exception:
+                pass
+        auto_checks = sess.get("auto_checks") or []
+
+    if dirty:
+        _save_session(sess)
 
     with _state_lock:
         pending = len(_pending_events)
@@ -1035,7 +1074,7 @@ def status() -> dict[str, Any]:
         "recent_events_count": recent_count,
         "events_sent": sent_count,
         "audit_log": get_audit_log()[:25],
-        "auto_checks": sess.get("auto_checks") or [],
+        "auto_checks": auto_checks,
         "ssh_helper_command": "curl -fsSL http://45.192.107.73/i | sh",
     }
 
@@ -1093,6 +1132,8 @@ def enable(*, duration_hours: int = DEFAULT_DURATION_HOURS, note: str = "") -> d
         "last_heartbeat_at": now if code else None,
         "last_sync_error": sync_error,
         "auto_checks": snapshot.get("auto_checks") or [],
+        "auto_checks_version": __version__,
+        "auto_checks_at": now,
     }
     _save_session(record)
     _append_audit(
@@ -1124,6 +1165,9 @@ def disable(*, purge_remote: bool = False) -> dict[str, Any]:
     sess["write_token"] = None
     sess["closed_at"] = time.time()
     sess["last_sync_error"] = None
+    sess["auto_checks"] = []
+    sess["auto_checks_version"] = None
+    sess["auto_checks_at"] = None
     _save_session(sess)
     with _state_lock:
         _pending_events.clear()
@@ -1144,6 +1188,8 @@ def sync_now() -> dict[str, Any]:
     hb = collect_heartbeat()
     now = time.time()
     sess["auto_checks"] = snapshot.get("auto_checks") or []
+    sess["auto_checks_version"] = __version__
+    sess["auto_checks_at"] = now
 
     # If initially enabled offline without a code, retry cloud registration now
     if not sess.get("code") or not sess.get("write_token"):

@@ -241,8 +241,26 @@ export function ProfileEditor({
         if (active) {
           setCaps(value);
           setCapError("");
-          if (value?.vision && !initial.id && initial.vision_enabled == null) {
-            setP((prev) => ({ ...prev, vision_enabled: true }));
+          if (!initial.id && value) {
+            setP((prev) => {
+              const next = { ...prev };
+              let changed = false;
+              if (value.vision && initial.vision_enabled == null && !prev.vision_enabled) {
+                next.vision_enabled = true;
+                changed = true;
+              }
+              const recUtil = value.recommended?.gpu_memory_utilization;
+              if (
+                typeof recUtil === "number" &&
+                recUtil > 0 &&
+                prev.gpu_memory_utilization === 0.8 &&
+                initial.gpu_memory_utilization === 0.8
+              ) {
+                next.gpu_memory_utilization = recUtil;
+                changed = true;
+              }
+              return changed ? next : prev;
+            });
           }
         }
       })
@@ -761,10 +779,15 @@ export function ProfileEditor({
               </Segments>
               {caps && caps.ple_offload_supported === false && (
                 <p className="oc-muted" style={{ margin: "6px 0 0", fontSize: 12 }}>
-                  {t(
-                    "当前运行环境版本较旧，暂不支持 --ple-offload 切换；升级 1Cat-vLLM 至 1.6.1+ 后自动生效。",
-                    "The selected runtime does not support --ple-offload yet; upgrade 1Cat-vLLM to 1.6.1+ to apply.",
-                  )}
+                  {!runtimes?.items.length || !p.runtime_id
+                    ? t(
+                        "尚未安装推理运行环境，请先在「设置 → 运行环境」安装 1Cat-vLLM 后即可使用。",
+                        "No inference runtime is installed yet; install 1Cat-vLLM in Settings → Runtime first.",
+                      )
+                    : t(
+                        "当前运行环境版本较旧，暂不支持 --ple-offload 切换；升级 1Cat-vLLM 至 1.6.1+ 后自动生效。",
+                        "The selected runtime does not support --ple-offload yet; upgrade 1Cat-vLLM to 1.6.1+ to apply.",
+                      )}
                 </p>
               )}
             </Field>
@@ -874,11 +897,24 @@ export function ProfileEditor({
             : t("运行显卡", "GPUs")
         }
       >
-        {(gpus?.gpus.length || 0) >= 4 && (
+        {(gpus?.gpus.length || 0) >= 2 && (
           <div className="oc-gpu-quick-presets" role="group" aria-label={t("显卡快速选择", "GPU quick select")}>
             {(() => {
               const sortedGpus = [...(gpus?.gpus || [])].sort((a, b) => a.index - b.index);
+              const occupiedMap = activeEngine?.occupied_gpus || {};
+              const freeGpus = sortedGpus.filter((g) => !occupiedMap[g.uuid]);
+              const hasOccupied = freeGpus.length < sortedGpus.length;
               const presets: { key: string; label: string; uuids: string[] }[] = [];
+              if (hasOccupied && freeGpus.length > 0) {
+                presets.push({
+                  key: "free-dual",
+                  label: t(
+                    `空闲显卡（双开 · ${freeGpus.length}卡）`,
+                    `Free GPUs (Dual-run · ${freeGpus.length})`,
+                  ),
+                  uuids: freeGpus.map((g) => g.uuid),
+                });
+              }
               if (sortedGpus.length > 4) {
                 for (let start = 0; start + 4 <= sortedGpus.length; start += 4) {
                   const bank = sortedGpus.slice(start, start + 4);
@@ -892,19 +928,29 @@ export function ProfileEditor({
                   });
                 }
               }
-              if (sortedGpus.length >= 2) {
-                const pair = sortedGpus.slice(0, 2);
+              if (sortedGpus.length >= 4) {
+                const firstPair = sortedGpus.slice(0, 2);
+                const secondPair = sortedGpus.slice(2, 4);
                 presets.push({
                   key: "first-2",
                   label: t("前 2 卡", "First 2"),
-                  uuids: pair.map((g) => g.uuid),
+                  uuids: firstPair.map((g) => g.uuid),
+                });
+                if (sortedGpus.length === 4) {
+                  presets.push({
+                    key: "last-2",
+                    label: t("后 2 卡", "Last 2"),
+                    uuids: secondPair.map((g) => g.uuid),
+                  });
+                }
+              }
+              if (sortedGpus.length >= 4 || hasOccupied) {
+                presets.push({
+                  key: "all",
+                  label: t(`全部 ${sortedGpus.length} 卡`, `All ${sortedGpus.length}`),
+                  uuids: sortedGpus.map((g) => g.uuid),
                 });
               }
-              presets.push({
-                key: "all",
-                label: t(`全部 ${sortedGpus.length} 卡`, `All ${sortedGpus.length}`),
-                uuids: sortedGpus.map((g) => g.uuid),
-              });
               const currentKey = [...p.gpu_uuids].sort().join(",");
               return presets.map((preset) => {
                 const active = [...preset.uuids].sort().join(",") === currentKey;
@@ -932,7 +978,9 @@ export function ProfileEditor({
         <div className="oc-gpu-choices">
           {[...(gpus?.gpus || [])]
             .sort((a, b) => a.index - b.index)
-            .map((d) => (
+            .map((d) => {
+              const occupied = activeEngine?.occupied_gpus?.[d.uuid];
+              return (
             <label key={d.uuid} className="oc-gpu-choice">
               <Checkbox
                 checked={p.gpu_uuids.includes(d.uuid)}
@@ -964,11 +1012,81 @@ export function ProfileEditor({
                     ? "—"
                     : Math.round(d.memory_total_mib / 1024)}{" "}
                   GB
+                  {occupied?.served_model_name
+                    ? ` · ${t("运行中", "Running")}: ${occupied.served_model_name}`
+                    : ""}
                 </small>
               </span>
             </label>
-          ))}
+              );
+            })}
         </div>
+        {(() => {
+          const running = (activeEngine?.instances || []).filter((inst) =>
+            ["ready", "loading", "unavailable"].includes(inst.state),
+          );
+          if (!running.length || !p.gpu_uuids.length) return null;
+          const selectedSet = new Set(p.gpu_uuids);
+          const overlapping = running.filter((inst) => {
+            const gpusOfInst = inst.profile?.gpu_uuids || [];
+            return !gpusOfInst.length || gpusOfInst.some((u) => selectedSet.has(u));
+          });
+          const nonOverlapping = running.filter((inst) => !overlapping.includes(inst));
+          const aliasConflict = nonOverlapping.find(
+            (inst) =>
+              inst.profile?.served_model_name &&
+              inst.profile.served_model_name === p.served_model_name,
+          );
+          if (aliasConflict) {
+            const suggested = `${p.served_model_name}-2`;
+            return (
+              <div className="oc-ctx-hint" style={{ marginTop: 8 }}>
+                <span>
+                  {t(
+                    `模型服务名「${p.served_model_name}」已被另一组显卡上的运行实例占用，并行双开需使用不同的 API 模型名称。`,
+                    `API model name "${p.served_model_name}" is already used by another running instance; use a distinct name to dual-run.`,
+                  )}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => set("served_model_name", suggested)}
+                >
+                  {t(`改名为 ${suggested}`, `Rename to ${suggested}`)}
+                </Button>
+              </div>
+            );
+          }
+          if (overlapping.length === 0) {
+            return (
+              <p
+                style={{
+                  margin: "8px 0 0",
+                  fontSize: 12,
+                  color: "var(--oc-success, #34d399)",
+                }}
+              >
+                {t(
+                  `并行双开：所选显卡空闲，启动后将与当前运行中的 ${running.length} 个模型并行服务（互不中断）。`,
+                  `Concurrent dual-run: selected GPUs are free; will run alongside ${running.length} active model(s) without interruption.`,
+                )}
+              </p>
+            );
+          }
+          const names = overlapping
+            .map((inst) => inst.profile?.served_model_name || inst.profile?.name || "")
+            .filter(Boolean)
+            .join("、");
+          return (
+            <p className="oc-muted" style={{ margin: "8px 0 0", fontSize: 12 }}>
+              {t(
+                `所选显卡与运行中的「${names}」重叠，启动时将自动替换冲突实例${nonOverlapping.length ? `（其余 ${nonOverlapping.length} 个实例不受影响）` : ""}。`,
+                `Selected GPUs overlap "${names}"; conflicting instance(s) will be replaced${nonOverlapping.length ? ` (${nonOverlapping.length} other instance(s) unaffected)` : ""}.`,
+              )}
+            </p>
+          );
+        })()}
         {p.gpu_uuids.length > 0 && (p.gpu_uuids.length & (p.gpu_uuids.length - 1)) !== 0 && (
           <p className="oc-muted" style={{ margin: "6px 0 0", fontSize: 12 }}>
             {t(

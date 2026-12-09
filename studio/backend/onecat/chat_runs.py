@@ -328,13 +328,14 @@ def start(thread: str, payload: dict) -> dict:
     body = {**body, "stream": True, "return_token_ids": True}
     if submission and "thinking" in submission["settings"]:
         from .model_controls import thinking_kwargs
-        from .engine import private_state
+        from .engine import find_instance, private_state
 
         settings = submission["settings"]
+        target_inst = find_instance(model=body.get("model"), ready_only=True) or private_state()
         body["chat_template_kwargs"] = {
             **(body.get("chat_template_kwargs") or {}),
             **thinking_kwargs(
-                private_state().get("profile") or {},
+                target_inst.get("profile") or {},
                 settings["thinking"],
                 settings.get("thinking_effort"),
             ),

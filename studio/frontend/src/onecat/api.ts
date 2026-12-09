@@ -112,7 +112,7 @@ function scheduleEngine() {
   if (!engineListeners.size || isDocumentHidden()) return;
   engineTimer = setTimeout(
     readEngine,
-    engineSnapshot.data?.state === "loading" ? 1000 : 3000,
+    engineSnapshot.data?.state === "loading" || engineSnapshot.data?.loading_instance ? 1000 : 3000,
   );
 }
 function readEngine() {
@@ -603,7 +603,51 @@ export type Profile = {
   vision_processor_kwargs?: Record<string, unknown>;
   auto_profile?: boolean;
 };
+export type OccupiedGpu = {
+  instance_id?: string;
+  profile_id?: string;
+  name?: string;
+  served_model_name?: string;
+  state?: string;
+};
+export type EngineInstance = {
+  instance_id: string;
+  state: string;
+  phase?: string;
+  detail?: string;
+  phase_progress?: { done: number; total: number; percent: number } | null;
+  profile_id?: string;
+  profile?: Profile;
+  model?: { name: string; repo_id?: string | null; source?: string | null } | null;
+  port?: number;
+  log_name?: string;
+  started_at?: number;
+  ready_at?: number;
+  elapsed_s?: number;
+  progress_updated_at?: number;
+  job_id?: string;
+  error?: string;
+  crashed_at?: number;
+  crash_kind?: string;
+  crash_detail?: {
+    kind?: string;
+    summary?: string;
+    gpu_processes?: { gpu: number; pid: number; name: string; memory_mib: number }[];
+  };
+  acceleration?: { enabled: number; total: number; paths: Record<string, { enabled: boolean; reason: string | null }>; compile_cache?: { enabled: boolean; reason: string | null } } | null;
+  maintenance?: { job_id: string; kind: string; gpu_uuids?: string[]; instance_ids?: string[]; global?: boolean } | null;
+  startup_job?: {
+    id: string;
+    state: string;
+    stage?: string;
+    cancel_requested?: boolean;
+    error?: string;
+  } | null;
+  actions?: { cancel: boolean; stop: boolean; force_stop?: boolean; retry: boolean };
+};
 export type Engine = {
+  instance_id?: string;
+  log_name?: string;
   acceleration?: { enabled: number; total: number; paths: Record<string, { enabled: boolean; reason: string | null }>; compile_cache?: { enabled: boolean; reason: string | null } } | null;
   state: string;
   model?: { name: string; repo_id?: string | null; source?: string | null } | null;
@@ -623,7 +667,7 @@ export type Engine = {
   supervisor?: string;
   systemd_unit?: string;
   hardware_recovery?: { error: string; run_id: string } | null;
-  maintenance?: { job_id: string; kind: string } | null;
+  maintenance?: { job_id: string; kind: string; gpu_uuids?: string[]; instance_ids?: string[]; global?: boolean } | null;
   phase?: string;
   detail?: string;
   phase_progress?: { done: number; total: number; percent: number } | null;
@@ -638,6 +682,10 @@ export type Engine = {
     cancel_requested?: boolean;
   } | null;
   actions?: { cancel: boolean; stop: boolean; force_stop?: boolean; retry: boolean };
+  instances?: EngineInstance[];
+  ready_count?: number;
+  occupied_gpus?: Record<string, OccupiedGpu>;
+  loading_instance?: EngineInstance | null;
 };
 export type Thread = {
   id: string;

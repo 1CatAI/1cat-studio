@@ -1200,8 +1200,23 @@ def create_app() -> FastAPI:
         from .model_controls import profile_identity
 
         status = engine.status()
+        instances = [
+            {
+                **inst,
+                "model": profile_identity(inst.get("profile") or {}),
+            }
+            for inst in (status.get("instances") or [])
+        ]
+        loading_inst = status.get("loading_instance")
+        if isinstance(loading_inst, dict):
+            loading_inst = {
+                **loading_inst,
+                "model": profile_identity(loading_inst.get("profile") or {}),
+            }
         return {
             **status,
+            "instances": instances,
+            "loading_instance": loading_inst,
             "model": profile_identity(status.get("profile") or {}),
             "listen_host": request.app.state.listen_host,
             "lan_api_urls": (
@@ -1211,10 +1226,14 @@ def create_app() -> FastAPI:
         }
 
     @admin.get("/inference/onecat-status")
-    def inference_onecat_status():
+    def inference_onecat_status(instance_id: str | None = None, model: str | None = None):
         import httpx
 
-        data = engine.private_state()
+        data = (
+            engine.find_instance(instance_id=instance_id, model=model)
+            if (instance_id or model)
+            else engine.private_state()
+        ) or {}
         if not data or data.get("state") != "ready":
             return {"available": False, "status": data.get("onecat_status") if data else None}
         with httpx.Client(timeout=2, trust_env=False) as client:
@@ -1231,10 +1250,19 @@ def create_app() -> FastAPI:
         return scheduled_job("start_model", {"profile_id": payload["profile_id"]})
 
     @admin.get("/inference/options")
-    def inference_options():
+    def inference_options(profile: str | None = None, model: str | None = None):
         from .model_controls import recommended_sampling, thinking_support
-        profile = engine.private_state().get("profile") or {}
-        return {"thinking": thinking_support(profile), "sampling": recommended_sampling(profile)}
+
+        chosen: dict | None = None
+        if profile:
+            inst = engine.find_instance(profile_id=profile)
+            chosen = (inst or {}).get("profile") or db.get("profiles", profile)
+        if not chosen and model:
+            inst = engine.find_instance(model=model)
+            chosen = (inst or {}).get("profile")
+        if not chosen:
+            chosen = engine.private_state().get("profile") or {}
+        return {"thinking": thinking_support(chosen), "sampling": recommended_sampling(chosen)}
 
     @admin.get("/inference/models")
     def inference_models(agent: bool = False):
@@ -1250,7 +1278,15 @@ def create_app() -> FastAPI:
 
     @admin.post("/inference/unload")
     def unload(payload: dict | None = None):
-        return scheduled_job("stop_model", {"force": bool((payload or {}).get("force", False))})
+        body = payload or {}
+        stop_payload: dict = {"force": bool(body.get("force", False))}
+        if body.get("instance_id"):
+            stop_payload["instance_id"] = str(body["instance_id"])
+        if body.get("profile_id"):
+            stop_payload["profile_id"] = str(body["profile_id"])
+        if body.get("stop_all"):
+            stop_payload["stop_all"] = True
+        return scheduled_job("stop_model", stop_payload)
 
     @admin.get("/inference/load-progress")
     def load_progress():
@@ -1277,12 +1313,16 @@ def create_app() -> FastAPI:
         if not record:
             raise HTTPException(404, "Task not found")
         state = engine.status()
-        if state.get("job_id") == id and state.get("state") == "loading":
+        loading_match = next(
+            (i for i in (state.get("instances") or []) if i.get("job_id") == id and i.get("state") == "loading"),
+            None,
+        )
+        if loading_match or (state.get("job_id") == id and state.get("state") == "loading"):
             from .jobs import same_process
 
             if not same_process(record.get("pid"), record.get("process_created")):
                 db.patch("jobs", id, {"cancel_requested": True, "state": "cancelled"})
-                return scheduled_job("stop_model", {"force": True})
+                return scheduled_job("stop_model", {"force": True, "instance_id": id})
         if record["state"] not in TERMINAL:
             request_cancel(id)
         return {"ok": True}
@@ -1314,10 +1354,18 @@ def create_app() -> FastAPI:
 
     @admin.get("/logs/{name}")
     def logs(name: str):
-        if name != "engine" and not re.fullmatch(r"job-[a-f0-9]{32}", name):
+        if (
+            name != "engine"
+            and not re.fullmatch(r"job-[a-f0-9]{32}", name)
+            and not re.fullmatch(r"engine-[a-zA-Z0-9_-]{1,80}", name)
+        ):
             raise HTTPException(404, "Log not found")
-        text = engine.read_log_tail(state_root() / "logs" / f"{name}.log", 50000)
         state = engine.private_state()
+        if name == "engine":
+            log_path = engine.instance_log_path(state)
+        else:
+            log_path = state_root() / "logs" / f"{name}.log"
+        text = engine.read_log_tail(log_path, 50000)
         if name == "engine" and state.get("adopted_service"):
             text = subprocess.run(
                 ["journalctl", "--user", "-u", state["systemd_unit"], "-n", "200", "--no-pager"],
@@ -1325,8 +1373,12 @@ def create_app() -> FastAPI:
                 text=True,
                 timeout=10,
             ).stdout
-        key = engine.private_state().get("api_key")
-        text = engine.redact_log(text, key)
+        keys = [
+            inst.get("api_key")
+            for inst in [state, *engine.list_instances()]
+            if isinstance(inst, dict) and inst.get("api_key")
+        ]
+        text = engine.redact_log(text, *keys)
         return {"text": text}
 
     @admin.get("/settings/log-analysis")
@@ -1865,10 +1917,17 @@ def create_app() -> FastAPI:
     @app.get("/internal/agent/v1/models")
     async def internal_pi_models(request: Request):
         await internal_pi_context(request)
-        state = engine.status()
-        if state.get("state") != "ready":
+        ready = engine.ready_instances()
+        if not ready:
             raise HTTPException(503, "No model is ready")
-        return {"object": "list", "data": [{"id": state["profile"]["served_model_name"], "object": "model", "owned_by": "1cat"}]}
+        seen: set[str] = set()
+        data = []
+        for inst in ready:
+            mid = (inst.get("profile") or {}).get("served_model_name")
+            if mid and mid not in seen:
+                seen.add(mid)
+                data.append({"id": mid, "object": "model", "owned_by": "1cat"})
+        return {"object": "list", "data": data}
 
     @app.post("/internal/agent/v1/chat/completions")
     async def internal_pi_chat(request: Request):
@@ -1882,12 +1941,13 @@ def create_app() -> FastAPI:
 
     @app.get("/v1/models", dependencies=[Depends(auth.require_inference)])
     async def api_models():
-        state = engine.status()
+        seen: set[str] = set()
         data = []
-        if state.get("state") == "ready":
-            data = [
-                {"id": state["profile"]["served_model_name"], "object": "model", "owned_by": "1cat"}
-            ]
+        for inst in engine.ready_instances():
+            mid = (inst.get("profile") or {}).get("served_model_name")
+            if mid and mid not in seen:
+                seen.add(mid)
+                data.append({"id": mid, "object": "model", "owned_by": "1cat"})
         return {"object": "list", "data": data}
 
     @app.post("/v1/chat/completions", dependencies=[Depends(auth.require_inference)])

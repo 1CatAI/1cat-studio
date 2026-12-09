@@ -22,7 +22,7 @@ from .config import state_root
 from .schemas import StrictModel
 
 PROVIDER = "log-analysis-provider"
-LOG_NAME = re.compile(r"engine|job-[a-f0-9]{32}")
+LOG_NAME = re.compile(r"engine(?:-[a-zA-Z0-9_-]{1,80})?|job-[a-f0-9]{32}")
 LOG_CALLS = 4
 RESPONSE_LIMIT = 512 * 1024
 

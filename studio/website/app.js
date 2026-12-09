@@ -10,9 +10,9 @@
     size: 204976640,
     release_date: "2026-12-09T10:56:47Z",
     runtime: {
-      name: "1Cat-vLLM 1.6.1.post2+cu128",
-      version: "1.6.1.post2+cu128",
-      notes: "1.6.1 稳定版（Ubuntu 24.04 / glibc 2.38+；Ubuntu 22.04 自动匹配 1.6.1.post1+cu128 双兼容版）"
+      name: "1Cat-vLLM 1.6.1+cu128",
+      version: "1.6.1+cu128",
+      notes: "1Cat-vLLM 1.6.1 正式版（Ubuntu 22.04 / 24.04 双系统通用，GLIBC <= 2.34）"
     },
     highlights: [
       {

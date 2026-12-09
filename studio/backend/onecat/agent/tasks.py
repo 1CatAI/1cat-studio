@@ -148,9 +148,11 @@ async def shutdown():
         await asyncio.gather(*list(workers.values()), return_exceptions=True)
 
 
-def model_state():
-    _, _, state = proxy.connection()
-    if model_switch.text_change_pending():
+def model_state(model: str | None = None, instance_id: str | None = None):
+    from .. import engine
+
+    _, _, state = proxy.connection(model=model, instance_id=instance_id)
+    if model_switch.text_change_pending(instance_id=engine.instance_id_of(state) or None):
         raise HTTPException(
             409,
             "模型正在切换，请完成或取消切换后重试；草稿已保留 / Model change is pending; finish or cancel it before starting the Agent",
@@ -177,6 +179,8 @@ def start(
     mode=None,
     thinking=None,
     thinking_effort=None,
+    model=None,
+    instance_id=None,
 ):
     if operation not in {"turn", "review", "compact", "skills"}:
         raise ValueError("Unsupported Agent operation")
@@ -257,7 +261,7 @@ def start(
             or {"served_model_name": "local", "max_model_len": 32768},
         }
     else:
-        state = model_state()
+        state = model_state(model=model, instance_id=instance_id)
     max_concurrent = max(12, int((state.get("profile") or {}).get("max_num_seqs") or 4) * 3)
     if len(workers) >= max_concurrent:
         raise HTTPException(
@@ -879,7 +883,16 @@ class Run:
             self.bridge_clients.discard(current)
 
     async def infer(self, payload):
-        base, headers, state = proxy.connection()
+        try:
+            base, headers, state = proxy.connection(
+                instance_id=self.record.get("engine_instance"),
+            )
+        except HTTPException as exc:
+            if self.record.get("engine_instance") and exc.status_code == 503:
+                raise ValueError(
+                    "模型已切换，请重新选择并继续任务 / The model instance changed; resume the task"
+                ) from exc
+            raise
         if (
             state["port"] != self.record["engine_port"]
             or state.get("profile_id") != self.record["profile_id"]

@@ -51,7 +51,7 @@ _CATALOG_KV_SPECS: dict[str, tuple[int, int, int, int, float]] = {
     "Qwen/Qwen4-35B-A3B-FP8": (10, 30, 2, 256, 120.0),
     # Qwen3.8-Flash-Next
     "Qwen/Qwen3.8-Flash-Next-FP8": (12, 36, 2, 256, 0.0),
-    "RadixArk/Qwen3.8-Flash-Next-NVFP4": (16, 0, 2, 256, 0.0),
+    "RadixArk/Qwen3.8-Flash-Next-NVFP4": (12, 36, 2, 256, 0.0),
     "cyankiwi/Qwen3.8-Flash-Next-AWQ-INT4": (12, 36, 2, 256, 0.0),
     "ukisai/Swift-1.5-Qwen3.8-Flash-Next-W4A16-AWQ": (12, 36, 2, 256, 0.0),
     "dealignai/Qwen3.8-Flash-Next-CYBERSECURITY-NVFP4": (12, 36, 2, 256, 0.0),
@@ -427,22 +427,17 @@ _RECLAIMABLE_CACHE: tuple[float, frozenset[int], int] = (0.0, frozenset(), 0)
 _RECLAIMABLE_TTL_S = 5.0
 
 
-def _active_engine_reclaimable_ram_bytes() -> int:
-    """Host RAM currently held by Studio's own running inference engine.
+def _active_engine_reclaimable_ram_bytes(gpu_uuids: list[str] | set[str] | None = None) -> int:
+    """Host RAM currently held by Studio inference instances that will be replaced.
 
-    Studio always unloads the active text engine before starting or reloading a
-    profile, so its resident memory (including any pinned PLE N-gram shards)
-    will be freed before the next engine probes ``MemAvailable``.
-
-    Uses fast ``/proc/<pid>/statm`` (``memory_info``) with a short TTL cache
-    instead of ``smaps_rollup`` so listing 40+ catalog models never stalls for
-    seconds walking CUDA-mapped page tables.
+    Only instances overlapping ``gpu_uuids`` will be unloaded on launch; peer
+    instances on disjoint GPUs stay resident in host RAM.
     """
     global _RECLAIMABLE_CACHE
     try:
         from . import engine
 
-        pids = engine.owned_pids()
+        pids = engine.owned_pids(gpu_uuids=gpu_uuids)
     except Exception:
         return 0
     if not pids:
@@ -469,12 +464,12 @@ def _active_engine_reclaimable_ram_bytes() -> int:
     return reclaimable
 
 
-def _host_ram_gb() -> tuple[float, float]:
+def _host_ram_gb(gpu_uuids: list[str] | set[str] | None = None) -> tuple[float, float]:
     """Return (total_gb, available_gb) of physical host RAM, respecting cgroup limits.
 
-    Adds back resident RAM held by Studio's own running inference engine so
-    profile estimates while a PLE model is loaded match what ``--ple-offload
-    auto`` will actually observe after unloading the current engine.
+    Adds back resident RAM held by Studio's own running inference instances that
+    overlap ``gpu_uuids`` so profile estimates match what ``--ple-offload auto``
+    will observe after unloading any conflicting instances.
     """
     try:
         vm = psutil.virtual_memory()
@@ -502,7 +497,14 @@ def _host_ram_gb() -> tuple[float, float]:
                 break
         except (OSError, ValueError):
             continue
-    reclaimable = _active_engine_reclaimable_ram_bytes()
+    try:
+        reclaimable = (
+            _active_engine_reclaimable_ram_bytes(gpu_uuids=gpu_uuids)
+            if gpu_uuids is not None
+            else _active_engine_reclaimable_ram_bytes()
+        )
+    except TypeError:
+        reclaimable = _active_engine_reclaimable_ram_bytes()
     if reclaimable > 0:
         avail = min(total, avail + reclaimable)
     return round(total / _GIB, 1), round(avail / _GIB, 1)
@@ -537,23 +539,21 @@ def _format_tokens_short(tokens: int) -> str:
     return str(max(0, tokens))
 
 
-def _studio_owned_pids() -> set[int]:
-    """Return PIDs belonging to Studio's own managed/attached inference engine (which will unload on reload)."""
+def _studio_owned_pids(gpu_uuids: list[str] | set[str] | None = None) -> set[int]:
+    """Return PIDs belonging to Studio's own managed/attached inference instances."""
     import os
     import psutil
 
     owned: set[int] = set()
-    roots: list[int] = []
     try:
-        active = db.get("engine", "active", {}) or {}
-        if isinstance(active.get("pid"), int) and active["pid"] > 1:
-            roots.append(active["pid"])
+        from . import engine
+
+        owned.update(engine.owned_pids(gpu_uuids=gpu_uuids))
     except Exception:
         pass
     raw_attach = os.environ.get("ONECAT_STUDIO_ATTACH_PID", "").strip()
     if raw_attach.isdigit():
-        roots.append(int(raw_attach))
-    for pid in roots:
+        pid = int(raw_attach)
         owned.add(pid)
         try:
             proc = psutil.Process(pid)
@@ -568,7 +568,8 @@ def _external_vram_summary(selected: list[dict]) -> tuple[float, int | None, flo
     """Compute (max_external_used_gb, bottleneck_gpu_index, min_available_gb) excluding Studio's own engine."""
     if not selected:
         return 0.0, None, 0.0
-    owned = _studio_owned_pids()
+    selected_uuids = [d["uuid"] for d in selected if d.get("uuid")]
+    owned = _studio_owned_pids(gpu_uuids=selected_uuids or None)
     max_ext_gb = 0.0
     bottleneck_idx: int | None = None
     min_avail_gb = float("inf")
@@ -839,11 +840,14 @@ def estimate_vram(
     if ple_mode not in {"auto", "ram", "disk"}:
         ple_mode = "auto"
     has_ple_ngram = offloaded_weights_gb >= 0.5
-    host_ram_total_gb, host_ram_avail_gb = (
-        _host_ram_gb()
-        if (has_ple_ngram or spec.get("model_type") in {"qwen4_exp", "qwen4_exp_text"})
-        else (0.0, 0.0)
-    )
+    selected_gpu_uuids = [d["uuid"] for d in selected if d.get("uuid")] or None
+    if has_ple_ngram or spec.get("model_type") in {"qwen4_exp", "qwen4_exp_text"}:
+        try:
+            host_ram_total_gb, host_ram_avail_gb = _host_ram_gb(gpu_uuids=selected_gpu_uuids)
+        except TypeError:
+            host_ram_total_gb, host_ram_avail_gb = _host_ram_gb()
+    else:
+        host_ram_total_gb, host_ram_avail_gb = (0.0, 0.0)
     ple_ram_recommended_gb = (
         round(offloaded_weights_gb + max(16.0, 3.0 * tp + 6.0), 1)
         if has_ple_ngram

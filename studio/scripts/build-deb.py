@@ -711,7 +711,7 @@ def stage_deb_tree(bundle_dir: Path, pkg_root: Path, *, arch: str = "amd64") -> 
         f"Architecture: {arch}\n"
         f"Maintainer: 1CatAI <release@1cat.ai>\n"
         f"Homepage: https://github.com/1CatAI/1cat-studio\n"
-        f"Depends: libc6 (>= 2.31), ca-certificates, curl\n"
+        f"Depends: libc6 (>= 2.31), ca-certificates, curl, gcc, libc6-dev\n"
         f"Recommends: systemd, pciutils\n"
         f"Installed-Size: {installed_kib}\n"
         f"Description: 1Cat Studio unified local AI & 1Cat-vLLM workbench\n"

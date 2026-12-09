@@ -22,7 +22,11 @@ const phases = [
 export function LaunchProgress({ compact = false }: { compact?: boolean }) {
   const t = useText();
   const { enabled } = useInterfaceMotion();
-  const { data: e, error } = useQuery<Engine>("/api/inference/status");
+  const { data: rawEngine, error } = useQuery<Engine>("/api/inference/status");
+  // During dual-launch, a second model can be loading while the primary model stays ready.
+  const e = rawEngine?.loading_instance && rawEngine.state === "ready"
+    ? ({ ...rawEngine, ...rawEngine.loading_instance } as Engine)
+    : rawEngine;
   const { runWithVramCheck, vramModal } = useVramGuardedLaunch();
   const { data: vram } = useQuery<VramOccupancy>(
     !compact && e?.state === "failed" ? "/api/gpu/vram" : null,

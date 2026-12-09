@@ -99,8 +99,18 @@ def run(id: str):
                 elif kind == "start_model":
                     result = engine.start(job, job.payload["profile_id"])
                 elif kind == "stop_model":
-                    engine.stop(job, force=job.payload.get("force", False))
-                    result = {"state": "stopped"}
+                    engine.stop(
+                        job,
+                        force=job.payload.get("force", False),
+                        instance_id=job.payload.get("instance_id"),
+                        profile_id=job.payload.get("profile_id"),
+                        stop_all=bool(job.payload.get("stop_all", False)),
+                    )
+                    result = {
+                        "state": "stopped",
+                        "instance_id": job.payload.get("instance_id"),
+                        "profile_id": job.payload.get("profile_id"),
+                    }
                 else:
                     from .efficiency import benchmark
 

@@ -52,6 +52,7 @@ import {
 } from "./diagnostic-mode";
 import { modelLabel, accelerationLabel } from "./model-label";
 import { ModelPicker } from "./model-controls";
+import { resolveActiveInstance, useSelectedModelAlias } from "./selected-model";
 import { AgentHistory } from "./agent-page";
 import {
   ConversationModes,
@@ -104,6 +105,11 @@ export function Shell() {
     "/api/inference/status",
     3000,
   );
+  const [selectedAlias] = useSelectedModelAlias();
+  const activeHeaderInstance = resolveActiveInstance(engine, selectedAlias, conversation.mode === "agent")
+    || resolveActiveInstance(engine, selectedAlias, false);
+  const headerProfile = activeHeaderInstance?.profile || engine?.profile;
+  const readyCount = engine?.ready_count ?? (engine?.state === "ready" ? 1 : 0);
   const { data: devices, error: deviceError } = useQuery<{
     gpus: GPU[];
     available: boolean;
@@ -549,9 +555,9 @@ export function Shell() {
             ) : (
               <>
                 <ModelPicker agent={conversation.mode === "agent"} />
-                {engine?.profile && (
+                {headerProfile && (
                   <span className="oc-header-tag">
-                    {accelerationLabel(engine.profile) ||
+                    {accelerationLabel(headerProfile) ||
                       t("基础推理", "Target only")}
                   </span>
                 )}
@@ -588,9 +594,11 @@ export function Shell() {
               {(path === "/canvas" || path === "/creative")
                 ? t("整机 GPU", "All GPUs")
                 : engineError ? t("连接中断", "Disconnected")
-                : engine?.state === "ready"
-                  ? t("就绪", "Ready")
-                  : jobLabel(engine?.state || "", t) || "—"}
+                : readyCount >= 2
+                  ? t(`${readyCount} 个就绪`, `${readyCount} ready`)
+                  : engine?.state === "ready"
+                    ? t("就绪", "Ready")
+                    : jobLabel(engine?.state || "", t) || "—"}
             </span>
             <DecodeStatus />
             <span

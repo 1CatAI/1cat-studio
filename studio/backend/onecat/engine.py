@@ -144,13 +144,204 @@ def archive_engine_log(path: Path, launch_id: str | None, api_key: str | None = 
     return archived
 
 
+def instance_id_of(data: dict | None) -> str:
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("instance_id") or data.get("launch_id") or data.get("job_id") or "")
+
+
 def private_state() -> dict:
     return db.get("engine", "active", {"state": "stopped"})
 
 
+def _is_active_state(data: dict | None) -> bool:
+    return isinstance(data, dict) and data.get("state") in {
+        "ready",
+        "loading",
+        "unavailable",
+        "stopping",
+    }
+
+
+def list_instances() -> list[dict]:
+    """Return all tracked inference instances, with transparent legacy engine/active fallback."""
+    records = db.all_records("engine_instances")
+    by_id: dict[str, dict] = {}
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        iid = instance_id_of(rec)
+        if not iid:
+            continue
+        rec = {**rec, "instance_id": iid}
+        by_id[iid] = rec
+    active = db.get("engine", "active")
+    if isinstance(active, dict) and _is_active_state(active):
+        aid = instance_id_of(active)
+        key = aid or "active"
+        if key not in by_id:
+            # Auto-adopt legacy single-instance engine/active records without altering
+            # records that carry no explicit launch_id/instance_id (preserves proxy identity).
+            adopted = {**active, "instance_id": aid} if aid else dict(active)
+            if aid and active.get("pid") and same_process(active.get("pid"), active.get("process_created")):
+                db.put("engine_instances", aid, adopted)
+            by_id[key] = adopted
+    items = list(by_id.values())
+    items.sort(
+        key=lambda item: (
+            0 if item.get("state") == "ready" else 1 if item.get("state") == "loading" else 2,
+            -(float(item.get("ready_at") or item.get("started_at") or 0)),
+        )
+    )
+    return items
+
+
+def running_instances() -> list[dict]:
+    return [inst for inst in list_instances() if _is_active_state(inst)]
+
+
+def ready_instances() -> list[dict]:
+    return [inst for inst in list_instances() if inst.get("state") == "ready"]
+
+
+def find_instance(
+    *,
+    model: str | None = None,
+    instance_id: str | None = None,
+    profile_id: str | None = None,
+    port: int | None = None,
+    ready_only: bool = False,
+) -> dict | None:
+    pool = ready_instances() if ready_only else list_instances()
+    if instance_id:
+        for inst in pool:
+            if instance_id_of(inst) == instance_id:
+                return inst
+        return None
+    if port is not None:
+        for inst in pool:
+            if inst.get("port") == port:
+                return inst
+        return None
+    if profile_id:
+        for inst in pool:
+            if inst.get("profile_id") == profile_id:
+                return inst
+        return None
+    if model:
+        for inst in pool:
+            if (inst.get("profile") or {}).get("served_model_name") == model:
+                return inst
+        return None
+    active = private_state()
+    aid = instance_id_of(active)
+    if aid:
+        for inst in pool:
+            if instance_id_of(inst) == aid:
+                return inst
+    return pool[0] if pool else None
+
+
+def overlapping_instances(
+    gpu_uuids: list[str] | set[str],
+    *,
+    profile_id: str | None = None,
+) -> list[dict]:
+    """Return running instances whose GPUs intersect ``gpu_uuids`` or share ``profile_id``."""
+    wanted = set(gpu_uuids or [])
+    conflicts: list[dict] = []
+    for inst in running_instances():
+        if profile_id and inst.get("profile_id") == profile_id:
+            conflicts.append(inst)
+            continue
+        inst_gpus = set((inst.get("profile") or {}).get("gpu_uuids") or [])
+        if not wanted or not inst_gpus or (wanted & inst_gpus):
+            conflicts.append(inst)
+    return conflicts
+
+
+def is_instance_under_maintenance(inst: dict | None, maint: dict | None = None) -> bool:
+    maint = db.get("engine", "maintenance") if maint is None else maint
+    if not maint:
+        return False
+    if maint.get("global", True):
+        return True
+    if not inst:
+        return False
+    iid = instance_id_of(inst)
+    affected_ids = set(maint.get("instance_ids") or [])
+    if iid and iid in affected_ids:
+        return True
+    maint_gpus = set(maint.get("gpu_uuids") or [])
+    inst_gpus = set((inst.get("profile") or {}).get("gpu_uuids") or [])
+    if maint_gpus and inst_gpus and (maint_gpus & inst_gpus):
+        return True
+    return False
+
+
+def sync_primary_active(
+    *,
+    preferred: dict | None = None,
+    fallback_state: dict | None = None,
+) -> dict:
+    """Keep legacy ``engine/active`` synchronized to the primary active instance."""
+    instances = running_instances()
+    chosen: dict | None = None
+    if preferred:
+        pid = instance_id_of(preferred)
+        chosen = next((i for i in instances if instance_id_of(i) == pid), None)
+    if chosen is None:
+        current = private_state()
+        cid = instance_id_of(current)
+        if cid:
+            existing = next(
+                (i for i in instances if instance_id_of(i) == cid and i.get("state") == "ready"),
+                None,
+            )
+            if existing is not None:
+                chosen = existing
+    if chosen is None:
+        ready = [i for i in instances if i.get("state") == "ready"]
+        if ready:
+            chosen = ready[0]
+        elif instances:
+            chosen = instances[0]
+    if chosen is not None:
+        db.put("engine", "active", chosen)
+        return chosen
+    if fallback_state is not None:
+        db.put("engine", "active", fallback_state)
+        return fallback_state
+    prev = private_state()
+    stopped = {
+        "state": "stopped",
+        "phase": "stopped",
+        "last_profile_id": prev.get("profile_id") or prev.get("last_profile_id"),
+        "profile_id": prev.get("profile_id"),
+        "profile": prev.get("profile"),
+    }
+    db.put("engine", "active", stopped)
+    return stopped
+
+
+def instance_log_path(data: dict | None = None) -> Path:
+    logs_dir = state_root() / "logs"
+    if isinstance(data, dict) and data.get("log_file"):
+        candidate = logs_dir / str(data["log_file"])
+        if candidate.is_file():
+            return candidate
+    iid = instance_id_of(data)
+    if iid:
+        safe = re.sub(r"[^a-zA-Z0-9_-]", "_", iid)
+        candidate = logs_dir / f"engine-{safe}.log"
+        if candidate.is_file():
+            return candidate
+    return logs_dir / "engine.log"
+
+
 def diagnose_unexpected_exit(data: dict) -> tuple[str, dict]:
     """Identify root cause when a running engine exits unexpectedly (prioritizing OOM over cascading Xid/CUDA errors)."""
-    log_path = state_root() / "logs" / "engine.log"
+    log_path = instance_log_path(data)
     text = redact_log(read_log_tail(log_path, 512 * 1024), data.get("api_key"))
     lines = [line.rstrip() for line in text.splitlines() if line.strip()][-350:]
     joined = "\n".join(lines)
@@ -231,11 +422,89 @@ def diagnose_unexpected_exit(data: dict) -> tuple[str, dict]:
     )
 
 
+def _public_instance_view(data: dict, maint: dict | None, terminal: set[str]) -> dict:
+    iid = instance_id_of(data)
+    scoped_maint = maint if is_instance_under_maintenance(data, maint) else None
+    result = {k: v for k, v in data.items() if k not in {"api_key", "environment", "_accel_checked"}}
+    if iid:
+        result["instance_id"] = iid
+    log_file = str(data.get("log_file") or "")
+    result["log_name"] = log_file[:-4] if log_file.endswith(".log") else (f"engine-{iid}" if iid and (state_root() / "logs" / f"engine-{iid}.log").is_file() else "engine")
+    result["maintenance"] = scoped_maint
+    job = db.get("jobs", data.get("job_id", ""), {})
+    result["startup_job"] = {
+        k: job[k] for k in ("id", "state", "stage", "cancel_requested", "error") if k in job
+    } or None
+    result["elapsed_s"] = max(
+        0,
+        ((data.get("ready_at") or time.time()) if result.get("state") == "ready" else time.time())
+        - result.get("started_at", time.time()),
+    )
+    result["actions"] = {
+        "cancel": bool(
+            job and job.get("state") not in terminal and result.get("state") == "loading"
+        ),
+        "stop": bool(data.get("pid") and not scoped_maint),
+        "force_stop": bool(
+            data.get("pid")
+            and scoped_maint
+            and scoped_maint.get("kind") in {"stop_model", "benchmark", "apply_gpu_settings"}
+        ),
+        "retry": data.get("state") in {"failed", "stopped"} and not scoped_maint,
+    }
+    return result
+
+
 def status() -> dict:
+    from .jobs import TERMINAL, list_jobs
+    from .lifecycle import patch_instance
+
+    # Check every tracked instance for unexpected process exits and lazy acceleration readout.
+    tracked = list_instances()
+    changed_any = False
+    refreshed: list[dict] = []
+    for item in tracked:
+        cur = item
+        if cur.get("pid") and not same_process(cur["pid"], cur.get("process_created")):
+            crash_msg, crash_detail = diagnose_unexpected_exit(cur)
+            patched = patch_instance(
+                cur,
+                {
+                    "state": "failed",
+                    "phase": "failed",
+                    "pid": None,
+                    "error": crash_msg,
+                    "crashed_at": time.time(),
+                    "crash_kind": crash_detail.get("kind"),
+                    "crash_detail": crash_detail,
+                },
+            )
+            if patched:
+                cur = patched
+                changed_any = True
+        if (
+            cur.get("state") == "ready"
+            and cur.get("acceleration") is None
+            and cur.get("port")
+            and not cur.get("_accel_checked")
+            and time.time() - float(cur.get("ready_at") or 0) >= 2.0
+        ):
+            accel = None
+            try:
+                with httpx.Client(timeout=0.6) as client:
+                    accel = read_acceleration(cur, client)
+            except Exception:
+                accel = None
+            patched = patch_instance(cur, {"acceleration": accel, "_accel_checked": True})
+            if patched:
+                cur = patched
+        refreshed.append(cur)
+
+    if changed_any:
+        sync_primary_active()
+
     data = private_state()
     if data.get("pid") and not same_process(data["pid"], data.get("process_created")):
-        from .lifecycle import patch_instance
-
         crash_msg, crash_detail = diagnose_unexpected_exit(data)
         data = (
             patch_instance(
@@ -259,8 +528,6 @@ def status() -> dict:
         and not data.get("_accel_checked")
         and time.time() - float(data.get("ready_at") or 0) >= 2.0
     ):
-        from .lifecycle import patch_instance
-
         accel = None
         try:
             with httpx.Client(timeout=0.6) as client:
@@ -271,81 +538,163 @@ def status() -> dict:
             patch_instance(data, {"acceleration": accel, "_accel_checked": True})
             or private_state()
         )
-    result = {k: v for k, v in data.items() if k not in {"api_key", "environment", "_accel_checked"}}
-    result["maintenance"] = db.get("engine", "maintenance")
-    result["hardware_recovery"] = db.get("engine", "hardware_recovery")
-    job = db.get("jobs", data.get("job_id", ""), {})
-    result["startup_job"] = {
-        k: job[k] for k in ("id", "state", "stage", "cancel_requested", "error") if k in job
-    } or None
-    from .jobs import TERMINAL, list_jobs
 
+    maint = db.get("engine", "maintenance")
     list_jobs()
-    maintenance_job = next(
-        (
-            j
-            for j in sorted(
-                db.all_records("jobs"), key=lambda j: j.get("created_at", 0), reverse=True
-            )
-            if j.get("kind") == "start_model"
-            and j["state"] not in TERMINAL
-            and not j.get("cancel_requested")
-        ),
-        {},
-    )
-    if (
-        maintenance_job.get("kind") == "start_model"
-        and maintenance_job.get("state") not in {"failed", "cancelled", "completed"}
-        and data.get("job_id") != maintenance_job.get("id")
-    ):
-        # Preparing a launch can take time before a new PID exists. Expose the
-        # task without overwriting the still-running instance's process identity.
-        target_id = maintenance_job.get("payload", {}).get("profile_id")
-        result.update(
-            {
-                "state": "loading",
-                "phase": maintenance_job.get("stage", "checking"),
-                "job_id": maintenance_job["id"],
-                "profile_id": target_id,
-                "profile": db.get("profiles", target_id, {}),
-                "detail": maintenance_job.get("detail", ""),
-                "phase_progress": None,
-                "started_at": maintenance_job.get("created_at", time.time()),
-            }
+
+    # Build public views for active/live instances.
+    active_views: list[dict] = []
+    seen_job_ids: set[str] = set()
+    for inst in refreshed:
+        if inst.get("state") in {"ready", "loading", "unavailable", "stopping"}:
+            view = _public_instance_view(inst, maint, TERMINAL)
+            active_views.append(view)
+            if inst.get("job_id"):
+                seen_job_ids.add(inst["job_id"])
+
+    # Surface pending start_model jobs that have not yet spawned a process.
+    pending_starts = [
+        j
+        for j in sorted(
+            db.all_records("jobs"), key=lambda j: j.get("created_at", 0), reverse=True
         )
-        job = maintenance_job
-        result["startup_job"] = {
-            k: job[k] for k in ("id", "state", "stage", "cancel_requested", "error") if k in job
+        if j.get("kind") == "start_model"
+        and j["state"] not in TERMINAL
+        and not j.get("cancel_requested")
+        and j["id"] not in seen_job_ids
+    ]
+    for pjob in pending_starts:
+        target_id = pjob.get("payload", {}).get("profile_id")
+        target_profile = db.get("profiles", target_id, {}) or {}
+        pending_entry = {
+            "instance_id": pjob["id"],
+            "state": "loading",
+            "phase": pjob.get("stage", "checking"),
+            "job_id": pjob["id"],
+            "profile_id": target_id,
+            "profile": target_profile,
+            "detail": pjob.get("detail", ""),
+            "phase_progress": None,
+            "started_at": pjob.get("created_at", time.time()),
+            "log_name": f"job-{pjob['id']}",
+            "maintenance": maint if is_instance_under_maintenance({"profile": target_profile, "instance_id": pjob["id"]}, maint) else None,
+            "startup_job": {
+                k: pjob[k] for k in ("id", "state", "stage", "cancel_requested", "error") if k in pjob
+            },
+            "elapsed_s": max(0, time.time() - pjob.get("created_at", time.time())),
+            "actions": {
+                "cancel": True,
+                "stop": False,
+                "force_stop": False,
+                "retry": False,
+            },
         }
-    result["elapsed_s"] = max(
-        0,
-        ((data.get("ready_at") or time.time()) if result["state"] == "ready" else time.time())
-        - result.get("started_at", time.time()),
+        active_views.append(pending_entry)
+
+    # Build top-level backward-compatible view.
+    result = _public_instance_view(data, maint, TERMINAL)
+    result["hardware_recovery"] = db.get("engine", "hardware_recovery")
+
+    if pending_starts:
+        top_pending = pending_starts[0]
+        target_id = top_pending.get("payload", {}).get("profile_id")
+        target_profile = db.get("profiles", target_id, {}) or {}
+        target_gpus = set(target_profile.get("gpu_uuids") or [])
+        active_gpus = set((data.get("profile") or {}).get("gpu_uuids") or [])
+        replaces_primary = (
+            data.get("state") != "ready"
+            or not target_gpus
+            or not active_gpus
+            or bool(target_gpus & active_gpus)
+            or data.get("profile_id") == target_id
+        )
+        if replaces_primary and data.get("job_id") != top_pending.get("id"):
+            result.update(
+                {
+                    "instance_id": top_pending["id"],
+                    "state": "loading",
+                    "phase": top_pending.get("stage", "checking"),
+                    "job_id": top_pending["id"],
+                    "profile_id": target_id,
+                    "profile": target_profile,
+                    "detail": top_pending.get("detail", ""),
+                    "phase_progress": None,
+                    "started_at": top_pending.get("created_at", time.time()),
+                    "startup_job": {
+                        k: top_pending[k]
+                        for k in ("id", "state", "stage", "cancel_requested", "error")
+                        if k in top_pending
+                    },
+                    "elapsed_s": max(0, time.time() - top_pending.get("created_at", time.time())),
+                    "actions": {
+                        "cancel": True,
+                        "stop": bool(data.get("pid") and not result["maintenance"]),
+                        "force_stop": bool(
+                            data.get("pid")
+                            and result["maintenance"]
+                            and result["maintenance"].get("kind")
+                            in {"stop_model", "benchmark", "apply_gpu_settings"}
+                        ),
+                        "retry": False,
+                    },
+                }
+            )
+
+    occupied_gpus: dict[str, dict] = {}
+    for view in active_views:
+        prof = view.get("profile") or {}
+        for uuid in prof.get("gpu_uuids") or []:
+            occupied_gpus[uuid] = {
+                "instance_id": view.get("instance_id"),
+                "profile_id": view.get("profile_id"),
+                "name": prof.get("name") or prof.get("served_model_name") or "",
+                "served_model_name": prof.get("served_model_name") or "",
+                "state": view.get("state"),
+            }
+
+    loading_inst = next(
+        (v for v in active_views if v.get("state") in {"loading", "unavailable"}),
+        None,
     )
-    result["actions"] = {
-        "cancel": bool(
-            job and job.get("state") not in TERMINAL and result.get("state") == "loading"
-        ),
-        "stop": bool(data.get("pid") and not result["maintenance"]),
-        "force_stop": bool(
-            data.get("pid")
-            and result["maintenance"]
-            and result["maintenance"].get("kind") in {"stop_model", "benchmark", "apply_gpu_settings"}
-        ),
-        "retry": data.get("state") in {"failed", "stopped"} and not result["maintenance"],
-    }
+    result["instances"] = active_views
+    result["ready_count"] = sum(1 for v in active_views if v.get("state") == "ready")
+    result["occupied_gpus"] = occupied_gpus
+    result["loading_instance"] = loading_inst
     return result
 
 
-def owned_pids() -> set[int]:
-    data = private_state()
-    if not same_process(data.get("pid"), data.get("process_created")):
-        return set()
-    try:
-        proc = psutil.Process(data["pid"])
-        return {proc.pid, *(child.pid for child in proc.children(recursive=True))}
-    except psutil.Error:
-        return set()
+def owned_pids(gpu_uuids: list[str] | set[str] | None = None) -> set[int]:
+    """Return all PIDs owned by Studio's running inference instances.
+
+    When ``gpu_uuids`` is provided, only includes instances whose GPUs overlap
+    ``gpu_uuids`` (i.e., instances that would be unloaded when launching on those GPUs).
+    """
+    pids: set[int] = set()
+    targets = (
+        overlapping_instances(gpu_uuids)
+        if gpu_uuids is not None
+        else list_instances()
+    )
+    # Also inspect legacy engine/active if not already included.
+    active = private_state()
+    if active and not any(instance_id_of(t) == instance_id_of(active) for t in targets):
+        if gpu_uuids is None:
+            targets = [*targets, active]
+        else:
+            agpus = set((active.get("profile") or {}).get("gpu_uuids") or [])
+            if not agpus or not set(gpu_uuids) or (agpus & set(gpu_uuids)):
+                targets = [*targets, active]
+    for data in targets:
+        if not same_process(data.get("pid"), data.get("process_created")):
+            continue
+        try:
+            proc = psutil.Process(data["pid"])
+            pids.add(proc.pid)
+            for child in proc.children(recursive=True):
+                pids.add(child.pid)
+        except psutil.Error:
+            continue
+    return pids
 
 
 @contextlib.contextmanager
@@ -382,16 +731,36 @@ def operation_lock(job: Job):
 
 @contextlib.contextmanager
 def text_maintenance(job: Job):
-    from .model_switch import admission, affects_text, require_agent_idle
+    from .model_switch import (
+        admission,
+        affected_instance_ids,
+        affects_text,
+        gpu_scope,
+        require_agent_idle,
+    )
 
+    kind = job.record["kind"]
+    payload = job.payload
     # Recheck at execution time too: automatic creative loads can spend a long
     # time downloading before they reach the GPU lifecycle worker.
     with admission():
-        if affects_text(job.record["kind"], job.payload) and not (
-            job.record["kind"] == "stop_model" and job.payload.get("force")
+        affected_ids, is_global = affected_instance_ids(kind, payload)
+        if (kind in {"start_model", "stop_model"} or affects_text(kind, payload)) and not (
+            kind == "stop_model" and payload.get("force")
         ):
-            require_agent_idle()
-        db.put("engine", "maintenance", {"job_id": job.id, "kind": job.record["kind"]})
+            require_agent_idle(instance_ids=None if is_global else affected_ids)
+        scope_uuids = list(gpu_scope(kind, payload))
+        db.put(
+            "engine",
+            "maintenance",
+            {
+                "job_id": job.id,
+                "kind": kind,
+                "gpu_uuids": scope_uuids,
+                "instance_ids": affected_ids,
+                "global": is_global,
+            },
+        )
     try:
         yield
     finally:
@@ -405,8 +774,13 @@ def maintenance(job: Job):
         yield
 
 
-def active_requests() -> int:
+def active_requests(model: str | None = None) -> int:
     with db.connect() as conn:
+        if model:
+            return conn.execute(
+                "SELECT count(*) FROM requests WHERE status IS NULL AND model=?",
+                (model,),
+            ).fetchone()[0]
         return conn.execute("SELECT count(*) FROM requests WHERE status IS NULL").fetchone()[0]
 
 
@@ -419,10 +793,10 @@ def _driver_supports_disable_perf_boost(version: str | None) -> bool:
     return len(parts) == 3 and parts >= (580, 105, 8)
 
 
-def drain(job: Job, timeout: float = 1800):
+def drain(job: Job, timeout: float = 1800, *, model: str | None = None):
     deadline = time.monotonic() + timeout
-    while active_requests():
-        job.update("waiting_for_requests", active_requests=active_requests())
+    while active_requests(model=model):
+        job.update("waiting_for_requests", active_requests=active_requests(model=model))
         if time.monotonic() > deadline:
             raise RuntimeError(
                 "Requests are still running; stop generation before switching models"
@@ -632,10 +1006,10 @@ def preflight_profile(
         parsed = json.loads(marker)
     except ValueError:
         return {"supported": False, "reason": "preflight_malformed"}
-    return _adjust_preflight_for_owned_engine({"supported": True, **parsed})
+    return _adjust_preflight_for_owned_engine({"supported": True, **parsed}, gpu_uuids=gpu_uuids)
 
 
-def _adjust_preflight_for_owned_engine(result: dict) -> dict:
+def _adjust_preflight_for_owned_engine(result: dict, gpu_uuids: list[str] | None = None) -> dict:
     """Do not flag Studio's own running vLLM workers as foreign GPU occupiers."""
     admission = result.get("admission")
     hardware = result.get("hardware")
@@ -644,7 +1018,10 @@ def _adjust_preflight_for_owned_engine(result: dict) -> dict:
     issues = admission.get("issues")
     if not isinstance(issues, list):
         return result
-    owned = owned_pids()
+    try:
+        owned = owned_pids(gpu_uuids=gpu_uuids) if gpu_uuids is not None else owned_pids()
+    except TypeError:
+        owned = owned_pids()
     if not owned:
         return result
     gpu_pids: set[int] = set()
@@ -848,10 +1225,13 @@ def command_preview(profile: dict) -> str:
     return shlex.join(build_argv(profile, runtime, 8000, None))
 
 
-def stop(job: Job, force: bool = False):
-    data = private_state()
+def _stop_single(job: Job, data: dict, force: bool = False):
+    if not isinstance(data, dict) or not data:
+        return
+    iid = instance_id_of(data)
+    alias = (data.get("profile") or {}).get("served_model_name")
     if not force:
-        drain(job)
+        drain(job, model=alias)
     if data.get("pid"):
         from .lifecycle import patch_instance
 
@@ -879,11 +1259,24 @@ def stop(job: Job, force: bool = False):
             timeout=120,
             check=False,
         )
-        if stopped.returncode and not (
-            stopped.returncode == 5
-            and not same_process(data.get("pid"), data.get("process_created"))
-        ):
-            raise RuntimeError(stopped.stderr.decode(errors="replace"))
+        if stopped.returncode:
+            stderr_bytes = stopped.stderr or b""
+            stderr_lower = stderr_bytes.decode(errors="replace").lower()
+            proc_dead = not same_process(data.get("pid"), data.get("process_created"))
+            bus_unavailable = (
+                "failed to connect to bus" in stderr_lower
+                or "no medium found" in stderr_lower
+                or "not been booted with systemd" in stderr_lower
+            )
+            if proc_dead and (stopped.returncode == 5 or bus_unavailable):
+                logger.warning(
+                    "Ignoring stale systemd_user stop error for dead pid %s (%s): %s",
+                    data.get("pid"),
+                    data.get("systemd_unit"),
+                    stderr_bytes.decode(errors="replace").strip(),
+                )
+            else:
+                raise RuntimeError(stderr_bytes.decode(errors="replace"))
     elif data.get("pid") and not data.get("systemd_unit"):
         pgid = int(data["pid"])
         main_alive = same_process(pgid, data.get("process_created"))
@@ -919,16 +1312,86 @@ def stop(job: Job, force: bool = False):
                 else:
                     with contextlib.suppress(ProcessLookupError, PermissionError):
                         os.killpg(pgid, signal.SIGKILL)
-    db.put(
-        "engine",
-        "active",
-        {
+    if iid:
+        db.delete("engine_instances", iid)
+    active = db.get("engine", "active")
+    if isinstance(active, dict) and (
+        (iid and instance_id_of(active) == iid)
+        or (data.get("pid") and active.get("pid") == data.get("pid"))
+        or (data.get("systemd_unit") and active.get("systemd_unit") == data.get("systemd_unit"))
+    ):
+        db.put(
+            "engine",
+            "active",
+            {
+                "state": "stopped",
+                "phase": "stopped",
+                "last_profile_id": data.get("profile_id"),
+                "profile_id": data.get("profile_id"),
+                "profile": data.get("profile"),
+            },
+        )
+
+
+def stop(
+    job: Job,
+    force: bool = False,
+    *,
+    instance_id: str | None = None,
+    profile_id: str | None = None,
+    stop_all: bool = False,
+):
+    targets: list[dict] = []
+    if instance_id or profile_id:
+        match = find_instance(instance_id=instance_id, profile_id=profile_id)
+        if match:
+            targets = [match]
+        else:
+            active = private_state()
+            if (
+                (instance_id and instance_id_of(active) == instance_id)
+                or (profile_id and active.get("profile_id") == profile_id)
+            ):
+                targets = [active]
+    else:
+        targets = list_instances()
+        active = private_state()
+        if active and not any(instance_id_of(t) == instance_id_of(active) for t in targets):
+            if active.get("pid") or active.get("systemd_unit") or _is_active_state(active):
+                targets.append(active)
+    if not targets:
+        if not (instance_id or profile_id):
+            if not force:
+                drain(job)
+            data = private_state()
+            db.put(
+                "engine",
+                "active",
+                {
+                    "state": "stopped",
+                    "phase": "stopped",
+                    "last_profile_id": data.get("profile_id"),
+                    "profile_id": data.get("profile_id"),
+                    "profile": data.get("profile"),
+                },
+            )
+        return
+    last_stopped = targets[-1]
+    for target in targets:
+        _stop_single(job, target, force=force)
+    if stop_all or not (instance_id or profile_id):
+        for rem in db.all_records("engine_instances"):
+            rid = instance_id_of(rem)
+            if rid:
+                db.delete("engine_instances", rid)
+    sync_primary_active(
+        fallback_state={
             "state": "stopped",
             "phase": "stopped",
-            "last_profile_id": data.get("profile_id"),
-            "profile_id": data.get("profile_id"),
-            "profile": data.get("profile"),
-        },
+            "last_profile_id": last_stopped.get("profile_id"),
+            "profile_id": last_stopped.get("profile_id"),
+            "profile": last_stopped.get("profile"),
+        }
     )
 
 
@@ -1061,16 +1524,44 @@ def start(job: Job, profile_id: str):
     from .creative.services import release_overlapping
 
     release_overlapping(job, profile["gpu_uuids"])
-    current = private_state()
-    if current.get("state") == "ready" and current.get("identity") == identity(profile):
-        return {"already_running": True, "profile_id": profile_id}
-    logfile = state_root() / "logs" / "engine.log"
-    stop(job)
-    archive_engine_log(
-        logfile,
-        current.get("launch_id") or current.get("job_id"),
-        current.get("api_key"),
-    )
+    prof_identity = identity(profile)
+    for existing in ready_instances():
+        if existing.get("identity") == prof_identity:
+            return {
+                "already_running": True,
+                "profile_id": profile_id,
+                "instance_id": instance_id_of(existing),
+                "port": existing.get("port"),
+            }
+
+    conflicts = overlapping_instances(profile["gpu_uuids"], profile_id=profile_id)
+    conflict_ids = {instance_id_of(c) for c in conflicts}
+    served_name = profile.get("served_model_name")
+    for peer in running_instances():
+        if instance_id_of(peer) in conflict_ids:
+            continue
+        peer_alias = (peer.get("profile") or {}).get("served_model_name")
+        if served_name and peer_alias == served_name:
+            raise ValueError(
+                f"模型服务名「{served_name}」已被另一组显卡上运行中的模型占用，请在启动预设中修改「服务名称」后再并行双开 / "
+                f"Served model name '{served_name}' is already in use by another running instance; change served_model_name in the profile to run concurrently."
+            )
+
+    logs_dir = state_root() / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    legacy_log = logs_dir / "engine.log"
+    for conf in conflicts:
+        cid = instance_id_of(conf)
+        conf_log = instance_log_path(conf)
+        _stop_single(job, conf, force=False)
+        if conf_log == legacy_log:
+            archive_engine_log(
+                legacy_log,
+                conf.get("launch_id") or conf.get("job_id"),
+                conf.get("api_key"),
+            )
+    sync_primary_active()
+
     job.check_cancelled()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -1083,25 +1574,36 @@ def start(job: Job, profile_id: str):
     command = build_argv(profile, runtime, port, key)
 
     ensure_saved(profile["gpu_uuids"])
+    safe_job_id = re.sub(r"[^a-zA-Z0-9_-]", "_", job.id)
+    logfile = logs_dir / f"engine-{safe_job_id}.log"
     try:
         logfile.write_text("")
+        # Keep legacy engine.log pointing to the latest launch log for tools/scripts.
+        with contextlib.suppress(OSError):
+            if legacy_log.is_symlink() or legacy_log.is_file():
+                legacy_log.unlink()
+            legacy_log.symlink_to(logfile.name)
         ownership = launch(command, runtime, profile, logfile)
         data = {
+            "instance_id": job.id,
             "state": "loading",
             "phase": "loading_weights",
             "launch_id": job.id,
             "job_id": job.id,
+            "log_file": logfile.name,
             **ownership,
             "port": port,
             "api_key": key,
             "profile_id": profile_id,
             "profile": profile,
-            "identity": identity(profile),
+            "identity": prof_identity,
             "started_at": time.time(),
             "last_request_at": time.time(),
             "runtime_id": runtime["id"],
         }
-        db.put("engine", "active", data)
+        db.put("engine_instances", job.id, data)
+        # Preserve an already-ready peer as primary engine/active while the new instance loads.
+        sync_primary_active(preferred=data if not ready_instances() else None)
         deadline = time.monotonic() + 1800
         fatal_seen_at: float | None = None
         last_log_size = -1
@@ -1131,7 +1633,7 @@ def start(job: Job, profile_id: str):
                         "Engine startup stalled with no log output for 10 minutes.\n"
                         + engine_failure_message(logfile, key)
                     )
-                current_progress = private_state()
+                current_progress = db.get("engine_instances", job.id) or data
                 progress = log_progress(tail, current_progress)
                 if stalled_seconds >= 300:
                     mins = int(stalled_seconds // 60)
@@ -1139,7 +1641,6 @@ def start(job: Job, profile_id: str):
                         f"已连续 {mins} 分钟无新启动日志，可能已卡住（可查看完整日志或取消重试） / "
                         f"No new startup logs for {mins} min — startup may be stalled"
                     )
-                progress = log_progress(tail, current_progress)
                 if any(current_progress.get(k) != v for k, v in progress.items()):
                     patch_instance(data, {**progress, "progress_updated_at": time.time()})
                 job.update(
@@ -1167,7 +1668,7 @@ def start(job: Job, profile_id: str):
                     if accel_info is None:
                         time.sleep(0.6)
                         accel_info = read_acceleration(data, client)
-                    latest_state = private_state()
+                    latest_state = db.get("engine_instances", job.id) or data
                     patch_target = (
                         latest_state
                         if latest_state.get("launch_id") == data["launch_id"]
@@ -1175,7 +1676,7 @@ def start(job: Job, profile_id: str):
                         and latest_state.get("state") in {"loading", "ready"}
                         else data
                     )
-                    patch_instance(
+                    updated = patch_instance(
                         patch_target,
                         {
                             "state": "ready",
@@ -1188,27 +1689,34 @@ def start(job: Job, profile_id: str):
                             "onecat_status": onecat_info,
                         },
                     )
+                    sync_primary_active(preferred=updated or patch_target)
                     job.update("ready", 100)
-                    return {"profile_id": profile_id, "port": port}
+                    return {"profile_id": profile_id, "port": port, "instance_id": job.id}
                 time.sleep(1)
         raise RuntimeError("Engine did not become ready within 30 minutes")
     except BaseException as error:
-        stop(job, force=True)
-        archive_engine_log(logfile, job.id, key)
-        db.patch(
-            "engine",
-            "active",
-            {
-                "state": "stopped" if isinstance(error, Cancelled) else "failed",
-                "phase": "stopped" if isinstance(error, Cancelled) else "failed",
-                "profile_id": profile_id,
-                "profile": profile,
-                "job_id": job.id,
-                "error": None
-                if isinstance(error, Cancelled)
-                else redact_log(str(error), key)[-2900:],
-            },
-        )
+        stop(job, force=True, instance_id=job.id)
+        if logfile.is_file():
+            with contextlib.suppress(OSError):
+                logfile.write_text(redact_log(logfile.read_text(errors="replace"), key))
+                logfile.chmod(0o600)
+        # Only surface failure on legacy engine/active when no peer instance remains running.
+        if not running_instances():
+            db.put(
+                "engine",
+                "active",
+                {
+                    "state": "stopped" if isinstance(error, Cancelled) else "failed",
+                    "phase": "stopped" if isinstance(error, Cancelled) else "failed",
+                    "profile_id": profile_id,
+                    "profile": profile,
+                    "job_id": job.id,
+                    "log_file": logfile.name,
+                    "error": None
+                    if isinstance(error, Cancelled)
+                    else redact_log(str(error), key)[-2900:],
+                },
+            )
         raise
 
 

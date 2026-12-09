@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { Popover } from "radix-ui";
-import { ArrowUpRight, Check, ChevronDown, Library, LoaderCircle, Search, SlidersHorizontal } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, Library, LoaderCircle, Search, SlidersHorizontal, Square } from "lucide-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useModelDialogTransition } from "./model-card-transition";
 import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
 import { ACTION_CANCELLED, ErrorNotice, Modal, useText, jobLabel } from "./common";
-import { api, mutation, refreshData, useQuery, type Engine, type Job, type Profile, type Model, type Runtime } from "./api";
+import { api, mutation, refreshData, useQuery, type Engine, type GPU, type Job, type Profile, type Model, type Runtime } from "./api";
 import { ModelPublisherAvatar } from "./model-card";
 import { modelLabel, modelPublisher } from "./model-label";
 import { newProfile, ProfileEditor } from "./models-page";
+import { readyInstancesOf, resolveActiveInstance, useSelectedModelAlias } from "./selected-model";
 import { useVramGuardedLaunch } from "./vram-clear";
 import "./styles/model-controls.css";
 
@@ -105,13 +106,16 @@ export function ThinkingToggle({ value, effort, onChange, support, disabled }: {
 }
 type Choice = { id: string; name: string; active: boolean; can_load: boolean; reason?: string;
   repo_id?: string | null; source?: string | null;
+  running_instance_id?: string | null; running_profile_id?: string | null; running_served_model_name?: string | null;
   default_profile_id?: string; profiles: { id: string; name: string }[] };
 export function ModelPicker({ agent = false, compact = false, disabled = false, opened, onOpenChange }: { agent?: boolean; compact?: boolean; disabled?: boolean; opened?: boolean; onOpenChange?: (open: boolean) => void }) {
   const t = useText();
+  const [selectedAlias, setSelectedAlias] = useSelectedModelAlias();
   const [localOpen, setLocalOpen] = useState(false), [search, setSearch] = useState("");
   const open = opened ?? localOpen;
   const setOpen = onOpenChange || setLocalOpen;
   const [error, setError] = useState(""), [pending, setPending] = useState(false);
+  const [stoppingId, setStoppingId] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string>();
   const [editor, setEditor] = useState<{ modelId: string; initial: Profile; profiles: Profile[] }>();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -131,21 +135,35 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
   const [requested, setRequested] = useState<string>();
   const submitting = useRef(false);
   const { data: engine, error: engineError } = useQuery<Engine>("/api/inference/status");
+  const { data: gpuInfo } = useQuery<{ gpus: GPU[] }>(open ? "/api/gpu" : null);
   const { data, error: loadError, refresh: refreshChoices } = useQuery<{ items: Choice[] }>(open ? `/api/inference/models?agent=${agent}` : null);
   const { data: prefetchedProfiles } = useQuery<{ items: Profile[] }>(open ? "/api/profiles" : null);
   const { data: prefetchedModels } = useQuery<{ items: Model[] }>(open ? "/api/models/list" : null);
   const { data: prefetchedRuntimes } = useQuery<{ items: Runtime[] }>(open ? "/api/runtimes" : null);
   const { data: jobs, error: jobError } = useQuery<{ items: Job[] }>(open && jobId ? "/api/jobs" : null, 1000);
+  const readyInstances = readyInstancesOf(engine, agent);
+  const allReadyInstances = readyInstancesOf(engine, false);
+  const activeInstance = resolveActiveInstance(engine, selectedAlias, agent) || resolveActiveInstance(engine, selectedAlias, false);
+  const displayProfile = activeInstance?.profile || engine?.profile;
+  const displayModel = activeInstance?.model || engine?.model;
   useEffect(() => {
     if (open && !engineError) refreshChoices();
-  }, [open, engine?.profile_id, engine?.state, engine?.profile?.tool_calling, engineError, refreshChoices]);
+  }, [open, engine?.profile_id, engine?.state, engine?.ready_count, engine?.profile?.tool_calling, engineError, refreshChoices]);
   const job = jobs?.items.find(item => item.id === jobId);
   const applying = pending || (!!jobId && (!job || !["completed", "failed", "cancelled"].includes(job.state)));
-  const publisher = modelPublisher(engine?.model?.repo_id || engine?.profile?.catalog_id);
+  const publisher = modelPublisher(displayModel?.repo_id || displayProfile?.catalog_id);
   const matches = (choice: Choice) => `${choice.name} ${choice.repo_id || ""}`.toLocaleLowerCase().includes(search.toLocaleLowerCase());
-  const inUse = (choice: Choice) => !engineError && engine?.state === "ready"
-    && choice.profiles.some(profile => profile.id === engine.profile_id)
-    && (!agent || !!engine.profile?.tool_calling);
+  const isSelectedRunning = (choice: Choice) => !engineError && !!activeInstance
+    && (choice.running_instance_id === activeInstance.instance_id
+      || choice.profiles.some(profile => profile.id === activeInstance.profile_id))
+    && (!agent || !!activeInstance.profile?.tool_calling);
+  const isRunningPeer = (choice: Choice) => !engineError && !!choice.active && !isSelectedRunning(choice);
+  const gpuIndexMap = new Map((gpuInfo?.gpus || []).map(g => [g.uuid, g.index]));
+  const formatGpuList = (uuids?: string[]) => {
+    if (!uuids?.length) return "";
+    const indices = uuids.map(u => gpuIndexMap.get(u)).filter((n): n is number => n != null).sort((a, b) => a - b);
+    return indices.length ? `GPU ${indices.join(",")}` : `${uuids.length} GPU`;
+  };
   const visibleChoices = data?.items.filter(matches);
   const choicesRef = useRef<HTMLDivElement>(null);
   const [searchHeight, setSearchHeight] = useState(0);
@@ -156,7 +174,12 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
   const { runWithVramCheck, vramModal } = useVramGuardedLaunch();
   async function load(choice: Choice) {
     if (submitting.current || applying || engineError || loadError) return;
-    if (inUse(choice)) { dismiss(); return; }
+    if (choice.active && choice.running_served_model_name) {
+      setSelectedAlias(choice.running_served_model_name);
+      dismiss();
+      return;
+    }
+    if (isSelectedRunning(choice)) { dismiss(); return; }
     submitting.current = true; setPending(true); setRequested(choice.id); setError(""); setJobId(undefined);
     try {
       const result = await runWithVramCheck(() =>
@@ -168,6 +191,19 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
       }
     } catch (e) { setError((e as Error).message); }
     finally { submitting.current = false; setPending(false); }
+  }
+  async function stopInstance(instanceId: string) {
+    if (stoppingId) return;
+    setStoppingId(instanceId);
+    setError("");
+    try {
+      await mutation("/api/inference/unload", { instance_id: instanceId });
+      refreshData();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setStoppingId(null);
+    }
   }
   async function adjust(choice: Choice, button: HTMLButtonElement) {
     if (submitting.current || applying) return;
@@ -185,7 +221,7 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
         if (!model) throw new Error(t("模型不存在", "Model not found"));
         initial = model.catalog_id && choice.can_load
           ? await mutation<Profile>(`/api/models/${model.id}/default-profile`)
-          : newProfile(model, engine?.profile?.runtime_id || runtimes.items[0]?.id || "");
+          : newProfile(model, displayProfile?.runtime_id || runtimes.items[0]?.id || "");
       }
       if (button.isConnected) {
         adjustButton.current = button;
@@ -199,13 +235,78 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
       aria-label={t("选择已下载模型", "Choose downloaded model")} disabled={disabled}
       onClick={() => { setOpen(true); setError(""); }}>
       {!compact && <span className="oc-header-model-avatar" aria-hidden="true">
-        <ModelPublisherAvatar repo={engine?.profile?.catalog_id || (engine?.model?.source === "modelscope" ? engine.model.repo_id : null)} />
-        <span className={"oc-status-dot" + (!engineError && engine?.state === "ready" ? " ready" : "")} />
+        <ModelPublisherAvatar repo={displayProfile?.catalog_id || (displayModel?.source === "modelscope" ? displayModel.repo_id : null)} />
+        <span className={"oc-status-dot" + (!engineError && !!activeInstance ? " ready" : "")} />
       </span>}
-      <span>{engine?.profile ? modelLabel(engine.model?.name || engine.profile) : t("选择模型", "Select model")}</span>
-      {publisher && <small className="oc-model-publisher-tag" title={engine?.model?.repo_id || engine?.profile?.catalog_id || ""}>{publisher}</small>}
+      <span>{displayProfile ? modelLabel(displayModel?.name || displayProfile) : t("选择模型", "Select model")}</span>
+      {allReadyInstances.length >= 2 && (
+        <small className="oc-model-publisher-tag" title={t(`当前共 ${allReadyInstances.length} 个模型并行运行中`, `${allReadyInstances.length} models running concurrently`)}>
+          {t(`${allReadyInstances.length} 个运行中`, `${allReadyInstances.length} live`)}
+        </small>
+      )}
+      {publisher && allReadyInstances.length < 2 && <small className="oc-model-publisher-tag" title={displayModel?.repo_id || displayProfile?.catalog_id || ""}>{publisher}</small>}
       <ChevronDown size={14} /></button>
     {open && <Modal open onOpenChange={next => { if (!next && !editor) dismiss(); }} returnFocusRef={trigger} title={t("选择模型", "Select model")}>
+      {allReadyInstances.length >= 1 && (
+        <div className="oc-running-instances-box" style={{ marginBottom: 12 }}>
+          <div style={{ fontSize: 12, fontWeight: 600, opacity: 0.72, marginBottom: 6 }}>
+            {t(`正在运行（${allReadyInstances.length}）· 点击即可秒切`, `Running (${allReadyInstances.length}) · Click to switch instantly`)}
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {allReadyInstances.map((inst) => {
+              const alias = inst.profile?.served_model_name || "";
+              const isCurrent = activeInstance?.instance_id === inst.instance_id;
+              const disabledForAgent = agent && !inst.profile?.tool_calling;
+              const gpuTag = formatGpuList(inst.profile?.gpu_uuids);
+              return (
+                <div
+                  key={inst.instance_id}
+                  className="oc-model-choice"
+                  data-active={isCurrent || undefined}
+                  style={{ padding: "8px 10px" }}
+                >
+                  <ModelPublisherAvatar repo={inst.profile?.catalog_id || (inst.model?.source === "modelscope" ? inst.model.repo_id : null)} />
+                  <div className="oc-model-choice-name">
+                    <strong title={alias}>{modelLabel(inst.model?.name || inst.profile || alias)}</strong>
+                    <div className="oc-model-choice-source">
+                      <span>{alias}</span>
+                      {gpuTag && <span>{gpuTag}</span>}
+                      {disabledForAgent && <span>{t("未启用工具调用", "No tool calling")}</span>}
+                    </div>
+                  </div>
+                  <div className="oc-model-choice-actions">
+                    {isCurrent ? (
+                      <span className="oc-model-in-use"><Check size={14} aria-hidden="true" />{t("当前", "Active")}</span>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={disabledForAgent}
+                        onClick={() => {
+                          setSelectedAlias(alias);
+                          dismiss();
+                        }}
+                      >
+                        {t("切换", "Switch")}
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={t("停止此模型", "Stop this model")}
+                      title={t("停止此模型", "Stop this model")}
+                      disabled={stoppingId === inst.instance_id}
+                      onClick={() => void stopInstance(inst.instance_id)}
+                    >
+                      {stoppingId === inst.instance_id ? <LoaderCircle size={14} className="animate-spin" /> : <Square size={14} />}
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
       <div ref={setDetail} className="oc-model-search"><Search size={16} /><Input aria-label={t("搜索已下载模型", "Search downloaded models")} placeholder={t("搜索模型…", "Search models…")} value={search} onChange={e => changeSearch(e.target.value)} /></div>
       <ErrorNotice error={error || loadError || engineError || jobError || job?.error || ""} />
       {jobId && <div className="oc-model-job" role="status">{applying && <LoaderCircle size={16} className="animate-spin" />}
@@ -215,12 +316,13 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
       <div ref={choicesRef} className="oc-model-choices"
         style={search && searchHeight ? { minHeight: `min(${searchHeight}px, 44dvh)` } : undefined}>
         {visibleChoices?.map(choice => {
-          const active = inUse(choice);
+          const active = isSelectedRunning(choice);
+          const peer = isRunningPeer(choice);
           const starting = applying && requested === choice.id;
           const [name, quantization] = modelLabel(choice.name).split(" · ");
           const publisherName = modelPublisher(choice.repo_id);
-          return <div key={choice.id} className="oc-model-choice" data-active={active || undefined} data-loading={starting || undefined}>
-            <ModelPublisherAvatar repo={choice.source === "modelscope" ? choice.repo_id : active ? engine?.profile?.catalog_id : null} />
+          return <div key={choice.id} className="oc-model-choice" data-active={active || peer || undefined} data-loading={starting || undefined}>
+            <ModelPublisherAvatar repo={choice.source === "modelscope" ? choice.repo_id : active ? displayProfile?.catalog_id : null} />
             <div className="oc-model-choice-name">
               <strong title={choice.name}>{name}</strong>
               <div className="oc-model-choice-source">
@@ -231,11 +333,14 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
             </div>
             <div className="oc-model-choice-actions">
               {active ? <span className="oc-model-in-use"><Check size={14} aria-hidden="true" />{t("使用中", "In use")}</span>
+                : peer ? <Button size="sm" variant="outline" onClick={() => void load(choice)}>
+                  {t("切换", "Switch")}
+                </Button>
                 : <Button size="sm" variant="outline" disabled={!choice.can_load || applying || !!engineError || !!loadError} onClick={() => void load(choice)}>
                   {starting ? <LoaderCircle size={14} className="animate-spin" aria-label={t("正在启动", "Starting")} /> : t("使用", "Use")}
                 </Button>}
               <Button size="sm" variant="ghost" className="oc-model-adjust" aria-label={t("调整", "Adjust") + " · " + name}
-                title={t("调整", "Adjust")} disabled={applying} onClick={event => void adjust(choice, event.currentTarget)}><SlidersHorizontal size={16} /></Button>
+                title={t("调整（选卡双开）", "Adjust / Select GPUs")} disabled={applying} onClick={event => void adjust(choice, event.currentTarget)}><SlidersHorizontal size={16} /></Button>
             </div>
             {!choice.can_load && choice.reason && <small className="oc-model-choice-reason">{t(choice.reason.split(" / ")[0], choice.reason.split(" / ")[1] || choice.reason)}</small>}
           </div>;
@@ -248,7 +353,7 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
         event.preventDefault();
         manageAfterClose.current = true;
         dismiss();
-      }}><Library size={15} />{t("管理模型", "Manage models")}<ArrowUpRight size={13} /></Link></Button></div>
+      }}><Library size={15} />{t("管理模型 / 双开配置", "Manage models / Dual-run")}<ArrowUpRight size={13} /></Link></Button></div>
       {editor && <ProfileEditor key={editor.initial.id || editor.modelId} initial={editor.initial} modelId={editor.modelId} agent={agent}
         returnFocusRef={adjustButton} transitionRef={setEditorDetail} savedProfiles={editor.profiles} onChooseProfile={initial => setEditor({ ...editor, initial })}
         onLaunch={result => { setJobId(result.id); refreshData(); }} onClose={dismissEditor} />}

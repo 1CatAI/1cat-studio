@@ -160,7 +160,14 @@ def prepare(project: dict, task: dict) -> tuple[list[str], dict[str, str], str, 
         if not raw_ctx:
             from .. import engine
 
-            raw_ctx = (engine.private_state().get("profile") or {}).get("max_model_len")
+            inst = (
+                engine.find_instance(
+                    instance_id=task.get("engine_instance"),
+                    model=task.get("model"),
+                )
+                or engine.private_state()
+            )
+            raw_ctx = (inst.get("profile") or {}).get("max_model_len")
         context_window = int(raw_ctx or 32768)
         base_url = _studio_internal_base_url()
 

@@ -250,10 +250,14 @@ def profile_identity(profile: dict) -> dict | None:
 
 
 def choices(agent: bool = False) -> dict:
+    from . import engine
     from .catalog import launch_defaults
 
     state = db.get("engine", "active", {})
-    active_profile = state.get("profile") or {}
+    ready_list = engine.ready_instances()
+    if not ready_list and state.get("state") == "ready":
+        ready_list = [state]
+    active_profile_ids = {i.get("profile_id") for i in ready_list if i.get("profile_id")}
     profiles = db.all_records("profiles")
     items = []
     for model in db.all_records("models"):
@@ -270,10 +274,21 @@ def choices(agent: bool = False) -> dict:
         matching.sort(
             key=lambda p: (
                 p["id"] != model.get("default_profile_id"),
+                p["id"] not in active_profile_ids,
                 p["id"] != state.get("profile_id"),
                 p.get("source") != "catalog-default",
                 p["name"],
             )
+        )
+        running_match = next(
+            (
+                inst
+                for inst in ready_list
+                if (inst.get("profile") or {}).get("model_path")
+                and Path(inst["profile"]["model_path"]).expanduser().resolve() == path
+                and (not agent or (inst.get("profile") or {}).get("tool_calling"))
+            ),
+            None,
         )
         reason = None
         can_default = False
@@ -315,10 +330,13 @@ def choices(agent: bool = False) -> dict:
                 **identity(model),
                 "default_profile_id": model.get("default_profile_id"),
                 "bytes": model.get("bytes"),
-                "active": bool(
-                    active_profile.get("model_path")
-                    and Path(active_profile["model_path"]).expanduser().resolve() == path
-                    and (not agent or active_profile.get("tool_calling"))
+                "active": bool(running_match),
+                "running_instance_id": engine.instance_id_of(running_match) if running_match else None,
+                "running_profile_id": running_match.get("profile_id") if running_match else None,
+                "running_served_model_name": (
+                    (running_match.get("profile") or {}).get("served_model_name")
+                    if running_match
+                    else None
                 ),
                 "profiles": [{"id": p["id"], "name": p["name"]} for p in matching],
                 "can_load": bool(matching or can_default),

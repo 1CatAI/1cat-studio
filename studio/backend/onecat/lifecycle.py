@@ -94,47 +94,65 @@ def healthy(data: dict, client=None) -> bool:
 
 def patch_instance(data: dict, patch: dict) -> dict | None:
     """A late health response from an old launch must never change a new launch."""
+    iid = data.get("instance_id") or data.get("launch_id") or data.get("job_id")
+    identity_keys = ("launch_id", "pid", "process_created", "profile_id", "state")
     with db.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        updated = None
+        if iid:
+            inst_row = conn.execute(
+                "SELECT data FROM records WHERE bucket='engine_instances' AND id=?",
+                (iid,),
+            ).fetchone()
+            if inst_row:
+                current = json.loads(inst_row[0])
+                if not any(current.get(k) != data.get(k) for k in identity_keys):
+                    current.update(patch)
+                    conn.execute(
+                        "UPDATE records SET data=?,updated=? WHERE bucket='engine_instances' AND id=?",
+                        (json.dumps(current), time.time(), iid),
+                    )
+                    updated = current
         row = conn.execute(
             "SELECT data FROM records WHERE bucket='engine' AND id='active'"
         ).fetchone()
-        if not row:
-            return None
-        current = json.loads(row[0])
-        identity = ("launch_id", "pid", "process_created", "profile_id", "state")
-        if any(current.get(k) != data.get(k) for k in identity):
-            return None
-        current.update(patch)
-        conn.execute(
-            "UPDATE records SET data=?,updated=? WHERE bucket='engine' AND id='active'",
-            (json.dumps(current), time.time()),
-        )
-        return current
+        if row:
+            active = json.loads(row[0])
+            if not any(active.get(k) != data.get(k) for k in identity_keys):
+                active.update(patch)
+                conn.execute(
+                    "UPDATE records SET data=?,updated=? WHERE bucket='engine' AND id='active'",
+                    (json.dumps(active), time.time()),
+                )
+                if updated is None:
+                    updated = active
+        return updated
 
 
-def reconcile_owned():
+def _reconcile_one(data: dict) -> bool:
     from . import engine
-    from .config import state_root
 
-    data = engine.private_state()
     if data.get("state") not in {"loading", "ready", "unavailable"} or not data.get("pid"):
-        return
+        return False
     job = db.get("jobs", data.get("job_id", ""), {})
     if job.get("cancel_requested") or data.get("state") == "stopping":
-        return
+        return False
     alive = same_process(data["pid"], data.get("process_created"))
     if not alive:
+        crash_msg, crash_detail = engine.diagnose_unexpected_exit(data)
         patch_instance(
             data,
             {
                 "state": "failed",
                 "phase": "failed",
                 "pid": None,
-                "error": "Engine process exited; inspect the startup log and retry",
+                "error": crash_msg or "Engine process exited; inspect the startup log and retry",
+                "crashed_at": time.time(),
+                "crash_kind": crash_detail.get("kind"),
+                "crash_detail": crash_detail,
             },
         )
-        return
+        return True
     if healthy(data):
         if patch_instance(
             data,
@@ -161,16 +179,26 @@ def reconcile_owned():
                         "progress": 100,
                         "finished_at": time.time(),
                         "error": None,
-                        "result": {"recovered": True, "profile_id": data.get("profile_id")},
+                        "result": {
+                            "recovered": True,
+                            "profile_id": data.get("profile_id"),
+                            "instance_id": engine.instance_id_of(data),
+                        },
                     },
                 )
-        return
+            return True
+        return False
     if data.get("state") in {"ready", "unavailable"}:
         # One transient health timeout does not declare a live engine dead.
         # Under heavy prefill/concurrent load, give a live serving process more grace
         # so Studio does not falsely flip it back to "checking_service" / 503.
         failures = data.get("health_failures", 0) + 1
-        threshold = 6 if data.get("state") == "ready" and engine.active_requests() > 0 else 3
+        alias = (data.get("profile") or {}).get("served_model_name")
+        threshold = (
+            6
+            if data.get("state") == "ready" and engine.active_requests(model=alias) > 0
+            else 3
+        )
         patch_instance(
             data,
             {
@@ -182,8 +210,10 @@ def reconcile_owned():
                 ),
             },
         )
+        return failures >= threshold
     else:
-        progress = log_progress(engine.read_log_tail(state_root() / "logs" / "engine.log"), data)
+        log_path = engine.instance_log_path(data)
+        progress = log_progress(engine.read_log_tail(log_path), data)
         if any(data.get(k) != v for k, v in progress.items()):
             patch_instance(data, {**progress, "progress_updated_at": time.time()})
         if job.get("state") in TERMINAL:
@@ -191,3 +221,21 @@ def reconcile_owned():
             patch_instance(
                 data, {"recovery_note": "Startup worker exited; monitoring the owned engine"}
             )
+    return False
+
+
+def reconcile_owned():
+    from . import engine
+
+    instances = engine.list_instances()
+    if not instances:
+        active = engine.private_state()
+        if active.get("pid"):
+            _reconcile_one(active)
+        return
+    changed = False
+    for inst in instances:
+        if _reconcile_one(inst):
+            changed = True
+    if changed:
+        engine.sync_primary_active()

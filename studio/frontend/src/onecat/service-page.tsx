@@ -42,9 +42,11 @@ import {
   copyText,
   mutation,
   type Engine,
+  type GPU,
   type Job,
   type RequestHistory as History,
 } from "./api";
+import { readyInstancesOf, setSelectedModelAlias } from "./selected-model";
 import {
   Page,
   Field,
@@ -65,6 +67,22 @@ export function ServicePage() {
     "/api/inference/status",
     2000,
   );
+  const { data: gpuSnap } = useQuery<{ gpus: GPU[] }>("/api/gpu", 5000);
+  const allInstances = engine?.instances || [];
+  const readyInstances = readyInstancesOf(engine, false);
+  const [apiModelAlias, setApiModelAlias] = useState<string>("");
+  const activeApiInstance =
+    readyInstances.find((i) => i.profile?.served_model_name === apiModelAlias) ||
+    readyInstances[0];
+  const gpuIndexMap = new Map((gpuSnap?.gpus || []).map((g) => [g.uuid, g.index]));
+  const formatGpuTag = (uuids?: string[]) => {
+    if (!uuids?.length) return "";
+    const nums = uuids
+      .map((u) => gpuIndexMap.get(u))
+      .filter((n): n is number => n != null)
+      .sort((a, b) => a - b);
+    return nums.length ? `GPU ${nums.join(",")}` : `${uuids.length} GPU`;
+  };
   const { data: jobs } = useQuery<{ items: Job[] }>("/api/jobs", 10000);
   const [showPastFailures, setShowPastFailures] = useState(false);
   const [showLaunchHistory, setShowLaunchHistory] = useState(false);
@@ -246,26 +264,47 @@ export function ServicePage() {
                 {t("复制 API", "Copy API")}
               </Button>
             )}
-            <Button variant="outline" onClick={() => setLogName("engine")}>
+            {isReady && (
+              <Button variant="outline" asChild>
+                <Link to="/models">
+                  <Plus size={14} />
+                  {t("双开模型", "Dual-run")}
+                </Link>
+              </Button>
+            )}
+            <Button variant="outline" onClick={() => setLogName(engine?.log_name || "engine")}>
               <FileText size={14} />
               {t("日志", "Logs")}
             </Button>
             {engine?.actions?.force_stop ? (
               <Action
                 variant="outline"
-                run={() => mutation("/api/inference/unload", { force: true })}
+                run={() =>
+                  mutation("/api/inference/unload", {
+                    force: true,
+                    ...(allInstances.length > 1 ? { stop_all: true } : {}),
+                  })
+                }
               >
                 <Square size={14} />
-                {t("强制停止", "Force stop")}
+                {allInstances.length > 1
+                  ? t("强制停止全部", "Force stop all")
+                  : t("强制停止", "Force stop")}
               </Action>
             ) : (
               <Action
                 variant="outline"
-                disabled={!engine?.actions?.stop}
-                run={() => mutation("/api/inference/unload", {})}
+                disabled={!engine?.actions?.stop && allInstances.length === 0}
+                run={() =>
+                  mutation("/api/inference/unload", {
+                    ...(allInstances.length > 1 ? { stop_all: true } : {}),
+                  })
+                }
               >
                 <Square size={14} />
-                {t("停止模型", "Stop model")}
+                {allInstances.length > 1
+                  ? t("停止全部", "Stop all")
+                  : t("停止模型", "Stop model")}
               </Action>
             )}
           </div>
@@ -310,7 +349,7 @@ export function ServicePage() {
         )}
         <ErrorNotice error={engine?.hardware_recovery?.error} />
 
-        {isLoading && (
+        {(isLoading || Boolean(engine?.loading_instance)) && (
           <div className="oc-service-launch-tray">
             <LaunchProgress />
           </div>
@@ -370,6 +409,145 @@ export function ServicePage() {
           </div>
         )}
       </div>
+
+      {allInstances.length >= 2 && (
+        <div className="oc-panel" style={{ marginTop: 14 }}>
+          <div className="oc-row" style={{ marginBottom: 10 }}>
+            <div>
+              <h2 style={{ margin: 0 }}>
+                {t(`并行运行实例（${allInstances.length}）`, `Running instances (${allInstances.length})`)}
+              </h2>
+              <p className="oc-muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
+                {t(
+                  "同一 OpenAI 接口根据请求中的 model 字段自动路由到对应实例，互不干扰。",
+                  "A single OpenAI endpoint routes requests automatically by the model field.",
+                )}
+              </p>
+            </div>
+            <Button size="sm" variant="outline" asChild>
+              <Link to="/models">
+                <Plus size={14} />
+                {t("启动更多模型", "Launch another")}
+              </Link>
+            </Button>
+          </div>
+          <div style={{ display: "grid", gap: 10 }}>
+            {allInstances.map((inst) => {
+              const alias = inst.profile?.served_model_name || "";
+              const gpuTag = formatGpuTag(inst.profile?.gpu_uuids);
+              const instReady = inst.state === "ready";
+              const instLoading = inst.state === "loading";
+              const instKind = instReady ? "ready" : instLoading ? "loading" : "idle";
+              return (
+                <div
+                  key={inst.instance_id}
+                  className="oc-list-row"
+                  style={{
+                    padding: "12px 14px",
+                    borderRadius: 12,
+                    border: "1px solid var(--border)",
+                    alignItems: "center",
+                    gap: 12,
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <span className="oc-service-pill" data-state={instKind}>
+                        <span className="oc-service-dot" aria-hidden="true" />
+                        {instReady
+                          ? t("运行中", "Running")
+                          : jobLabel(inst.phase || inst.state, t)}
+                      </span>
+                      <strong>{inst.profile ? modelLabel(inst.model?.name || inst.profile) : alias}</strong>
+                    </div>
+                    <div className="oc-service-specs" style={{ marginTop: 6 }}>
+                      {alias && (
+                        <span className="oc-spec-chip">
+                          <Server size={12} aria-hidden="true" />
+                          <code>{alias}</code>
+                        </span>
+                      )}
+                      {gpuTag && (
+                        <span className="oc-spec-chip">
+                          <Cpu size={12} aria-hidden="true" />
+                          {gpuTag} · TP{inst.profile?.tensor_parallel_size || 1}
+                        </span>
+                      )}
+                      {inst.profile?.max_model_len && (
+                        <span className="oc-spec-chip">
+                          {formatContextLen(inst.profile.max_model_len)}
+                        </span>
+                      )}
+                      {accelerationLabel(inst.profile) && (
+                        <span className="oc-spec-chip oc-spec-chip-accent">
+                          <Zap size={12} aria-hidden="true" />
+                          {accelerationLabel(inst.profile)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="oc-actions" style={{ flexShrink: 0 }}>
+                    {instReady && alias && (
+                      <Button size="sm" variant="outline" asChild onClick={() => setSelectedModelAlias(alias)}>
+                        <Link to="/chat">
+                          <MessageSquare size={13} />
+                          {t("对话", "Chat")}
+                        </Link>
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setLogName(inst.log_name || "engine")}
+                    >
+                      <FileText size={13} />
+                      {t("日志", "Log")}
+                    </Button>
+                    {inst.actions?.cancel && inst.job_id ? (
+                      <Action
+                        size="sm"
+                        variant="outline"
+                        run={() => mutation(`/api/jobs/${inst.job_id}/cancel`, {})}
+                      >
+                        <X size={13} />
+                        {t("取消", "Cancel")}
+                      </Action>
+                    ) : inst.actions?.force_stop ? (
+                      <Action
+                        size="sm"
+                        variant="outline"
+                        run={() =>
+                          mutation("/api/inference/unload", {
+                            instance_id: inst.instance_id,
+                            force: true,
+                          })
+                        }
+                      >
+                        <Square size={13} />
+                        {t("强停", "Force stop")}
+                      </Action>
+                    ) : (
+                      <Action
+                        size="sm"
+                        variant="outline"
+                        disabled={!inst.actions?.stop}
+                        run={() =>
+                          mutation("/api/inference/unload", {
+                            instance_id: inst.instance_id,
+                          })
+                        }
+                      >
+                        <Square size={13} />
+                        {t("停止", "Stop")}
+                      </Action>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="oc-service-nav">
         <Segments role="tablist" aria-label={t("服务视图", "Service views")}>
@@ -459,8 +637,29 @@ export function ServicePage() {
                   ))}
                 </Segments>
               </div>
+              {readyInstances.length >= 2 && (
+                <div className="oc-row oc-spaced" style={{ gap: 8 }}>
+                  <span className="oc-muted" style={{ fontSize: 13 }}>
+                    {t("目标模型（按 model 自动路由）：", "Target model (routed by model field):")}
+                  </span>
+                  <select
+                    value={activeApiInstance?.profile?.served_model_name || ""}
+                    onChange={(e) => setApiModelAlias(e.target.value)}
+                    style={{ maxWidth: 260 }}
+                  >
+                    {readyInstances.map((inst) => (
+                      <option key={inst.instance_id} value={inst.profile?.served_model_name || ""}>
+                        {inst.profile?.served_model_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               {(() => {
-                const served = engine?.profile?.served_model_name || "YOUR_MODEL";
+                const served =
+                  activeApiInstance?.profile?.served_model_name ||
+                  engine?.profile?.served_model_name ||
+                  "YOUR_MODEL";
                 const isRemoteOrigin =
                   typeof window !== "undefined" &&
                   !["127.0.0.1", "localhost", "::1"].includes(window.location.hostname) &&
@@ -525,7 +724,11 @@ export function ServicePage() {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },
                       body: JSON.stringify({
-                        model: engine?.profile?.served_model_name || engine?.model?.name || "default",
+                        model:
+                          activeApiInstance?.profile?.served_model_name ||
+                          engine?.profile?.served_model_name ||
+                          engine?.model?.name ||
+                          "default",
                         messages: [{ role: "user", content: "Count from 1 to 20 separated by commas." }],
                         max_tokens: 64,
                         temperature: 0,

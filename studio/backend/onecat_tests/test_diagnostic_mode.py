@@ -121,4 +121,74 @@ def test_enable_sync_disable_lifecycle_with_mock_relay(isolated_state, monkeypat
     st3 = diagnostic_mode.disable(purge_remote=True)
     assert st3["enabled"] is False
     assert st3["code"] is None
+    assert st3["auto_checks"] == []
     assert any(p == "/sessions/7F3A-92C1/close" and (b or {}).get("purge") is True for _, p, _, b in calls)
+
+
+def test_stale_auto_checks_cleared_when_disabled_and_refreshed_on_upgrade(isolated_state, monkeypatch):
+    # Simulate stale 0.7.19 checks left behind in SQLite while diagnostic mode is OFF
+    diagnostic_mode._save_session(
+        {
+            "enabled": False,
+            "code": "OLD1-2345",
+            "auto_checks": [
+                {"code": "no_gpu", "level": "error", "title": "未检测到可用 NVIDIA GPU", "detail": "stale"},
+                {"code": "runtime_error_rt1", "level": "error", "title": "运行环境异常", "detail": "missing_python"},
+            ],
+        }
+    )
+    st_off = diagnostic_mode.status()
+    assert st_off["enabled"] is False
+    assert st_off["auto_checks"] == []
+    assert diagnostic_mode._load_session().get("auto_checks") == []
+
+    # Simulate enabled session upgraded from an older version -> must auto-refresh
+    monkeypatch.setattr(
+        diagnostic_mode.gpu,
+        "snapshot",
+        lambda: {"available": True, "gpus": [{"index": 0, "name": "Tesla V100-SXM2-32GB", "memory_used_mib": 100, "memory_total_mib": 32768}]},
+    )
+    monkeypatch.setattr(diagnostic_mode.gpu, "vram_occupancy", lambda: {"gpus": []})
+    monkeypatch.setattr(diagnostic_mode.gpu, "control_available", lambda: True)
+    monkeypatch.setattr(diagnostic_mode.gpu_diagnostics, "diagnose", lambda: {"ok": True})
+    monkeypatch.setattr(diagnostic_mode.engine, "status", lambda: {"state": "ready"})
+
+    diagnostic_mode._save_session(
+        {
+            "enabled": True,
+            "code": "LIVE-9999",
+            "write_token": "tok_live",
+            "expires_at": 9999999999.0,
+            "auto_checks_version": "0.7.19",
+            "auto_checks_at": 1.0,
+            "auto_checks": [
+                {"code": "no_gpu", "level": "error", "title": "未检测到可用 NVIDIA GPU", "detail": "stale"},
+            ],
+        }
+    )
+    st_on = diagnostic_mode.status()
+    assert st_on["enabled"] is True
+    assert not any(c["code"] == "no_gpu" for c in st_on["auto_checks"])
+    assert diagnostic_mode._load_session().get("auto_checks_version") == diagnostic_mode.__version__
+
+    # Verify collect_heartbeat also reads `gpus` key cleanly
+    hb = diagnostic_mode.collect_heartbeat()
+    assert len(hb["gpus"]) == 1
+    assert hb["gpus"][0]["name"] == "Tesla V100-SXM2-32GB"
+    assert hb["gpus"][0]["memory_total_mb"] == 32768
+
+
+def test_ota_activating_suppresses_transient_gpu_and_runtime_false_positives(isolated_state, monkeypatch):
+    monkeypatch.setattr(diagnostic_mode.updates, "activating", lambda: True)
+    checks = diagnostic_mode._compute_auto_checks(
+        host={"disks": {}, "glibc_version": "2.39"},
+        gpus={"devices": []},
+        runtimes_list=[{"id": "rt1", "status": "missing_python", "error": None}],
+        models_profiles={"models": [], "profiles": []},
+        eng={"state": "starting"},
+        recent_jobs=[{"id": "j1", "kind": "start_model", "status": "failed", "error": "boom", "updated": 9999999999.0}],
+    )
+    codes = {c["code"] for c in checks}
+    assert "no_gpu" not in codes
+    assert "runtime_error_rt1" not in codes
+    assert "recent_job_failed" not in codes
