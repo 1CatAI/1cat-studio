@@ -1,14 +1,14 @@
 (() => {
   const FALLBACK_RELEASE = {
-    version: "0.7.19-910efbf015",
-    deb_version: "0.7.19+1796739344.910efbf015",
-    display_name: "1Cat Studio 0.7.19",
-    headline: "解除首次初始化 localhost 限制 · Ubuntu 22.04 自动选兼容引擎 · 局域网实时生效 · GPU 调节与停止模型死锁修复",
-    url: "/releases/onecat-studio_0.7.19+1796739344.910efbf015_amd64.deb",
-    mirrors: ["http://156.226.174.161:8089/onecat/studio/onecat-studio_0.7.19+1796739344.910efbf015_amd64.deb"],
-    sha256: "2a9f4e5973d1b3d2149eb7fe52c5a9fbd9a8fba47ee96ff3763152ef426a0aad",
-    size: 204896928,
-    release_date: "2026-12-08T14:24:55Z",
+    version: "0.7.20-b4f0b0cb40",
+    deb_version: "0.7.20+1796813520.b4f0b0cb40",
+    display_name: "1Cat Studio 0.7.20",
+    headline: "修复魔搭上游更新拦截下载 · 8 卡多 GPU 深度适配 · 根治网页长开内存上涨 · 更新按钮与诊断误报修复",
+    url: "/releases/onecat-studio_0.7.20+1796813520.b4f0b0cb40_amd64.deb",
+    mirrors: ["http://156.226.174.161:8089/onecat/studio/onecat-studio_0.7.20+1796813520.b4f0b0cb40_amd64.deb"],
+    sha256: "e12df126a80c036c32eb14303c6bc16e829b0ef811611e4cd573a4028677d5c1",
+    size: 204976640,
+    release_date: "2026-12-09T10:56:47Z",
     runtime: {
       name: "1Cat-vLLM 1.6.1.post2+cu128",
       version: "1.6.1.post2+cu128",
@@ -16,13 +16,27 @@
     },
     highlights: [
       {
-        category: "开箱与局域网",
-        title: "全面解除首次初始化限制 · Ubuntu 22.04 自动选版 · 局域网实时切换",
+        category: "模型下载修复",
+        title: "彻底修复上游魔搭仓库更新导致模型无法下载的问题",
         items: [
-          "彻底移除首次创建管理员必须通过 localhost / SSH 端口转发的限制，局域网与远程服务器开箱即可直接在浏览器完成初始化",
-          "新增宿主机 glibc 版本自动检测：Ubuntu 22.04（glibc 2.35）自动匹配并推荐 1Cat-vLLM 1.6.1.post1+cu128 兼容版",
-          "设置页切换「局域网与本机 (0.0.0.0) / 仅本机 (127.0.0.1)」改为即时生效无需重启服务",
-          "修复 GPU 功耗调节死锁、停止模型卡死与误报未就绪，并支持模型下载暂停/继续与模型库 0ms 秒开"
+          "修复上游魔搭（ModelScope）仓库更新权重、MTP 层或配置文件后（如 Qwen4-35B-A3B-NVFP4）报「The ModelScope snapshot differs from the verified manifest」拦截下载的问题",
+          "改为拉取魔搭实时文件清单并执行全文件 SHA-256 字节级校验与下载前后一致性校验，兼顾下载安全性与上游更新兼容性"
+        ]
+      },
+      {
+        category: "多卡与 8 卡适配",
+        title: "8 卡服务器深度适配 · 修复选 4 卡却启 8 卡问题",
+        items: [
+          "修复多卡服务器上「选中 4 块 GPU 启动仍占用全部 8 块 GPU」的问题：配置保存、默认预设及启动预检均严格按选定 GPU UUID 绑定与注入 CUDA_VISIBLE_DEVICES",
+          "8 卡宿主机针对中小型模型自动采用 4 卡并行（大型模型自动扩展至 8 卡），模型配置新增「GPU 0-3 / GPU 4-7 / 前 2 卡 / 全部卡」快捷按钮与并行卡数校验提示"
+        ]
+      },
+      {
+        category: "性能与体验修复",
+        title: "根治网页长开内存上涨 · 修复更新按钮缺失与诊断误报",
+        items: [
+          "全面重构前端轮询架构（后台标签页暂停、响应指纹去重跳过无效重绘、共享查询去重、有界 LRU 缓存与自适应轮询降频），解决 Studio 网页长开后浏览器内存持续增长的问题",
+          "修复软件更新页残留旧安装状态导致「下载并安装」按钮消失及版本号显示错乱的 Bug，并修复 5 项远程诊断自动检测误报及新增单条忽略/恢复功能"
         ]
       }
     ]
@@ -157,7 +171,7 @@
   };
 
   let activeRelease = FALLBACK_RELEASE;
-  let activeDebFilename = "onecat-studio_0.7.19+1796739344.910efbf015_amd64.deb";
+  let activeDebFilename = "onecat-studio_0.7.20+1796813520.b4f0b0cb40_amd64.deb";
   let activeDebHref = "/releases/" + activeDebFilename;
   let activeShowcase = SHOWCASE_ITEMS[0];
   let showcaseDark = true;
@@ -186,7 +200,7 @@
   }
 
   function shortVersion(ver) {
-    if (!ver) return "v0.7.19";
+    if (!ver) return "v0.7.20";
     const core = String(ver).split("-")[0].split("+")[0];
     return core.startsWith("v") ? core : "v" + core;
   }
