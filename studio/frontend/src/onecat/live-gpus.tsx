@@ -50,9 +50,21 @@ type SystemLive = {
   };
 };
 
+const ONE_DECIMAL_FORMAT = { minimumFractionDigits: 1, maximumFractionDigits: 1 } as const;
+const TWO_DECIMAL_FORMAT = { minimumFractionDigits: 2, maximumFractionDigits: 2 } as const;
+const CHART_TOOLTIP_STYLE = {
+  background: "#151519",
+  border: "1px solid rgba(255,255,255,0.12)",
+  borderRadius: 12,
+  color: "#fff",
+  fontSize: 12,
+} as const;
+const POWER_AXIS_TICK = { fontSize: 10, fill: "#a1a1aa" } as const;
+const TPS_AXIS_TICK = { fontSize: 10, fill: "#ff9b7e" } as const;
+
 function SystemTelemetry() {
   const t = useText();
-  const { data } = useQuery<SystemLive>("/api/system/live", 2000);
+  const { data } = useQuery<SystemLive>("/api/system/live", 3000);
   const cpuPct = data?.cpu.percent ?? 0;
   const memPct = data?.memory.percent ?? 0;
   const primaryVol = data?.disk.volumes[0];
@@ -162,8 +174,8 @@ function SystemTelemetry() {
 export function LiveGPUs({changes, devices, pending}: Props) {
   const t = useText();
   const { enabled } = useInterfaceMotion();
-  const {data, error} = useQuery<Live>("/api/gpu/live", 1000);
-  const {data: decode, error: decodeError} = useQuery<DecodeAggregate>("/api/requests/aggregate?window_s=2", 1000);
+  const {data, error} = useQuery<Live>("/api/gpu/live", 2000);
+  const {data: decode, error: decodeError} = useQuery<DecodeAggregate>("/api/requests/aggregate?window_s=2", 2000);
   const [now, setNow] = useState(() => Date.now() / 1000);
   const liveReceipt = useRef<{ data?: Live; at: number }>({ at: 0 });
   if (data && data !== liveReceipt.current.data && data.available && !data.stale && !error) {
@@ -190,8 +202,17 @@ export function LiveGPUs({changes, devices, pending}: Props) {
   const [selected, setSelected] = useState<string>();
   const [chartMode, setChartMode] = useState<"power" | "speed" | "both">("power");
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now() / 1000), 1000);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => {
+      if (!document.hidden) setNow(Date.now() / 1000);
+    }, 2000);
+    const onVisible = () => {
+      if (!document.hidden) setNow(Date.now() / 1000);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, []);
   const gpus = data?.gpus || [];
   const assigned = data?.model_gpu_uuids || [];
@@ -338,7 +359,7 @@ export function LiveGPUs({changes, devices, pending}: Props) {
               <b>
                 <SpringNumber
                   value={Number(liveTps.toFixed(1))}
-                  format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                  format={ONE_DECIMAL_FORMAT}
                 />{" "}
                 <small>tok/s</small>
               </b>
@@ -349,7 +370,7 @@ export function LiveGPUs({changes, devices, pending}: Props) {
                 <b>
                   <SpringNumber
                     value={Number(efficiencyTokPerJ.toFixed(2))}
-                    format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                    format={TWO_DECIMAL_FORMAT}
                     suffix=" tok/J"
                   />
                 </b>
@@ -365,15 +386,15 @@ export function LiveGPUs({changes, devices, pending}: Props) {
                 <linearGradient id="perf-tps-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#ff6b42" stopOpacity={0.34}/><stop offset="100%" stopColor="#ff6b42" stopOpacity={0.02}/></linearGradient>
               </defs>
               <CartesianGrid stroke="#ffffff18" strokeDasharray="3 6" vertical={false}/>
-              <XAxis dataKey="time" type="number" domain={[end-120,end]} allowDataOverflow tickLine={false} axisLine={false} tick={{fontSize:10,fill:"#a1a1aa"}} tickFormatter={v=>new Date(v*1000).toLocaleTimeString([], {minute:"2-digit",second:"2-digit"})} minTickGap={32}/>
+              <XAxis dataKey="time" type="number" domain={[end-120,end]} allowDataOverflow tickLine={false} axisLine={false} tick={POWER_AXIS_TICK} tickFormatter={v=>new Date(v*1000).toLocaleTimeString([], {minute:"2-digit",second:"2-digit"})} minTickGap={32}/>
               {(chartMode === "power" || chartMode === "both") && (
-                <YAxis yAxisId="power" domain={[0,(max:number)=>Math.max(50,Math.ceil(Math.max(max,limit || 0)/50)*50)]} tick={{fontSize:10,fill:"#a1a1aa"}} tickLine={false} axisLine={false} width={38}/>
+                <YAxis yAxisId="power" domain={[0,(max:number)=>Math.max(50,Math.ceil(Math.max(max,limit || 0)/50)*50)]} tick={POWER_AXIS_TICK} tickLine={false} axisLine={false} width={38}/>
               )}
               {(chartMode === "speed" || chartMode === "both") && (
-                <YAxis yAxisId="tps" orientation={chartMode === "both" ? "right" : "left"} domain={[0,(max:number)=>Math.max(40,Math.ceil((max || 0)/20)*20)]} tick={{fontSize:10,fill:"#ff9b7e"}} tickLine={false} axisLine={false} width={38}/>
+                <YAxis yAxisId="tps" orientation={chartMode === "both" ? "right" : "left"} domain={[0,(max:number)=>Math.max(40,Math.ceil((max || 0)/20)*20)]} tick={TPS_AXIS_TICK} tickLine={false} axisLine={false} width={38}/>
               )}
               <Tooltip
-                contentStyle={{background:"#151519", border:"1px solid rgba(255,255,255,0.12)", borderRadius:12,color:"#fff",fontSize:12}}
+                contentStyle={CHART_TOOLTIP_STYLE}
                 labelFormatter={v=>new Date(Number(v)*1000).toLocaleTimeString()}
                 formatter={(v, name)=> name === "tps" ? [format(Number(v),1)+" tok/s", t("生成速度", "Decode rate")] : [format(Number(v),1)+" W", scopeLabel]}
               />

@@ -1061,7 +1061,16 @@ def create_app() -> FastAPI:
                 if data.get("source") == "auto-default":
                     data["source"] = "custom"
 
+        submitted_uuids = list(data.get("gpu_uuids") or [])
         validate_features(data, default_fields=Profile.model_fields.keys() - payload.model_fields_set)
+        if (
+            previous
+            and previous.get("portable_gpu_binding")
+            and "gpu_uuids" in payload.model_fields_set
+            and submitted_uuids == data.get("gpu_uuids")
+            and submitted_uuids != previous.get("gpu_uuids")
+        ):
+            data["portable_gpu_binding"] = False
         db.put("profiles", data["id"], data)
         return data
 
@@ -1115,10 +1124,13 @@ def create_app() -> FastAPI:
                 pipeline_parallel_size=int(profile.get("pipeline_parallel_size") or 1),
                 draft_model_path=spec.get("model") if isinstance(spec, dict) else None,
                 enforce_eager=bool(profile.get("enforce_eager", False)),
+                gpu_uuids=profile.get("gpu_uuids") or None,
             )
         runtime = db.get("runtimes", str(payload.get("runtime_id", "")))
         if not runtime:
             raise HTTPException(404, "Runtime not found")
+        raw_uuids = payload.get("gpu_uuids")
+        gpu_uuids = [str(u) for u in raw_uuids if u] if isinstance(raw_uuids, list) else None
         return engine.preflight_profile(
             str(payload.get("model_path", "")),
             runtime,
@@ -1126,6 +1138,7 @@ def create_app() -> FastAPI:
             pipeline_parallel_size=int(payload.get("pipeline_parallel_size") or 1),
             draft_model_path=payload.get("draft_model_path") or None,
             enforce_eager=bool(payload.get("enforce_eager", False)),
+            gpu_uuids=gpu_uuids,
         )
 
     @admin.post("/profiles/quick-launch")
@@ -1152,6 +1165,7 @@ def create_app() -> FastAPI:
             runtime,
             tensor_parallel_size=profile["tensor_parallel_size"],
             enforce_eager=profile.get("enforce_eager", False),
+            gpu_uuids=profile.get("gpu_uuids") or None,
         )
         result = {"profile": profile, "preflight": preflight}
         if payload.get("start"):

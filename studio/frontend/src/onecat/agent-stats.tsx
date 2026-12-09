@@ -5,6 +5,8 @@ import { format, useText } from "./common";
 import { SpringNumber } from "./motion";
 import { activeAgent, type AgentTask } from "./agent-state";
 
+const RATE_FORMAT = { minimumFractionDigits: 1, maximumFractionDigits: 1 } as const;
+
 export function formatDuration(value?: number | null) {
   if (value == null || !Number.isFinite(value)) return "—";
   if (value > 0 && value < 1) return `${Math.round(value * 1000)} ms`;
@@ -91,7 +93,7 @@ export const AgentStats = memo(function AgentStats({
             <strong>
               <SpringNumber
                 value={Number(rate.toFixed(1))}
-                format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                format={RATE_FORMAT}
                 suffix=" tok/s"
               />
             </strong>

@@ -69,6 +69,13 @@ export default function CanvasPage() {
 	);
 	const { data: services, error: servicesError } = useQuery<{ items: Service[] }>(
 		"/api/creative/services",
+		6000,
+	);
+	const hasTransitionalService = (services?.items || []).some((s) =>
+		["starting", "loading", "stopping", "downloading"].includes(s.instance?.state || ""),
+	);
+	useQuery<{ items: Service[] }>(
+		hasTransitionalService ? "/api/creative/services" : null,
 		2000,
 	);
 	const [identity, setIdentity] = useState<string | null>(null),
@@ -266,11 +273,14 @@ function CanvasEditor({
 			return null;
 		}
 	});
+	const runsPath = `/api/creative/projects/${initial.id}/runs`;
 	const { data: runData, error: runError } = useQuery<{ items: Run[] }>(
-		`/api/creative/projects/${initial.id}/runs`,
-		1500,
+		runsPath,
+		8000,
 	);
 	const runs = runData?.items || [];
+	const hasActiveRuns = runs.some((r) => !["completed", "failed", "cancelled"].includes(r.state));
+	useQuery<{ items: Run[] }>(hasActiveRuns ? runsPath : null, 1500);
 	const selected = project.nodes.find((n) => n.id === selection);
 	const activeService = services.find((s) => s.id === selected?.service_id);
 	const workflow = catalog.workflows.find((w) => w.id === selected?.workflow);

@@ -1,22 +1,27 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { Popover } from "radix-ui";
 import { motion } from "motion/react";
-import { useQuery, type DecodeAggregate } from "./api";
+import { useQuery, type DecodeAggregate, type Engine } from "./api";
 import { format, useText } from "./common";
 import { SPRING, SpringNumber, useInterfaceMotion } from "./motion";
+
+const DECODE_RATE_FORMAT = { minimumFractionDigits: 1, maximumFractionDigits: 1 } as const;
 
 export function DecodeStatus() {
   const t = useText();
   const { enabled } = useInterfaceMotion();
-  const { data: aggregate, error } = useQuery<DecodeAggregate>(
-    "/api/requests/aggregate?window_s=2",
-    1000,
-  );
-  const data = error ? undefined : aggregate;
-  const label = t("实时聚合 Decode", "Live aggregate Decode");
+  const { data: engine } = useQuery<Engine>("/api/inference/status");
+  const engineReady = engine?.state === "ready";
+  const aggregatePath = engineReady ? "/api/requests/aggregate?window_s=2" : null;
+  const { data: aggregate, error } = useQuery<DecodeAggregate>(aggregatePath, 3000);
+  const data = error || !engineReady ? undefined : aggregate;
   const activeCount = data?.active_requests ?? 0;
   const rate = data?.decode_tokens_s ?? null;
   const live = activeCount > 0 || (rate != null && rate > 0);
+  // Tighten polling to 1s only while requests are actively generating;
+  // shared query store coalesces this with the base subscription.
+  useQuery<DecodeAggregate>(live ? aggregatePath : null, 1000);
+  const label = t("实时聚合 Decode", "Live aggregate Decode");
   const hasRate = rate != null && rate > 0;
   const buckets = [
     ["dsh", "DeepSeek Harness"],
@@ -50,7 +55,7 @@ export function DecodeStatus() {
             ) : rate != null ? (
               <SpringNumber
                 value={Number(rate.toFixed(1))}
-                format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                format={DECODE_RATE_FORMAT}
                 suffix=" tok/s"
               />
             ) : (
@@ -84,7 +89,7 @@ export function DecodeStatus() {
                 {rate != null ? (
                   <SpringNumber
                     value={Number(rate.toFixed(1))}
-                    format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                    format={DECODE_RATE_FORMAT}
                     suffix=" tok/s"
                   />
                 ) : (

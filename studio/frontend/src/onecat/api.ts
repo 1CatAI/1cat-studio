@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { readFastApiError } from "@/onecat/http-error";
 
 export class ApiError extends Error {
@@ -7,7 +7,41 @@ export class ApiError extends Error {
   constructor(message: string, status: number) { super(message); this.status = status; }
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+function isDocumentHidden() {
+  return typeof document !== "undefined" && document.hidden;
+}
+
+function textSignature(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ c, 0x85ebca6b);
+  }
+  return `${text.length}:${h1 >>> 0}:${h2 >>> 0}`;
+}
+
+let completedPollReads = 0;
+function trimResourceTimings() {
+  completedPollReads += 1;
+  if (completedPollReads < 50) return;
+  completedPollReads = 0;
+  try {
+    if (
+      typeof performance !== "undefined" &&
+      typeof performance.getEntriesByType === "function" &&
+      typeof performance.clearResourceTimings === "function" &&
+      performance.getEntriesByType("resource").length >= 200
+    ) {
+      performance.clearResourceTimings();
+    }
+  } catch {
+    /* ignore restricted performance APIs */
+  }
+}
+
+async function apiText(path: string, init: RequestInit = {}): Promise<string> {
   const response = await fetch(path, {
     credentials: "same-origin",
     ...init,
@@ -35,7 +69,12 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
     throw new ApiError(message, response.status);
   }
-  return response.json() as Promise<T>;
+  return response.text();
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const text = await apiText(path, init);
+  return JSON.parse(text) as T;
 }
 export function mutation<T>(path: string, body?: unknown, method = "POST") {
   return api<T>(path, {
@@ -48,141 +87,350 @@ export function refreshData() {
 }
 // Live polling has a deadline; slow catalog reads, uploads and user mutations
 // keep their own lifetimes and are never resent after an uncertain result.
-async function readQuery<T>(path: string, signal: AbortSignal): Promise<T> {
+async function readQueryText(path: string, signal: AbortSignal): Promise<string> {
   const request = new AbortController();
   const cancel = () => request.abort(signal.reason);
   if (signal.aborted) cancel();
   else signal.addEventListener("abort", cancel, { once: true });
   const timer = setTimeout(() => request.abort(new Error("连接超时，请重试 / Connection timed out. Try again.")), 15000);
-  try { return await api<T>(path, { signal: request.signal }); }
-  finally { clearTimeout(timer); signal.removeEventListener("abort", cancel); }
+  try { return await apiText(path, { signal: request.signal }); }
+  finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
+    trimResourceTimings();
+  }
 }
+
 let engineSnapshot: { data?: Engine; error: string } = { error: "" };
+let engineSignature = "";
 const engineListeners = new Set<() => void>();
 let engineTimer: ReturnType<typeof setTimeout> | undefined;
 let engineRequest: AbortController | undefined;
+function scheduleEngine() {
+  clearTimeout(engineTimer);
+  engineTimer = undefined;
+  if (!engineListeners.size || isDocumentHidden()) return;
+  engineTimer = setTimeout(
+    readEngine,
+    engineSnapshot.data?.state === "loading" ? 1000 : 3000,
+  );
+}
 function readEngine() {
   clearTimeout(engineTimer);
+  engineTimer = undefined;
   engineRequest?.abort();
   const controller = new AbortController();
   engineRequest = controller;
-  void readQuery<Engine>("/api/inference/status", controller.signal)
-    .then((data) => {
-      if (!controller.signal.aborted) engineSnapshot = { data, error: "" };
+  void readQueryText("/api/inference/status", controller.signal)
+    .then((text) => {
+      if (controller.signal.aborted) return;
+      const sig = textSignature(text);
+      if (sig !== engineSignature || engineSnapshot.error !== "" || engineSnapshot.data === undefined) {
+        engineSignature = sig;
+        engineSnapshot = { data: JSON.parse(text) as Engine, error: "" };
+        engineListeners.forEach((listener) => listener());
+      }
     })
     .catch((error) => {
-      if (!controller.signal.aborted)
-        engineSnapshot = { ...engineSnapshot, error: error.message };
+      if (controller.signal.aborted) return;
+      const msg = String((error as Error).message);
+      if (engineSnapshot.error !== msg) {
+        engineSnapshot = { ...engineSnapshot, error: msg };
+        engineListeners.forEach((listener) => listener());
+      }
     })
     .finally(() => {
-      if (controller.signal.aborted) return;
-      engineListeners.forEach((listener) => listener());
-      if (engineListeners.size)
-        engineTimer = setTimeout(
-          readEngine,
-          engineSnapshot.data?.state === "loading" ? 1000 : 2000,
-        );
+      if (controller.signal.aborted || engineRequest !== controller) return;
+      scheduleEngine();
     });
+}
+function onEngineVisibilityChange() {
+  if (isDocumentHidden()) {
+    clearTimeout(engineTimer);
+    engineTimer = undefined;
+  } else if (engineListeners.size) {
+    readEngine();
+  }
+}
+function onEngineResume() {
+  if (!isDocumentHidden() && engineListeners.size) readEngine();
 }
 function subscribeEngine(listener: () => void) {
   engineListeners.add(listener);
   if (engineListeners.size === 1) {
-    for (const name of ["focus", "online", "onecat:refresh"])
-      window.addEventListener(name, readEngine);
-    document.addEventListener("visibilitychange", readEngine);
+    window.addEventListener("focus", onEngineResume);
+    window.addEventListener("online", onEngineResume);
+    window.addEventListener("onecat:refresh", readEngine);
+    document.addEventListener("visibilitychange", onEngineVisibilityChange);
     readEngine();
   }
   return () => {
     engineListeners.delete(listener);
     if (!engineListeners.size) {
       clearTimeout(engineTimer);
+      engineTimer = undefined;
       engineRequest?.abort();
-      for (const name of ["focus", "online", "onecat:refresh"])
-        window.removeEventListener(name, readEngine);
-      document.removeEventListener("visibilitychange", readEngine);
+      engineRequest = undefined;
+      window.removeEventListener("focus", onEngineResume);
+      window.removeEventListener("online", onEngineResume);
+      window.removeEventListener("onecat:refresh", readEngine);
+      document.removeEventListener("visibilitychange", onEngineVisibilityChange);
     }
   };
 }
-const queryCache = new Map<string, unknown>();
-if (typeof window !== "undefined") {
-  window.addEventListener("onecat:auth-expired", () => queryCache.clear());
+
+type QuerySnapshot = { data?: unknown; error: string };
+type CacheEntry = { data: unknown; signature: string; snapshot: QuerySnapshot };
+const MAX_QUERY_CACHE = 48;
+const queryCache = new Map<string, CacheEntry>();
+function setQueryCache(path: string, data: unknown, signature: string, snapshot: QuerySnapshot) {
+  if (queryCache.has(path)) queryCache.delete(path);
+  queryCache.set(path, { data, signature, snapshot });
+  while (queryCache.size > MAX_QUERY_CACHE) {
+    const oldest = queryCache.keys().next().value;
+    if (oldest === undefined) break;
+    queryCache.delete(oldest);
+  }
 }
 
-export function useQuery<T>(path: string | null, interval = 0) {
-  const shared = useSyncExternalStore(
-    useCallback(
-      (listener) =>
-        path === "/api/inference/status" ? subscribeEngine(listener) : () => {},
-      [path],
-    ),
-    () => engineSnapshot,
-  );
-  const [result, setResult] = useState<{ path: string; data?: T; error: string } | undefined>(() =>
-    path && path !== "/api/inference/status" && queryCache.has(path)
-      ? { path, data: queryCache.get(path) as T, error: "" }
-      : undefined,
-  );
-  const [revision, setRevision] = useState(0);
-  const refresh = useCallback(() => setRevision((v) => v + 1), []);
-  useEffect(() => {
-    window.addEventListener("onecat:refresh", refresh);
-    return () => window.removeEventListener("onecat:refresh", refresh);
-  }, [refresh]);
-  useEffect(() => {
-    if (!path || path === "/api/inference/status") return;
-    if (queryCache.has(path)) {
-      setResult((current) =>
-        current?.path === path && current.data !== undefined
-          ? current
-          : { path, data: queryCache.get(path) as T, error: "" },
-      );
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const controller = new AbortController();
-    async function read() {
-      try {
-        const value = interval
-          ? await readQuery<T>(path!, controller.signal)
-          : await api<T>(path!, { signal: controller.signal });
-        if (!controller.signal.aborted) {
-          queryCache.set(path!, value);
-          setResult({ path: path!, data: value, error: "" });
-        }
-      } catch (e) {
-        if (!controller.signal.aborted)
-          setResult((current) => ({
-            path: path!,
-            data:
-              current?.path === path
-                ? current.data
-                : (queryCache.get(path!) as T | undefined),
-            error: String((e as Error).message),
-          }));
+type QuerySubscriber = {
+  listener: () => void;
+  interval: number;
+  refreshOnGlobal: boolean;
+};
+type SharedQuery = {
+  path: string;
+  snapshot: QuerySnapshot;
+  signature: string;
+  subscribers: Set<QuerySubscriber>;
+  timer?: ReturnType<typeof setTimeout>;
+  timerInterval: number;
+  controller?: AbortController;
+  inFlight: boolean;
+  fetchedOnce: boolean;
+};
+const EMPTY_SNAPSHOT: QuerySnapshot = { error: "" };
+const activeQueries = new Map<string, SharedQuery>();
+
+function minIntervalOf(entry: SharedQuery): number {
+  let min = 0;
+  for (const sub of entry.subscribers) {
+    if (sub.interval > 0 && (min === 0 || sub.interval < min)) min = sub.interval;
+  }
+  return min;
+}
+
+function scheduleSharedQuery(entry: SharedQuery) {
+  const interval = minIntervalOf(entry);
+  if (!interval || !entry.subscribers.size || isDocumentHidden()) {
+    clearTimeout(entry.timer);
+    entry.timer = undefined;
+    entry.timerInterval = 0;
+    return;
+  }
+  if (entry.inFlight) return;
+  if (entry.timer !== undefined && entry.timerInterval <= interval) return;
+  clearTimeout(entry.timer);
+  entry.timerInterval = interval;
+  entry.timer = setTimeout(() => {
+    entry.timer = undefined;
+    entry.timerInterval = 0;
+    fetchSharedQuery(entry, false);
+  }, interval);
+}
+
+function fetchSharedQuery(entry: SharedQuery, force: boolean) {
+  if (!entry.subscribers.size) return;
+  if (entry.inFlight) {
+    if (!force) return;
+    entry.controller?.abort();
+  }
+  clearTimeout(entry.timer);
+  entry.timer = undefined;
+  entry.timerInterval = 0;
+  const controller = new AbortController();
+  entry.controller = controller;
+  entry.inFlight = true;
+  const usePollDeadline = minIntervalOf(entry) > 0;
+  void (usePollDeadline
+    ? readQueryText(entry.path, controller.signal)
+    : apiText(entry.path, { signal: controller.signal }))
+    .then((text) => {
+      if (controller.signal.aborted || entry.controller !== controller) return;
+      const sig = textSignature(text);
+      if (sig !== entry.signature || entry.snapshot.error !== "" || entry.snapshot.data === undefined) {
+        const data = JSON.parse(text);
+        entry.signature = sig;
+        entry.snapshot = { data, error: "" };
+        setQueryCache(entry.path, data, sig, entry.snapshot);
+        entry.subscribers.forEach((s) => s.listener());
+      } else if (queryCache.has(entry.path)) {
+        const cached = queryCache.get(entry.path)!;
+        setQueryCache(entry.path, cached.data, cached.signature, cached.snapshot);
       }
-      if (interval && !controller.signal.aborted)
-        timer = setTimeout(read, interval);
-    }
-    void read();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
+    })
+    .catch((e) => {
+      if (controller.signal.aborted || entry.controller !== controller) return;
+      const msg = String((e as Error).message);
+      if (entry.snapshot.error !== msg) {
+        entry.snapshot = { data: entry.snapshot.data, error: msg };
+        entry.subscribers.forEach((s) => s.listener());
+      }
+    })
+    .finally(() => {
+      if (entry.controller !== controller) return;
+      entry.inFlight = false;
+      entry.fetchedOnce = true;
+      if (controller.signal.aborted || !entry.subscribers.size) return;
+      scheduleSharedQuery(entry);
+    });
+}
+
+function subscribeSharedQuery(path: string, sub: QuerySubscriber) {
+  let entry = activeQueries.get(path);
+  if (!entry) {
+    const cached = queryCache.get(path);
+    entry = {
+      path,
+      snapshot: cached ? cached.snapshot : { error: "" },
+      signature: cached ? cached.signature : "",
+      subscribers: new Set(),
+      timerInterval: 0,
+      inFlight: false,
+      fetchedOnce: false,
     };
-  }, [path, interval, revision]);
-  const cachedData =
-    path && path !== "/api/inference/status"
-      ? (queryCache.get(path) as T | undefined)
-      : undefined;
-  return path === "/api/inference/status"
-    ? {
-        data: shared.data as T | undefined,
-        error: shared.error,
-        refresh: readEngine,
+    activeQueries.set(path, entry);
+  }
+  entry.subscribers.add(sub);
+  if (!entry.fetchedOnce && !entry.inFlight) {
+    fetchSharedQuery(entry, false);
+  } else {
+    scheduleSharedQuery(entry);
+  }
+  return () => {
+    const current = activeQueries.get(path);
+    if (!current) return;
+    current.subscribers.delete(sub);
+    if (!current.subscribers.size) {
+      clearTimeout(current.timer);
+      current.timer = undefined;
+      current.timerInterval = 0;
+      current.controller?.abort();
+      current.controller = undefined;
+      current.inFlight = false;
+      activeQueries.delete(path);
+    } else if (!minIntervalOf(current)) {
+      clearTimeout(current.timer);
+      current.timer = undefined;
+      current.timerInterval = 0;
+    }
+  };
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("onecat:auth-expired", () => {
+    queryCache.clear();
+    engineSignature = "";
+    activeQueries.forEach((entry) => {
+      entry.signature = "";
+    });
+  });
+  window.addEventListener("onecat:refresh", () => {
+    activeQueries.forEach((entry) => {
+      for (const sub of entry.subscribers) {
+        if (sub.refreshOnGlobal) {
+          fetchSharedQuery(entry, true);
+          break;
+        }
       }
-    : {
-        data: result?.path === path ? result?.data : cachedData,
-        error: result?.path === path ? result?.error || "" : "",
-        refresh,
+    });
+  });
+  window.addEventListener("online", () => {
+    if (isDocumentHidden()) return;
+    activeQueries.forEach((entry) => {
+      if (minIntervalOf(entry) > 0) fetchSharedQuery(entry, false);
+    });
+  });
+}
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (isDocumentHidden()) {
+      activeQueries.forEach((entry) => {
+        clearTimeout(entry.timer);
+        entry.timer = undefined;
+        entry.timerInterval = 0;
+      });
+    } else {
+      activeQueries.forEach((entry) => {
+        if (minIntervalOf(entry) > 0) fetchSharedQuery(entry, false);
+      });
+    }
+  });
+}
+
+export type QueryOptions = {
+  refreshOnGlobal?: boolean;
+};
+
+export function useQuery<T>(path: string | null, interval = 0, options?: QueryOptions) {
+  const isEngine = path === "/api/inference/status";
+  const refreshOnGlobal = options?.refreshOnGlobal ?? true;
+  const subRef = useRef<QuerySubscriber>({
+    listener: () => {},
+    interval,
+    refreshOnGlobal,
+  });
+  subRef.current.interval = interval;
+  subRef.current.refreshOnGlobal = refreshOnGlobal;
+
+  useEffect(() => {
+    if (!path || isEngine) return;
+    const entry = activeQueries.get(path);
+    if (entry) scheduleSharedQuery(entry);
+  }, [path, isEngine, interval]);
+
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!path) return () => {};
+      if (isEngine) return subscribeEngine(listener);
+      const sub: QuerySubscriber = {
+        listener,
+        interval: subRef.current.interval,
+        refreshOnGlobal: subRef.current.refreshOnGlobal,
       };
+      subRef.current = sub;
+      return subscribeSharedQuery(path, sub);
+    },
+    [path, isEngine],
+  );
+
+  const getSnapshot = useCallback((): QuerySnapshot => {
+    if (!path) return EMPTY_SNAPSHOT;
+    if (isEngine) return engineSnapshot;
+    const active = activeQueries.get(path);
+    if (active) return active.snapshot;
+    const cached = queryCache.get(path);
+    if (cached) return cached.snapshot;
+    return EMPTY_SNAPSHOT;
+  }, [path, isEngine]);
+
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot);
+
+  const refresh = useCallback(() => {
+    if (!path) return;
+    if (isEngine) {
+      readEngine();
+      return;
+    }
+    const entry = activeQueries.get(path);
+    if (entry) fetchSharedQuery(entry, true);
+  }, [path, isEngine]);
+
+  return {
+    data: snapshot.data as T | undefined,
+    error: snapshot.error,
+    refresh,
+  };
 }
 
 export type Job = {
@@ -316,6 +564,7 @@ export type Model = {
   catalog_id?: string;
   model_type?: string;
   can_delete_files?: boolean;
+  default_profile_id?: string | null;
 };
 export type Hardware = {
   power_limit_w?: number | null;

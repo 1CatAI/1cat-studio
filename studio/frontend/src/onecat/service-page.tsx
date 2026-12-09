@@ -65,7 +65,7 @@ export function ServicePage() {
     "/api/inference/status",
     2000,
   );
-  const { data: jobs } = useQuery<{ items: Job[] }>("/api/jobs", 2000);
+  const { data: jobs } = useQuery<{ items: Job[] }>("/api/jobs", 10000);
   const [showPastFailures, setShowPastFailures] = useState(false);
   const [showLaunchHistory, setShowLaunchHistory] = useState(false);
   const latestSuccess = new Map<string, number>();
@@ -82,6 +82,7 @@ export function ServicePage() {
   const activeJobCount = (jobs?.items || []).filter(
     (j) => !["completed", "failed", "cancelled"].includes(j.state),
   ).length;
+  useQuery<{ items: Job[] }>(activeJobCount > 0 ? "/api/jobs" : null, 2000);
   const { data: keys } = useQuery<{
     items: { id: string; name: string; prefix: string; created: number }[];
   }>("/api/keys");
@@ -90,7 +91,9 @@ export function ServicePage() {
   const [source, setSource] = useBrowserState("onecat:service-source", "");
   const [tab, setTab] = useBrowserState("onecat:service-tab", "requests");
   const activeTab = tab === "devices" ? "requests" : tab;
-  const { data: requests } = useQuery<History>(`/api/requests?days=${days}&model=${encodeURIComponent(model)}&source=${source}`, 2000);
+  const requestsPath = `/api/requests?days=${days}&model=${encodeURIComponent(model)}&source=${source}`;
+  const { data: requests } = useQuery<History>(requestsPath, 8000);
+  useQuery<History>((requests?.active ?? 0) > 0 ? requestsPath : null, 2000);
   const scopedRequests =
     requests?.scope?.days === days &&
     requests?.scope?.model === model &&

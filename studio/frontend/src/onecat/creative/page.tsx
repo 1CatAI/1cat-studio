@@ -147,6 +147,11 @@ export default function CreativePage() {
     refresh,
   } = useQuery<{ items: Run[]; next_cursor: string | null }>(
     "/api/creative/generations",
+    8000,
+  );
+  const hasActiveHistory = (history?.items || []).some((r) => !terminal(r.state));
+  useQuery<{ items: Run[]; next_cursor: string | null }>(
+    hasActiveHistory ? "/api/creative/generations" : null,
     1500,
   );
   const [older, setOlder] = useState<Run[]>([]),
@@ -164,12 +169,22 @@ export default function CreativePage() {
     alive = useRef(true);
   useEffect(() => {
     alive.current = true;
-    const timer = setInterval(() => setNow(Date.now() / 1000), 1000);
     return () => {
       alive.current = false;
-      clearInterval(timer);
     };
   }, []);
+  const hasAnyActiveRun =
+    hasActiveHistory ||
+    submitted.some((r) => !terminal(r.state)) ||
+    Object.values(tracked).some((r) => !terminal(r.state));
+  useEffect(() => {
+    if (!hasAnyActiveRun) return;
+    setNow(Date.now() / 1000);
+    const timer = setInterval(() => {
+      if (!document.hidden) setNow(Date.now() / 1000);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [hasAnyActiveRun]);
   const partition = draft.references.some((r) => r.role === "reference") ? "ref2va" : "fl2va";
   const models = (catalog?.models || []).filter((m) => m.kind === kind && (!m.partition || m.partition === partition));
   const model = models.find((m) => m.id === draft.model);

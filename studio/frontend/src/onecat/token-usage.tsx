@@ -145,9 +145,10 @@ export function TokenUsage({
     cache: true,
   });
 
+  const usagePath = `/api/requests/usage?days=${days}&model=${encodeURIComponent(model)}&source=${source}`;
   const query = useQuery<Usage>(
-    `/api/requests/usage?days=${days}&model=${encodeURIComponent(model)}&source=${source}`,
-    5000,
+    usagePath,
+    (requests?.active ?? 0) > 0 ? 5000 : 15000,
   );
   const data =
     query.data?.days === days &&

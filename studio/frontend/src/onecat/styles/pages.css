@@ -2060,6 +2060,12 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
     margin-left: auto;
   }
 }
+.oc-gpu-quick-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
 .oc-gpu-choices {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
@@ -6858,19 +6864,71 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 .oc-diag-subhead {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--muted-foreground);
 }
+.oc-diag-subhead-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.oc-diag-subhead-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.oc-diag-text-btn {
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  border-radius: 6px;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.oc-diag-text-btn:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
 .oc-diag-check-item {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 9px 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px 9px 12px;
   border-radius: 10px;
   font-size: 12.5px;
   border: 1px solid var(--border);
+}
+.oc-diag-check-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.oc-diag-check-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.oc-diag-check-close:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
 }
 .oc-diag-check-item.oc-diag-level-error {
   background: color-mix(in srgb, var(--destructive) 10%, transparent);

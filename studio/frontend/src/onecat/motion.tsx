@@ -131,6 +131,17 @@ export function InterfaceMotion({ children }: { children: ReactNode }) {
 	);
 }
 
+const SPRING_TRANSFORM_TIMING = { duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)" } as const;
+const SPRING_SPIN_TIMING = { duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)" } as const;
+const SPRING_OPACITY_TIMING = { duration: 220, easing: "ease-out" } as const;
+
+const subscribeVisibility = (listener: () => void) => {
+	if (typeof document === "undefined") return () => {};
+	document.addEventListener("visibilitychange", listener);
+	return () => document.removeEventListener("visibilitychange", listener);
+};
+const getDocumentVisible = () => typeof document === "undefined" || !document.hidden;
+
 /** Smooth iOS/ColorOS vertical rolling numeric counter backed by @number-flow/react. */
 export function SpringNumber({
 	value,
@@ -146,6 +157,7 @@ export function SpringNumber({
 	className?: string;
 }) {
 	const { enabled } = useInterfaceMotion();
+	const visible = useSyncExternalStore(subscribeVisibility, getDocumentVisible);
 	return (
 		<NumberFlow
 			value={Number.isFinite(value) ? value : 0}
@@ -153,11 +165,11 @@ export function SpringNumber({
 			prefix={prefix}
 			suffix={suffix}
 			className={className}
-			animated={enabled}
+			animated={enabled && visible}
 			respectMotionPreference
-			transformTiming={{ duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }}
-			spinTiming={{ duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }}
-			opacityTiming={{ duration: 220, easing: "ease-out" }}
+			transformTiming={SPRING_TRANSFORM_TIMING}
+			spinTiming={SPRING_SPIN_TIMING}
+			opacityTiming={SPRING_OPACITY_TIMING}
 		/>
 	);
 }

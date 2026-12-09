@@ -28,11 +28,21 @@ type Card = {
 const cardPath = (repo: string) => `/api/models/card?catalog_id=${encodeURIComponent(repo)}`;
 
 // Reuse the preview already displayed in the library while the detail request refreshes.
+const MAX_CARD_PREVIEWS = 60;
 const previews = new Map<string, Card>();
+function rememberPreview(repo: string, card: Card) {
+  if (previews.has(repo)) previews.delete(repo);
+  previews.set(repo, card);
+  while (previews.size > MAX_CARD_PREVIEWS) {
+    const oldest = previews.keys().next().value;
+    if (oldest === undefined) break;
+    previews.delete(oldest);
+  }
+}
 function useModelCard(repo?: string | null) {
-  const query = useQuery<Card>(repo ? cardPath(repo) : null);
+  const query = useQuery<Card>(repo ? cardPath(repo) : null, 0, { refreshOnGlobal: false });
   useEffect(() => {
-    if (repo && query.data) previews.set(repo, query.data);
+    if (repo && query.data) rememberPreview(repo, query.data);
   }, [repo, query.data]);
   return { ...query, data: query.data ?? (repo ? previews.get(repo) : undefined) };
 }

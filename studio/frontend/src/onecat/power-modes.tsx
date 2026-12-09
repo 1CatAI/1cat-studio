@@ -145,7 +145,7 @@ export function PowerModes() {
 			: "";
 	const { data, error, refresh } = useQuery<ControlStatus>(
 		"/api/gpu/power-modes" + query,
-		2000,
+		6000,
 	);
 	const [localWaiting, setWaiting] = useState<PowerTarget | null>(null);
 	const [confirmed, setConfirmed] = useState<PowerTarget | null>(null);
@@ -153,6 +153,7 @@ export function PowerModes() {
 	const lastTarget = useRef<PowerTarget | null>(null);
 	const pending = data?.pending;
 	const waiting = localWaiting || (pending?.job !== notified.current ? pending : undefined);
+	useQuery<ControlStatus>(waiting ? "/api/gpu/power-modes" + query : null, 1500);
 	const displayTarget = waiting || confirmed;
 	const showingConfirmation = !!confirmed && !waiting;
 	const { data: jobs } = useQuery<{ items: Job[] }>(

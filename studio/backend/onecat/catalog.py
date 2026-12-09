@@ -622,6 +622,73 @@ def _apply_launch_overrides(
     return profile
 
 
+def _model_attention_heads(model_path: str | None) -> int | None:
+    if not model_path:
+        return None
+    cfg_file = Path(model_path).expanduser() / "config.json"
+    try:
+        cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    text = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
+    heads = text.get("num_attention_heads") or cfg.get("num_attention_heads")
+    return int(heads) if isinstance(heads, int) and heads > 0 else None
+
+
+def _smart_auto_tp(model: dict, pool: list[dict]) -> int:
+    """Choose a power-of-two TP width for auto-profile without over-allocating 8-GPU hosts."""
+    count = len(pool)
+    if count <= 1:
+        return 1
+    power = 1
+    while power * 2 <= count:
+        power *= 2
+    if power <= 4:
+        return power
+    heads = _model_attention_heads(model.get("path"))
+    # Avoid picking TP=8 when the model's attention heads aren't divisible by 8.
+    while power > 1 and heads and heads % power != 0:
+        power //= 2
+    if power <= 4:
+        return max(1, power)
+    # On 8+ GPU hosts, keep <=35B-class models on 4 GPUs by default when they fit
+    # comfortably in 4-GPU VRAM, reserving 8-GPU auto-sizing for larger checkpoints.
+    top4 = sorted(pool, key=lambda d: d["index"])[:4]
+    top4_vram_bytes = sum(int(d.get("memory_total_mib") or 0) * 1024 * 1024 for d in top4)
+    total_bytes = int(model.get("bytes") or model.get("size_bytes") or 0)
+    if total_bytes > 0 and top4_vram_bytes > 0:
+        from .vram import model_ple_offload_bytes
+
+        offload = model_ple_offload_bytes(model.get("path"), model.get("catalog_id"))
+        gpu_weight_bytes = max(0, total_bytes - offload)
+        if gpu_weight_bytes <= top4_vram_bytes * 0.50:
+            return 4
+    return power
+
+
+def _saved_default_profile(model: dict, *, runtime_id: str | None = None) -> dict | None:
+    """Return the model's explicitly saved default profile when it still matches."""
+    default_id = model.get("default_profile_id")
+    if not default_id:
+        return None
+    saved = db.get("profiles", default_id)
+    if not saved or not saved.get("model_path"):
+        return None
+    try:
+        saved_path = str(Path(saved["model_path"]).expanduser().resolve())
+        model_path = str(Path(model["path"]).expanduser().resolve())
+    except OSError:
+        saved_path = str(saved.get("model_path") or "")
+        model_path = str(model.get("path") or "")
+    if saved_path != model_path:
+        return None
+    if runtime_id and saved.get("runtime_id") != runtime_id:
+        return None
+    if not db.get("runtimes", saved.get("runtime_id", ""), {}).get("validated"):
+        return None
+    return saved
+
+
 def create_auto_profile(
     model_id,
     *,
@@ -639,6 +706,24 @@ def create_auto_profile(
         raise ValueError("Model not found")
     if model.get("role") == "draft":
         raise ValueError("A companion draft has no independent chat launch profile")
+    # Honor the user's saved default profile (e.g. a 4-GPU selection on an 8-GPU host)
+    # whenever no explicit GPU/TP override was requested.
+    explicit_topology = bool(gpu_uuids) or tensor_parallel_size is not None
+    if not explicit_topology:
+        saved_default = _saved_default_profile(model, runtime_id=runtime_id)
+        if saved_default:
+            validate_features(saved_default)
+            if max_model_len is not None or ple_offload is not None:
+                caps = capabilities(saved_default["model_path"], saved_default["runtime_id"])
+                selected_saved = gpu.selected_devices(saved_default.get("gpu_uuids") or [])
+                return _apply_launch_overrides(
+                    saved_default,
+                    caps,
+                    selected_saved,
+                    max_model_len=max_model_len,
+                    ple_offload=ple_offload,
+                )
+            return saved_default
     if runtime_id:
         runtime = db.get("runtimes", runtime_id, {})
     else:
@@ -659,19 +744,18 @@ def create_auto_profile(
     if not devices:
         raise ValueError("未检测到 NVIDIA GPU / No NVIDIA GPU detected")
     if gpu_uuids:
-        selected = [d for d in devices if d["uuid"] in set(gpu_uuids)]
+        by_uuid = {d["uuid"]: d for d in devices if d.get("uuid")}
+        selected = [by_uuid[u] for u in gpu_uuids if u in by_uuid]
         if len(selected) != len(gpu_uuids):
             raise ValueError("Selected GPU UUIDs are unavailable")
     else:
         sm70 = [d for d in devices if d.get("compute_capability") == [7, 0]]
         pool = sm70 or devices
-        wanted = int(tensor_parallel_size or len(pool))
-        # Use power-of-two TP widths up to the available GPU count when auto-sizing.
-        if tensor_parallel_size is None:
-            power = 1
-            while power * 2 <= len(pool):
-                power *= 2
-            wanted = power
+        wanted = (
+            int(tensor_parallel_size)
+            if tensor_parallel_size is not None
+            else _smart_auto_tp(model, pool)
+        )
         selected = sorted(pool, key=lambda d: d["index"])[: max(1, min(wanted, len(pool)))]
     has_zero_env = bool(
         ((runtime.get("capabilities") or {}).get("studio_bridge") or {}).get("zero_env_auto_profile")
@@ -706,6 +790,7 @@ def create_auto_profile(
                 model["path"],
                 runtime,
                 tensor_parallel_size=len(selected),
+                gpu_uuids=[d["uuid"] for d in selected],
             )
             if pf.get("supported"):
                 rec = (
@@ -735,6 +820,14 @@ def create_auto_profile(
     fallback_max_len = min(int(model.get("max_context") or 32768), 262144)
     if existing:
         patch = {}
+        if explicit_topology:
+            target_uuids = [d["uuid"] for d in selected]
+            if existing.get("gpu_uuids") != target_uuids:
+                patch["gpu_uuids"] = target_uuids
+            if existing.get("tensor_parallel_size") != len(selected):
+                patch["tensor_parallel_size"] = len(selected)
+            if gpu_uuids:
+                patch["portable_gpu_binding"] = False
         if tool_parser and not existing.get("tool_calling"):
             patch["tool_calling"] = True
             patch["tool_parser"] = tool_parser
@@ -808,6 +901,20 @@ def create_default_profile(model_id, *, max_model_len=None, ple_offload=None):
     from .schemas import Profile
 
     model = db.get("models", model_id, {})
+    saved_default = _saved_default_profile(model) if model else None
+    if saved_default:
+        validate_features(saved_default)
+        if max_model_len is not None or ple_offload is not None:
+            caps = capabilities(saved_default["model_path"], saved_default["runtime_id"])
+            selected = gpu.selected_devices(saved_default.get("gpu_uuids") or [])
+            return _apply_launch_overrides(
+                saved_default,
+                caps,
+                selected,
+                max_model_len=max_model_len,
+                ple_offload=ple_offload,
+            )
+        return saved_default
     if not model.get("catalog_id"):
         validated = [
             r
@@ -866,6 +973,8 @@ def create_default_profile(model_id, *, max_model_len=None, ple_offload=None):
         id = db.uid()
     profile["id"] = id
     db.put("profiles", id, profile)
+    if not model.get("default_profile_id"):
+        db.patch("models", model_id, {"default_profile_id": id})
     if max_model_len is not None or ple_offload is not None:
         caps = capabilities(profile["model_path"], profile["runtime_id"])
         selected = gpu.selected_devices(profile.get("gpu_uuids") or [])

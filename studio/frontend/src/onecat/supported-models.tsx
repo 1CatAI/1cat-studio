@@ -243,7 +243,7 @@ export function SupportedModels({
   hasLocalModels = false,
   externalQuery,
 }: {
-  onConfigure: (profile: Profile) => void;
+  onConfigure: (profile: Profile, modelId?: string) => void;
   downloadedOnly?: boolean;
   hasLocalModels?: boolean;
   externalQuery?: string;
@@ -259,10 +259,10 @@ export function SupportedModels({
   };
   const { data, error } = useQuery<{ items: Support[]; audited_at: string }>(
     "/api/models/supported",
-    2000,
+    15000,
   );
   const { data: engine } = useQuery<Engine>("/api/inference/status");
-  const { data: models } = useQuery<{ items: Model[] }>("/api/models/list", 5000);
+  const { data: models } = useQuery<{ items: Model[] }>("/api/models/list", 15000);
   const [query, setQuery] = useBrowserState("onecat:models-search:" + downloadedOnly, ""),
     [family, setFamily] = useBrowserState("onecat:models-family:" + downloadedOnly, ""),
     [modelKind, setModelKind] = useBrowserState("onecat:models-kind:" + downloadedOnly, ""),
@@ -284,6 +284,11 @@ export function SupportedModels({
   const terminalStates = ["completed", "failed", "cancelled", "paused"];
   const hasDownload = all.some(
     (item) => item.job && !terminalStates.includes(item.job.state),
+  );
+  // Keep catalog polling snappy only while a download job is active.
+  useQuery<{ items: Support[]; audited_at: string }>(
+    hasDownload ? "/api/models/supported" : null,
+    2500,
   );
   const { data: jobs } = useQuery<{ items: Job[] }>(
     hasDownload ? "/api/jobs" : null,
@@ -391,13 +396,32 @@ export function SupportedModels({
     return translate(reason);
   };
   async function configure(item: Support) {
+    if (item.model_id) {
+      try {
+        const localModel = models?.items.find((m) => m.id === item.model_id);
+        const saved = await api<{ items: Profile[] }>("/api/profiles");
+        const existing =
+          (localModel?.default_profile_id
+            ? saved.items.find((p) => p.id === localModel.default_profile_id)
+            : undefined) ||
+          (localModel
+            ? saved.items.find((p) => p.model_path === localModel.path)
+            : undefined);
+        if (existing) {
+          onConfigure({ ...existing }, item.model_id);
+          return;
+        }
+      } catch {
+        /* Fall back to catalog defaults if reading saved profiles fails. */
+      }
+    }
     const defaults = await modelDefaults(
       item.catalog_id!,
       item.model_id || undefined,
     );
     if (!defaults.profile)
       throw Error(defaults.reasons.map(reasonText).join(" · "));
-    onConfigure(defaults.profile);
+    onConfigure(defaults.profile, item.model_id || undefined);
   }
   if (downloadedOnly && data && downloadedCatalogCount === 0 && hasLocalModels) {
     return null;

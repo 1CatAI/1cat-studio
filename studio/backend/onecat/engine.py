@@ -569,6 +569,7 @@ def preflight_profile(
     pipeline_parallel_size: int = 1,
     draft_model_path: str | None = None,
     enforce_eager: bool = False,
+    gpu_uuids: list[str] | None = None,
 ) -> dict:
     """Ask the selected 1Cat-vLLM runtime for a fast (<1s) preflight estimate."""
     python_path = runtime.get("python_path")
@@ -592,6 +593,16 @@ def preflight_profile(
     }
     env = runtime_environment(runtime)
     env["PYTHONNOUSERSITE"] = "1"
+    if gpu_uuids:
+        from . import gpu
+
+        try:
+            devices = gpu.selected_devices(gpu_uuids)
+            if devices:
+                env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+                env["CUDA_VISIBLE_DEVICES"] = ",".join(str(d["index"]) for d in devices)
+        except ValueError:
+            pass
     try:
         proc = subprocess.run(
             [str(python_path), "-c", script, json.dumps(payload)],

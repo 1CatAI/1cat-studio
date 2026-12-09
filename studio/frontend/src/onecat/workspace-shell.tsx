@@ -107,10 +107,24 @@ export function Shell() {
   const { data: devices, error: deviceError } = useQuery<{
     gpus: GPU[];
     available: boolean;
-  }>("/api/gpu", 4000);
+  }>("/api/gpu", 5000);
   useEffect(() => {
     refreshEngine();
   }, [path, refreshEngine]);
+  const { enabled } = useInterfaceMotion();
+  const wide = useMedia("(min-width: 1280px)"),
+    mobile = useMedia("(max-width: 639px)");
+  const [pinPreference, setPinned] = useBrowserState<unknown>(
+    "onecat:history-pinned",
+    false,
+    true,
+  );
+  const [openPreference, setHistoryOpen] = useBrowserState<unknown>(
+    "onecat:history-open",
+    false,
+  );
+  const pinned = pinPreference === true && wide;
+  const historyOpen = pinned || openPreference === true;
   const [search, setSearch] = useBrowserState("onecat:history-search", "");
   const [searchQuery, setSearchQuery] = useState("");
   const [historyCount, setHistoryCount] = useState(40);
@@ -119,9 +133,11 @@ export function Shell() {
     return () => clearTimeout(timer);
   }, [search]);
   const { data: history, error: historyError } = useQuery<{ items: Thread[] }>(
-    "/api/chat/threads" +
-      (searchQuery ? "?q=" + encodeURIComponent(searchQuery) : ""),
-    3000,
+    historyOpen && conversation.location.last !== "agent"
+      ? "/api/chat/threads" +
+        (searchQuery ? "?q=" + encodeURIComponent(searchQuery) : "")
+      : null,
+    5000,
   );
   const midnight = new Date().setHours(0, 0, 0, 0);
   const groupOf = (thread: Thread) =>
@@ -153,20 +169,6 @@ export function Shell() {
     { to: "/performance", label: t("性能与能效", "Performance"), icon: Gauge },
     { to: "/service", label: t("服务", "Service"), icon: Server },
   ] as const;
-  const { enabled } = useInterfaceMotion();
-  const wide = useMedia("(min-width: 1280px)"),
-    mobile = useMedia("(max-width: 639px)");
-  const [pinPreference, setPinned] = useBrowserState<unknown>(
-    "onecat:history-pinned",
-    false,
-    true,
-  );
-  const [openPreference, setHistoryOpen] = useBrowserState<unknown>(
-    "onecat:history-open",
-    false,
-  );
-  const pinned = pinPreference === true && wide;
-  const historyOpen = pinned || openPreference === true;
   const [mobileOpen, setMobileOpen] = useState(false);
   const historyTrigger = useRef<HTMLButtonElement>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);

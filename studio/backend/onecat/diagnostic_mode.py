@@ -364,7 +364,8 @@ def _collect_gpu_info() -> dict[str, Any]:
 
     devices = []
     driver_version = None
-    for idx, dev in enumerate(snap.get("devices") or []):
+    raw_devices = snap.get("gpus") if isinstance(snap.get("gpus"), list) else (snap.get("devices") or [])
+    for idx, dev in enumerate(raw_devices):
         if not isinstance(dev, dict):
             continue
         if not driver_version and dev.get("driver_version"):
@@ -374,8 +375,8 @@ def _collect_gpu_info() -> dict[str, Any]:
                 "index": dev.get("index", idx),
                 "name": dev.get("name"),
                 "uuid": dev.get("uuid"),
-                "memory_used_mb": dev.get("memory_used_mb") or dev.get("memory_used"),
-                "memory_total_mb": dev.get("memory_total_mb") or dev.get("memory_total"),
+                "memory_used_mb": dev.get("memory_used_mb") or dev.get("memory_used_mib") or dev.get("memory_used"),
+                "memory_total_mb": dev.get("memory_total_mb") or dev.get("memory_total_mib") or dev.get("memory_total"),
                 "temperature_c": dev.get("temperature_c") or dev.get("temperature"),
                 "power_w": dev.get("power_w") or dev.get("power_draw"),
                 "utilization_pct": dev.get("utilization_gpu") or dev.get("utilization"),
@@ -452,15 +453,22 @@ def _inspect_local_model_meta(path_str: str | None) -> dict[str, Any]:
 
     tok_path = p / "tokenizer_config.json"
     jinja_path = p / "chat_template.jinja"
-    if jinja_path.is_file():
-        info["has_chat_template"] = True
-    elif tok_path.is_file():
-        try:
-            tok = json.loads(tok_path.read_text(encoding="utf-8", errors="ignore"))
-            if isinstance(tok, dict):
-                info["has_chat_template"] = bool(tok.get("chat_template"))
-        except Exception:
-            pass
+    tpl_json_path = p / "chat_template.json"
+    # Draft / speculator weights (e.g. DFlash2 / Eagle) do not carry a chat template.
+    lower_name = p.name.lower()
+    lower_type = str(info.get("model_type") or "").lower()
+    is_draft = any(k in lower_name or k in lower_type for k in ("dflash", "eagle", "draft", "speculator"))
+    info["is_draft"] = is_draft
+    if not is_draft:
+        if jinja_path.is_file() or tpl_json_path.is_file():
+            info["has_chat_template"] = True
+        elif tok_path.is_file():
+            try:
+                tok = json.loads(tok_path.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(tok, dict):
+                    info["has_chat_template"] = bool(tok.get("chat_template"))
+            except Exception:
+                pass
     return info
 
 
@@ -487,11 +495,11 @@ def _collect_models_and_profiles() -> dict[str, Any]:
                 "name": p.get("name"),
                 "model_id": p.get("model_id"),
                 "runtime_id": p.get("runtime_id"),
-                "gpu_ids": p.get("gpu_ids"),
-                "tensor_parallel": p.get("tensor_parallel"),
+                "gpu_ids": p.get("gpu_uuids") or p.get("gpu_ids"),
+                "tensor_parallel": p.get("tensor_parallel_size") or p.get("tensor_parallel"),
                 "max_model_len": p.get("max_model_len"),
                 "kv_cache_dtype": p.get("kv_cache_dtype"),
-                "speculative_mode": p.get("speculative_mode"),
+                "speculative_mode": p.get("speculative_mode") or (p.get("speculative_config") or {}).get("method"),
                 "tool_calling": p.get("tool_calling"),
                 "auto_profile": p.get("auto_profile"),
             }
@@ -503,16 +511,20 @@ def _collect_runtimes() -> list[dict[str, Any]]:
     out = []
     for r in db.all_records("runtimes")[:30]:
         caps = r.get("capabilities") if isinstance(r.get("capabilities"), dict) else {}
+        py_path = r.get("python_path") or r.get("python")
+        py_ok = bool(py_path and Path(str(py_path)).exists())
+        status = r.get("status") or ("ready" if py_ok else "missing_python")
         out.append(
             {
                 "id": r.get("id"),
                 "name": r.get("name"),
-                "version": r.get("version"),
-                "vllm_version": r.get("vllm_version") or caps.get("vllm_version"),
+                "version": r.get("version") or (r.get("release") or {}).get("version"),
+                "vllm_version": r.get("vllm_version") or caps.get("distribution_version") or caps.get("vllm_version"),
                 "python_version": r.get("python_version") or caps.get("python_version"),
                 "cuda_version": r.get("cuda_version") or caps.get("cuda_version"),
                 "torch_version": r.get("torch_version") or caps.get("torch_version"),
-                "status": r.get("status") or ("ready" if r.get("python") and Path(str(r.get("python"))).exists() else "missing_python"),
+                "validated": bool(r.get("validated")),
+                "status": status,
                 "source": r.get("source"),
                 "error": redact_text(r.get("error"), max_len=400) if r.get("error") else None,
             }
@@ -523,7 +535,11 @@ def _collect_runtimes() -> list[dict[str, Any]]:
 def _collect_jobs() -> list[dict[str, Any]]:
     out = []
     try:
-        raw_jobs = jobs.list_jobs()
+        raw_jobs = sorted(
+            jobs.list_jobs(),
+            key=lambda j: float(j.get("updated_at") or j.get("finished_at") or j.get("created_at") or 0),
+            reverse=True,
+        )
     except Exception:
         raw_jobs = []
     for j in raw_jobs[:20]:
@@ -650,15 +666,21 @@ def _compute_auto_checks(
                     }
                 )
 
-    # 5. Missing chat_template on models
+    # 5. Missing chat_template on non-draft models (skip if that model is already serving cleanly)
+    active_model_path = str((eng.get("profile") or {}).get("model_path") or "")
+    engine_ready = eng.get("state") == "ready"
     for mod in models_profiles.get("models") or []:
+        if mod.get("is_draft"):
+            continue
+        if engine_ready and active_model_path and mod.get("path") == active_model_path:
+            continue
         if mod.get("has_chat_template") is False:
             checks.append(
                 {
                     "code": f"missing_chat_template_{mod.get('id')}",
                     "level": "warning",
-                    "title": f"模型缺少 chat_template: {mod.get('name') or mod.get('id')}",
-                    "detail": "对话请求可能报 400 BadRequestError (tokenizer.chat_template is not set)。",
+                    "title": f"模型未检测到显式 chat_template: {mod.get('name') or mod.get('id')}",
+                    "detail": "如引擎未提供内置模板，对话可能报 400 (tokenizer.chat_template is not set)；若当前可正常对话可忽略。",
                 }
             )
 
@@ -673,10 +695,32 @@ def _compute_auto_checks(
             }
         )
 
-    # 7. Recent failed jobs
-    failed_jobs = [j for j in recent_jobs if j.get("status") == "failed"]
-    if failed_jobs:
-        latest = failed_jobs[0]
+    # 7. Recent unresolved failed jobs (within 24h and not superseded by a newer completed job)
+    now_ts = time.time()
+    latest_completed_by_kind: dict[str, float] = {}
+    for j in recent_jobs:
+        if j.get("status") == "completed":
+            k = str(j.get("kind") or "")
+            ts = float(j.get("updated") or j.get("created") or 0)
+            if ts > latest_completed_by_kind.get(k, 0):
+                latest_completed_by_kind[k] = ts
+
+    unresolved_failed = []
+    for j in recent_jobs:
+        if j.get("status") != "failed":
+            continue
+        k = str(j.get("kind") or "")
+        ts = float(j.get("updated") or j.get("created") or 0)
+        if ts and now_ts - ts > 86400:
+            continue
+        if ts <= latest_completed_by_kind.get(k, 0):
+            continue
+        if k == "start_model" and engine_ready:
+            continue
+        unresolved_failed.append(j)
+
+    if unresolved_failed:
+        latest = unresolved_failed[0]
         checks.append(
             {
                 "code": "recent_job_failed",

@@ -59,6 +59,28 @@ import {
   saveFile,
 } from "./common";
 
+function gpuSelectionLabel(uuids: string[] | undefined, devices?: GPU[], tp?: number) {
+  const list = uuids || [];
+  const count = tp || list.length || 1;
+  if (!list.length) return `TP${count}`;
+  if (!devices?.length) return `TP${count}`;
+  const indexByUuid = new Map(devices.map((d) => [d.uuid, d.index]));
+  const indices = list
+    .map((u) => indexByUuid.get(u))
+    .filter((i): i is number => i !== undefined)
+    .sort((a, b) => a - b);
+  if (!indices.length) return `TP${count}`;
+  const contiguous =
+    indices.length > 1 &&
+    indices.every((v, idx) => idx === 0 || v === indices[idx - 1] + 1);
+  const rangeText = contiguous
+    ? `GPU ${indices[0]}–${indices[indices.length - 1]}`
+    : `GPU ${indices.join(",")}`;
+  return devices.length > indices.length || indices[0] !== 0
+    ? `TP${count} (${rangeText})`
+    : `TP${count}`;
+}
+
 export function newProfile(model: Model, runtimeId: string): Profile {
   return {
     name: modelLabel(model.name),
@@ -417,6 +439,11 @@ export function ProfileEditor({
     !!vramEstimate &&
     vramEstimate.status !== "ok";
   const changed = activeProfile ? [
+    [
+      t("显卡", "GPUs"),
+      gpuSelectionLabel(activeProfile.gpu_uuids, gpus?.gpus, activeProfile.tensor_parallel_size),
+      gpuSelectionLabel(p.gpu_uuids, gpus?.gpus, p.tensor_parallel_size),
+    ],
     [t("上下文", "Context"), formatContextLen(activeProfile.max_model_len), formatContextLen(p.max_model_len)],
     [t("加速", "Acceleration"), accelerationLabel(activeProfile) || t("关闭", "Off"),
       accelerationLabel({ speculative_config: specValue }) || t("关闭", "Off")],
@@ -838,22 +865,92 @@ export function ProfileEditor({
       </div>
       <div className="oc-profile-gpus">
       <Field
-        label={t("运行显卡", "GPUs")}
+        label={
+          gpus?.gpus.length
+            ? t(
+                `运行显卡（已选 ${p.gpu_uuids.length} / ${gpus.gpus.length} 张 · TP${Math.max(1, p.gpu_uuids.length)}）`,
+                `GPUs (${p.gpu_uuids.length} / ${gpus.gpus.length} selected · TP${Math.max(1, p.gpu_uuids.length)})`,
+              )
+            : t("运行显卡", "GPUs")
+        }
       >
+        {(gpus?.gpus.length || 0) >= 4 && (
+          <div className="oc-gpu-quick-presets" role="group" aria-label={t("显卡快速选择", "GPU quick select")}>
+            {(() => {
+              const sortedGpus = [...(gpus?.gpus || [])].sort((a, b) => a.index - b.index);
+              const presets: { key: string; label: string; uuids: string[] }[] = [];
+              if (sortedGpus.length > 4) {
+                for (let start = 0; start + 4 <= sortedGpus.length; start += 4) {
+                  const bank = sortedGpus.slice(start, start + 4);
+                  presets.push({
+                    key: `bank-${start}`,
+                    label: t(
+                      `GPU ${bank[0].index}–${bank[bank.length - 1].index}（4卡）`,
+                      `GPU ${bank[0].index}–${bank[bank.length - 1].index} (4 GPUs)`,
+                    ),
+                    uuids: bank.map((g) => g.uuid),
+                  });
+                }
+              }
+              if (sortedGpus.length >= 2) {
+                const pair = sortedGpus.slice(0, 2);
+                presets.push({
+                  key: "first-2",
+                  label: t("前 2 卡", "First 2"),
+                  uuids: pair.map((g) => g.uuid),
+                });
+              }
+              presets.push({
+                key: "all",
+                label: t(`全部 ${sortedGpus.length} 卡`, `All ${sortedGpus.length}`),
+                uuids: sortedGpus.map((g) => g.uuid),
+              });
+              const currentKey = [...p.gpu_uuids].sort().join(",");
+              return presets.map((preset) => {
+                const active = [...preset.uuids].sort().join(",") === currentKey;
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    className="oc-ctx-pill"
+                    aria-pressed={active}
+                    onClick={() =>
+                      setP((prev) => ({
+                        ...prev,
+                        gpu_uuids: preset.uuids,
+                        tensor_parallel_size: Math.max(1, preset.uuids.length),
+                      }))
+                    }
+                  >
+                    {preset.label}
+                  </button>
+                );
+              });
+            })()}
+          </div>
+        )}
         <div className="oc-gpu-choices">
-          {gpus?.gpus.map((d) => (
+          {[...(gpus?.gpus || [])]
+            .sort((a, b) => a.index - b.index)
+            .map((d) => (
             <label key={d.uuid} className="oc-gpu-choice">
               <Checkbox
                 checked={p.gpu_uuids.includes(d.uuid)}
                 onCheckedChange={(checked) => {
-                  const selected = checked
-                    ? [...p.gpu_uuids, d.uuid]
-                    : p.gpu_uuids.filter((id) => id !== d.uuid);
-                  setP((prev) => ({
-                    ...prev,
-                    gpu_uuids: selected,
-                    tensor_parallel_size: Math.max(1, selected.length),
-                  }));
+                  const order = new Map((gpus?.gpus || []).map((g) => [g.uuid, g.index]));
+                  setP((prev) => {
+                    const nextSet = new Set(prev.gpu_uuids);
+                    if (checked) nextSet.add(d.uuid);
+                    else nextSet.delete(d.uuid);
+                    const selected = [...nextSet].sort(
+                      (a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0),
+                    );
+                    return {
+                      ...prev,
+                      gpu_uuids: selected,
+                      tensor_parallel_size: Math.max(1, selected.length),
+                    };
+                  });
                 }}
               />
               <span>
@@ -872,6 +969,14 @@ export function ProfileEditor({
             </label>
           ))}
         </div>
+        {p.gpu_uuids.length > 0 && (p.gpu_uuids.length & (p.gpu_uuids.length - 1)) !== 0 && (
+          <p className="oc-muted" style={{ margin: "6px 0 0", fontSize: 12 }}>
+            {t(
+              `当前选择了 ${p.gpu_uuids.length} 张显卡（非 2 的幂），部分模型可能无法按 TP${p.gpu_uuids.length} 均匀切分注意力头，建议选择 1 / 2 / 4 / 8 张。`,
+              `${p.gpu_uuids.length} GPUs selected (not a power of two). Most models split attention heads cleanly on 1, 2, 4, or 8 GPUs.`,
+            )}
+          </p>
+        )}
       </Field>
         <Field label={t("显存使用上限", "GPU memory limit")}>
           <div className="oc-memory-limit">
@@ -982,15 +1087,16 @@ export function ModelsPage() {
   const { runWithVramCheck, vramModal } = useVramGuardedLaunch();
   const { data: models, error } = useQuery<{ items: Model[] }>(
     "/api/models/list",
-    5000,
+    15000,
   );
   const { data: profiles } = useQuery<{ items: Profile[]; recommended_updates?: Record<string, Partial<Profile>> }>("/api/profiles");
   const { data: runtimes } = useQuery<{ items: Runtime[] }>("/api/runtimes");
+  const { data: gpus } = useQuery<{ gpus: GPU[] }>("/api/gpu");
   const { data: engine } = useQuery<Engine>("/api/inference/status", 3000);
   const { data: settings } = useQuery<Settings>("/api/settings");
   const [importOpen, setImportOpen] = useState(false),
     [path, setPath] = useState(""),
-    [editor, setEditor] = useState<Profile | null>(null),
+    [editor, setEditor] = useState<{ profile: Profile; modelId?: string } | null>(null),
     [command, setCommand] = useState(""),
     [deleteTarget, setDeleteTarget] = useState<DeleteModelTarget | null>(null),
     [launchCtx, setLaunchCtx] = useState<Record<string, number>>({}),
@@ -1044,7 +1150,7 @@ export function ModelsPage() {
           </TabsTrigger>
         </TabsList>
         <TabsContent value="supported">
-          <SupportedModels onConfigure={setEditor} />
+          <SupportedModels onConfigure={(profile, modelId) => setEditor({ profile, modelId })} />
         </TabsContent>
         <TabsContent value="local">
           <div className="oc-downloaded-header">
@@ -1074,7 +1180,7 @@ export function ModelsPage() {
             )}
           </div>
           <SupportedModels
-            onConfigure={setEditor}
+            onConfigure={(profile, modelId) => setEditor({ profile, modelId })}
             downloadedOnly
             hasLocalModels={localOnlyModels.length > 0}
             externalQuery={downloadedQuery}
@@ -1179,11 +1285,23 @@ export function ModelsPage() {
                             variant="ghost"
                             disabled={!m.catalog_id && !runtimes?.items.length}
                             run={async () => {
+                              const saved = profiles?.items || [];
+                              const existing =
+                                (m.default_profile_id
+                                  ? saved.find((p) => p.id === m.default_profile_id)
+                                  : undefined) ||
+                                saved.find((p) => p.model_path === m.path);
+                              if (existing) {
+                                setEditor({ profile: { ...existing }, modelId: m.id });
+                                return;
+                              }
                               if (m.catalog_id) {
                                 const defaults = await modelDefaults(m.catalog_id, m.id);
                                 if (!defaults.profile) throw Error(defaults.reasons.join(" · "));
-                                setEditor(defaults.profile);
-                              } else setEditor(newProfile(m, runtimes!.items[0].id));
+                                setEditor({ profile: defaults.profile, modelId: m.id });
+                              } else {
+                                setEditor({ profile: newProfile(m, runtimes!.items[0].id), modelId: m.id });
+                              }
                             }}
                           >
                             <Settings2 size={14} />
@@ -1271,10 +1389,10 @@ export function ModelsPage() {
               if (model?.catalog_id) {
                 try {
                   const defaults = await modelDefaults(model.catalog_id, model.id);
-                  if (defaults.profile) { setEditor({ ...defaults.profile, id: undefined, name: modelLabel(model.name) }); return; }
+                  if (defaults.profile) { setEditor({ profile: { ...defaults.profile, id: undefined, name: modelLabel(model.name) } }); return; }
                 } catch { /* Local/custom profiles remain available if a catalog recipe is unavailable. */ }
               }
-              setEditor(newProfile(model || { id: "", name: t("新建预设", "New profile"), path: "", source: "local", bytes: 0, quantization: "" }, runtimes?.items[0]?.id || ""));
+              setEditor({ profile: newProfile(model || { id: "", name: t("新建预设", "New profile"), path: "", source: "local", bytes: 0, quantization: "" }, runtimes?.items[0]?.id || "") });
             }}
           >
             <Plus />
@@ -1289,13 +1407,16 @@ export function ModelsPage() {
               )}
             />
           ) : (
-            profiles.items.map((p) => (
+            profiles.items.map((p) => {
+              const matchedModel = models?.items.find((m) => m.path === p.model_path);
+              return (
               <article className="oc-panel" key={p.id}>
                 <div className="oc-row">
                   <div>
                     <h2>{p.name || modelLabel(p)}</h2>
                     <p className="oc-muted">
                       {p.served_model_name} ·{" "}
+                      {gpuSelectionLabel(p.gpu_uuids, gpus?.gpus, p.tensor_parallel_size)} ·{" "}
                       {formatContextLen(p.max_model_len)} ·{" "}
                       {accelerationLabel(p) || t("基础推理", "Target only")}
                       {p.ple_offload && p.ple_offload !== "auto"
@@ -1321,7 +1442,7 @@ export function ModelsPage() {
                       : t("未运行", "Stopped")}
                   </span>
                 </div>
-                {engine?.profile_id === p.id && engine?.profile && ["max_model_len", "dtype", "kv_cache_dtype", "tensor_parallel_size", "runtime_id", "ple_offload", "speculative_config", "tool_calling", "vision_enabled", "extra_args"].some(key => JSON.stringify(p[key as keyof Profile]) !== JSON.stringify(engine?.profile?.[key as keyof Profile])) &&
+                {engine?.profile_id === p.id && engine?.profile && ["max_model_len", "dtype", "kv_cache_dtype", "tensor_parallel_size", "gpu_uuids", "runtime_id", "ple_offload", "speculative_config", "tool_calling", "vision_enabled", "extra_args"].some(key => JSON.stringify(p[key as keyof Profile]) !== JSON.stringify(engine?.profile?.[key as keyof Profile])) &&
                   <p className="oc-profile-change">{t("重启模型后应用已保存的设置。", "Restart the model to apply the saved settings.")}</p>}
                 <div className="oc-actions oc-spaced">
                   <Action
@@ -1344,7 +1465,7 @@ export function ModelsPage() {
                       {t("一键更新到推荐配置", "Update to recommended settings")}
                     </Action>
                   )}
-                  <Button variant="outline" onClick={() => setEditor({ ...p })}>
+                  <Button variant="outline" onClick={() => setEditor({ profile: { ...p }, modelId: matchedModel?.id })}>
                     <Settings2 />
                     {t("配置", "Configure")}
                   </Button>
@@ -1365,7 +1486,7 @@ export function ModelsPage() {
                   <Button
                     variant="ghost"
                     onClick={() =>
-                      setEditor({ ...p, id: undefined, name: p.name + " copy" })
+                      setEditor({ profile: { ...p, id: undefined, name: p.name + " copy" } })
                     }
                   >
                     <Copy />
@@ -1410,7 +1531,8 @@ export function ModelsPage() {
                   </Popover.Content></Popover.Portal></Popover.Root>
                 </div>
               </article>
-            ))
+              );
+            })
           )}
           <Field label={t("导入预设 JSON", "Import profile JSON")}>
             <Input
@@ -1421,8 +1543,10 @@ export function ModelsPage() {
                 if (file) {
                   try {
                     setEditor({
-                      ...JSON.parse(await file.text()),
-                      id: undefined,
+                      profile: {
+                        ...JSON.parse(await file.text()),
+                        id: undefined,
+                      },
                     });
                   } catch {
                     setCommand(
@@ -1464,8 +1588,9 @@ export function ModelsPage() {
         </Action>
       </Modal>
       {editor && (
-        <ProfileEditor key={editor.id || editor.model_path || "new"}
-          initial={editor}
+        <ProfileEditor key={editor.profile.id || editor.modelId || editor.profile.model_path || "new"}
+          initial={editor.profile}
+          modelId={editor.modelId}
           onClose={() => {
             setEditor(null);
             refreshData();

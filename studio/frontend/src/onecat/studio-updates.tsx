@@ -485,8 +485,18 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
   const latestShort = release?.latest_display || shortVersion(latestVersion);
   const available =
     !!release?.available && !!latestVersion && latestVersion !== currentVersion;
+  // Only show the post-OTA "Reload workspace" card in the browser session that actually
+  // witnessed the upgrade, and never let a stale status.json hide a newer available update.
   const justInstalled =
-    stage === "installed" && status?.version === currentVersion;
+    !available &&
+    sawRestart.current &&
+    stage === "installed" &&
+    status?.version === currentVersion;
+  const staleFailure =
+    (stage === "failed" || stage === "rolled_back") &&
+    available &&
+    !!status?.version &&
+    status.version !== latestVersion;
 
   // Auto-reconnect smoothly across the ~2s systemd restart window during OTA.
   useEffect(() => {
@@ -632,12 +642,12 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
     ? "checking"
     : busy || reconnecting
       ? "updating"
-      : stage === "failed" || stage === "rolled_back"
+      : (stage === "failed" || stage === "rolled_back") && !staleFailure
         ? "failed"
-        : justInstalled
-          ? "installed"
-          : available
-            ? "available"
+        : available
+          ? "available"
+          : justInstalled
+            ? "installed"
             : "current";
 
   const spotlightPillars = [

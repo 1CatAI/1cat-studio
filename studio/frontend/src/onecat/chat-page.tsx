@@ -123,9 +123,11 @@ export function ChatPage() {
     messages: Message[];
     generation?: ChatRun;
   }>(threadId ? "/api/chat/threads/" + threadId : null);
-  const { data: runs } = useQuery<{ items: ChatRun[] }>("/api/chat/runs", 1500);
+  const { data: runs } = useQuery<{ items: ChatRun[] }>("/api/chat/runs", 8000);
   const [activeRun, setActiveRun] = useState<ChatRun>();
   const [reconnecting, setReconnecting] = useState(false);
+  const hasLiveRuns = !!activeRun || (runs?.items || []).some((r) => r.state === "running");
+  useQuery<{ items: ChatRun[] }>(hasLiveRuns ? "/api/chat/runs" : null, 1500);
   const { data: engine, error: engineError } = useQuery<Engine>("/api/inference/status", 3000);
   const { data: options } = useQuery<{ thinking: ThinkingSupport }>("/api/inference/options?profile=" + (engine?.profile_id || ""));
   const [hydratedThread, setHydratedThread] = useState<string>();
@@ -159,6 +161,7 @@ export function ChatPage() {
   } | null>(null);
   useEffect(() => {
     setPreview(null);
+    arrived.current.clear();
   }, [scope]);
   const [attachments, setAttachments] = useBrowserState<
     { id: string; name: string }[]

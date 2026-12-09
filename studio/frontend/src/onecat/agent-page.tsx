@@ -408,7 +408,7 @@ export function AgentHistory() {
     }, 200);
     return () => clearTimeout(timer);
   }, [search]);
-  const { data, error } = useQuery<{ items: AgentTask[] }>(`/api/agent/tasks?q=${encodeURIComponent(query)}&offset=${offset}`, 3000);
+  const { data, error } = useQuery<{ items: AgentTask[] }>(`/api/agent/tasks?q=${encodeURIComponent(query)}&offset=${offset}`, 8000);
   const filtered = data?.items;
   return (
     <div className="oc-agent-history">
@@ -457,14 +457,14 @@ export function AgentPage() {
   const { task: taskId, source } = useSearch({ strict: false }) as { task?: string; source?: string };
   const { task, error: connectionError } = useAgentTask(taskId);
   const { data: taskAggregate, error: aggregateError } = useQuery<DecodeAggregate>(
-    task?.engine === "dsh" || task?.engine === "pi"
+    task && activeAgent(task.state) && (task.engine === "dsh" || task.engine === "pi")
       ? `/api/requests/aggregate?window_s=2&agent_task_id=${encodeURIComponent(task.id)}`
       : null,
     1000,
   );
   const currentAggregate = aggregateError ? undefined : taskAggregate || task?.decode_aggregate;
-  const { data: projects, error: projectsError } = useQuery<{ items: AgentProject[] }>("/api/agent/projects", 5000);
-  const { data: status, error: statusError } = useQuery<AgentStatus>("/api/agent/status", 4000);
+  const { data: projects, error: projectsError } = useQuery<{ items: AgentProject[] }>("/api/agent/projects", 15000);
+  const { data: status, error: statusError } = useQuery<AgentStatus>("/api/agent/status", 10000);
   const [selected, select] = useBrowserState("onecat:agent-project", "");
   const projectId = taskId ? task?.project_id || selected : selected;
   const project = projects?.items.find((p) => p.id === projectId);

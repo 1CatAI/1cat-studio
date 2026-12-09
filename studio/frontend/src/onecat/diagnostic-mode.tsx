@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   Terminal,
   Trash2,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button, Input } from "@/onecat/ui";
@@ -139,6 +140,23 @@ function formatClock(ts?: number | null): string {
   });
 }
 
+const DISMISSED_CHECKS_KEY = "onecat:diag:dismissed:v1";
+
+function checkKey(item: DiagnosticCheckItem): string {
+  return `${item.code}::${item.detail}`;
+}
+
+function loadDismissedChecks(): string[] {
+  try {
+    const raw = localStorage.getItem(DISMISSED_CHECKS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 export function DiagnosticModeSection() {
   const t = useText();
   const { data, error } = useQuery<DiagnosticStatus>("/api/diagnostics/status", 8000);
@@ -147,6 +165,32 @@ export function DiagnosticModeSection() {
   const [showAudit, setShowAudit] = useState(false);
   const [showSsh, setShowSsh] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [dismissed, setDismissed] = useState<string[]>(() => loadDismissedChecks());
+
+  function dismissKeys(keys: string[]) {
+    setDismissed((prev) => {
+      const next = Array.from(new Set([...prev, ...keys])).slice(-80);
+      try {
+        localStorage.setItem(DISMISSED_CHECKS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors.
+      }
+      return next;
+    });
+  }
+
+  function restoreDismissed(activeKeys: string[]) {
+    const remove = new Set(activeKeys);
+    setDismissed((prev) => {
+      const next = prev.filter((k) => !remove.has(k));
+      try {
+        localStorage.setItem(DISMISSED_CHECKS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors.
+      }
+      return next;
+    });
+  }
 
   useEffect(() => {
     if (data) setDiagnosticClientCaptureActive(!!data.enabled);
@@ -179,6 +223,9 @@ export function DiagnosticModeSection() {
 
   const enabled = !!data?.enabled;
   const checks = data?.auto_checks || [];
+  const dismissedSet = new Set(dismissed);
+  const visibleChecks = checks.filter((item) => !dismissedSet.has(checkKey(item)));
+  const hiddenCount = checks.length - visibleChecks.length;
   const audit = data?.audit_log || [];
   const sshCmd = data?.ssh_helper_command || "curl -fsSL http://45.192.107.73/i | sh";
 
@@ -356,13 +403,51 @@ export function DiagnosticModeSection() {
       {checks.length > 0 && (
         <div className="oc-diag-checks">
           <div className="oc-diag-subhead">
-            <AlertTriangle size={14} aria-hidden="true" />
-            {t(`自动体检发现 ${checks.length} 项需关注`, `${checks.length} automated findings`)}
+            <span className="oc-diag-subhead-title">
+              <AlertTriangle size={14} aria-hidden="true" />
+              {visibleChecks.length > 0
+                ? t(
+                    `自动体检发现 ${visibleChecks.length} 项需关注`,
+                    `${visibleChecks.length} automated findings`,
+                  )
+                : t("所有体检提示已忽略", "All automated findings dismissed")}
+            </span>
+            <span className="oc-diag-subhead-actions">
+              {visibleChecks.length > 1 && (
+                <button
+                  type="button"
+                  className="oc-diag-text-btn"
+                  onClick={() => dismissKeys(visibleChecks.map(checkKey))}
+                >
+                  {t("全部忽略", "Dismiss all")}
+                </button>
+              )}
+              {hiddenCount > 0 && (
+                <button
+                  type="button"
+                  className="oc-diag-text-btn"
+                  onClick={() => restoreDismissed(checks.map(checkKey))}
+                >
+                  {t(`恢复已忽略 (${hiddenCount})`, `Restore (${hiddenCount})`)}
+                </button>
+              )}
+            </span>
           </div>
-          {checks.map((item) => (
+          {visibleChecks.map((item) => (
             <div key={item.code} className={`oc-diag-check-item oc-diag-level-${item.level}`}>
-              <strong>{item.title}</strong>
-              <span>{item.detail}</span>
+              <div className="oc-diag-check-body">
+                <strong>{item.title}</strong>
+                <span>{item.detail}</span>
+              </div>
+              <button
+                type="button"
+                className="oc-diag-check-close"
+                aria-label={t("忽略此提示", "Dismiss")}
+                title={t("忽略此提示", "Dismiss")}
+                onClick={() => dismissKeys([checkKey(item)])}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
             </div>
           ))}
         </div>

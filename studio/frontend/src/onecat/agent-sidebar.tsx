@@ -66,7 +66,10 @@ export function AgentSidebar({
 }) {
   const t = useText();
   const { enabled } = useInterfaceMotion();
-  const { data: tasksData } = useQuery<{ items: AgentTask[] }>("/api/agent/tasks?limit=400", 2500);
+  const tasksPath = open ? "/api/agent/tasks?limit=400" : null;
+  const { data: tasksData } = useQuery<{ items: AgentTask[] }>(tasksPath, 10000);
+  const hasActiveTasks = (tasksData?.items || []).some((item) => activeAgent(item.state));
+  useQuery<{ items: AgentTask[] }>(hasActiveTasks ? tasksPath : null, 2500);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [collapsedProjects, setCollapsedProjects] = useBrowserState<Record<string, boolean>>("onecat:agent-collapsed-projects", {});
