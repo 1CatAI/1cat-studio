@@ -27,14 +27,31 @@ def excerpt(text, limit):
     return text[:head] + "…" + text[-(limit - head):]
 
 
+# The title follows the language of the conversation: 12 characters is enough in
+# Chinese/Japanese/Korean, but other languages need about four times as many.
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+_TITLE_PROMPT = ("Write a short title (at most 6 words) that summarizes the {what} below, keeping key "
+                 "{names}. Write the title in the same language as the user's message. Output only "
+                 "the title itself, without quotes, prefixes or final punctuation.")
+
+
+def _shorten(line):
+    if len(_CJK.findall(line)) * 2 >= len(line.replace(" ", "")):
+        return line[:12].rstrip()
+    if len(line) <= 48:
+        return line
+    cut = line[:48]
+    return (cut.rsplit(" ", 1)[0] if " " in cut[20:] else cut).rstrip(" ,;:-")
+
+
 def clean_title(text):
     if not isinstance(text, str):
         return ""
     text = re.sub(r"<think>.*?(?:</think>|$)", "", text, flags=re.S | re.I).strip()
     if not text:
         return ""
-    line = re.sub(r"^(?:标题|Title)\s*[:：]\s*", "", text.splitlines()[0], flags=re.I)
-    return line.strip(" \t#*「」『』《》“”\"'`。")[:12].rstrip()
+    line = re.sub(r"^(?:标题|Title|Título|Titulo)\s*[:：]\s*", "", text.splitlines()[0], flags=re.I)
+    return _shorten(line.strip(" \t#*「」『』《》“”\"'`。.").strip())
 
 
 def _no_thinking_kwargs() -> dict:
@@ -57,9 +74,9 @@ async def generate(thread, model, question, answer):
         "model": model, "stream": False, "max_tokens": 1024,
         "chat_template_kwargs": _no_thinking_kwargs(),
         "messages": [
-            {"role": "system", "content": "用一句话总结下面对话作为简短标题（不超过12个字），保留关键专名。只输出标题本身，不要加引号、前缀或标点。"},
-            {"role": "user", "content": json.dumps({"用户": excerpt(question, 1200),
-                "回复": excerpt(answer, 1000)}, ensure_ascii=False)},
+            {"role": "system", "content": _TITLE_PROMPT.format(what="conversation", names="proper names")},
+            {"role": "user", "content": json.dumps({"user": excerpt(question, 1200),
+                "assistant": excerpt(answer, 1000)}, ensure_ascii=False)},
         ],
     }
     try:
@@ -82,8 +99,8 @@ async def generate_agent(task_id: str, model: str, question: str, answer: str):
         "model": model, "stream": False, "max_tokens": 1024,
         "chat_template_kwargs": _no_thinking_kwargs(),
         "messages": [
-            {"role": "system", "content": "用一句话总结下面任务作为简短会话标题（不超过12个字），保留关键文件名或专名。只输出标题本身，不要加引号、前缀或标点。"},
-            {"role": "user", "content": f"任务：{excerpt(question, 1000)}\n结果：{excerpt(answer, 600)}"},
+            {"role": "system", "content": _TITLE_PROMPT.format(what="task", names="file names or proper names")},
+            {"role": "user", "content": f"Task: {excerpt(question, 1000)}\nResult: {excerpt(answer, 600)}"},
         ],
     }
     try:
@@ -141,7 +158,7 @@ def schedule(thread, model=None):
     if not alias:
         return
     history = chat_store.list_chat_messages(thread)
-    users = {m["id"]: user_text(m) or "图片消息" for m in history if m["role"] == "user"}
+    users = {m["id"]: user_text(m) or "(image)" for m in history if m["role"] == "user"}
     question = None
     for message in history:
         if message["role"] == "user":
