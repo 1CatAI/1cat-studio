@@ -19,7 +19,8 @@ async def test_title_after_first_success_preserves_later_user_changes(monkeypatc
         assert body["model"] == thread["modelId"] and source == "chat_title"
         assert not body["stream"] and endpoint == "/v1/chat/completions"
         turns = json.loads(body["messages"][-1]["content"])
-        assert turns == {"用户": "比较两种前缀缓存方案", "回复": "两种方案的差别在显存与延迟。"}
+        assert turns == {"user": "比较两种前缀缓存方案", "assistant": "两种方案的差别在显存与延迟。"}
+        assert "same language" in body["messages"][0]["content"]
         calls.append(body)
         entered.set()
         await release.wait()
@@ -55,3 +56,13 @@ async def test_title_after_first_success_preserves_later_user_changes(monkeypatc
     else:
         chat_titles.schedule("sample")
         assert len(calls) == 1
+
+
+@pytest.mark.parametrize("raw, title", [
+    ("「前缀缓存方案对比和延迟分析」", "前缀缓存方案对比和延迟分"),
+    ("Título: Sentido de la vida desde varias perspectivas filosóficas.", "Sentido de la vida desde varias perspectivas"),
+    ("<think>x</think>Corrector de informes radiológicos", "Corrector de informes radiológicos"),
+    ("Title: Prefix cache comparison", "Prefix cache comparison"),
+])
+def test_clean_title_keeps_the_conversation_language(raw, title):
+    assert chat_titles.clean_title(raw) == title
