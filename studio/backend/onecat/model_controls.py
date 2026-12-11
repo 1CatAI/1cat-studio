@@ -230,6 +230,62 @@ def thinking_kwargs(profile: dict, thinking: bool | None, effort: str | None = N
     return result
 
 
+_DISABLE_REASONING_EFFORTS = frozenset({"none", "off", "disabled", "false"})
+_REASONING_EFFORT_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "minimal": ("low", "medium", "high", "xhigh"),
+    "low": ("low", "medium", "high", "xhigh"),
+    "medium": ("medium", "high", "low", "xhigh"),
+    "high": ("high", "medium", "xhigh", "low"),
+    "xhigh": ("xhigh", "high", "medium", "low"),
+    "max": ("xhigh", "high", "medium", "low"),
+}
+
+
+def normalize_api_reasoning_effort(profile: dict, body: dict) -> None:
+    """Translate external OpenAI ``reasoning_effort`` values for vLLM and the active template.
+
+    External OpenAI-compatible clients (e.g. ZCode, VS Code extensions, Codex) may send
+    ``"off"``, ``"none"``, ``"disabled"``, ``"minimal"``, ``"medium"``, or ``"max"``:
+    - vLLM's Pydantic request validator rejects ``"off"`` and ``"disabled"`` (422).
+    - ``enable_thinking`` templates with a constrained effort set (e.g. Qwen4's
+      ``('xhigh', 'high', 'low', 'off')``) reject ``"none"``, ``"minimal"``,
+      ``"medium"``, and ``"max"`` (400).
+    """
+    raw = body.get("reasoning_effort")
+    if not isinstance(raw, str):
+        return
+    value = raw.strip().lower()
+    if not value:
+        return
+    support = thinking_support(profile)
+    mode = support.get("mode")
+    efforts = support.get("efforts") or []
+
+    if value in _DISABLE_REASONING_EFFORTS:
+        if support["supported"] and mode == "enable_thinking":
+            body.pop("reasoning_effort", None)
+            ctk = dict(body.get("chat_template_kwargs") or {})
+            ctk.setdefault("enable_thinking", False)
+            if isinstance(ctk.get("reasoning_effort"), str) and (
+                ctk["reasoning_effort"].strip().lower() in _DISABLE_REASONING_EFFORTS
+            ):
+                ctk.pop("reasoning_effort", None)
+            body["chat_template_kwargs"] = ctk
+        elif value != "none":
+            body["reasoning_effort"] = "none"
+        return
+
+    if not support["supported"] or not efforts:
+        return
+    if value in efforts:
+        body["reasoning_effort"] = value
+        return
+    for candidate in _REASONING_EFFORT_FALLBACKS.get(value, ()):
+        if candidate in efforts:
+            body["reasoning_effort"] = candidate
+            return
+
+
 def identity(model: dict) -> dict:
     return {
         "name": model.get("name") or model.get("served_model_name") or "—",

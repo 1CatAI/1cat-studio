@@ -157,3 +157,137 @@ async def test_agent_strength_reaches_model_and_survives_continue(
     await asyncio.wait_for(tasks.workers[task["id"]], 30)
     assert tasks.get(task["id"])["thinking_effort"] is None
     assert seen[-1]["chat_template_kwargs"] == {"enable_thinking": True}
+
+
+def test_normalize_api_reasoning_effort_across_templates(tmp_path):
+    # 1. Qwen4-style enable_thinking template accepting ('xhigh', 'high', 'low', 'off')
+    qwen4_dir = tmp_path / "qwen4"
+    qwen4_dir.mkdir()
+    (qwen4_dir / "chat_template.jinja").write_text(
+        "{% set enable_thinking = enable_thinking | default(none) %}\n"
+        "{% if reasoning_effort not in ('xhigh', 'high', 'low', 'off') %}\n"
+        "{{ raise_exception('unsupported') }}\n{% endif %}\n"
+    )
+    qwen4 = {"model_path": str(qwen4_dir), "served_model_name": "Qwen4-35B-A3B-NVFP4"}
+
+    for disable in ("none", "off", "disabled", "OFF"):
+        body = {"model": "Qwen4-35B-A3B-NVFP4", "reasoning_effort": disable}
+        model_controls.normalize_api_reasoning_effort(qwen4, body)
+        assert "reasoning_effort" not in body
+        assert body["chat_template_kwargs"] == {"enable_thinking": False}
+
+    for src, expected in (
+        ("minimal", "low"),
+        ("low", "low"),
+        ("medium", "high"),
+        ("high", "high"),
+        ("xhigh", "xhigh"),
+        ("max", "xhigh"),
+    ):
+        body = {"model": "Qwen4-35B-A3B-NVFP4", "reasoning_effort": src}
+        model_controls.normalize_api_reasoning_effort(qwen4, body)
+        assert body["reasoning_effort"] == expected
+        assert "chat_template_kwargs" not in body
+
+    unknown = {"model": "Qwen4-35B-A3B-NVFP4", "reasoning_effort": "bogus"}
+    model_controls.normalize_api_reasoning_effort(qwen4, unknown)
+    assert unknown["reasoning_effort"] == "bogus"
+
+    # 2. reasoning_effort-mode template (e.g. Inkling-2-Mini Loop)
+    inkling_dir = tmp_path / "inkling"
+    inkling_dir.mkdir()
+    (inkling_dir / "chat_template.jinja").write_text(
+        "{% set effort_map = {'none': 0, 'low': 1, 'high': 2, 'xhigh': 3} %}\n"
+    )
+    inkling = {"model_path": str(inkling_dir), "served_model_name": "Inkling-2-Mini"}
+    for disable in ("none", "off", "disabled"):
+        body = {"model": "Inkling-2-Mini", "reasoning_effort": disable}
+        model_controls.normalize_api_reasoning_effort(inkling, body)
+        assert body["reasoning_effort"] == "none"
+        assert "chat_template_kwargs" not in body
+    body = {"model": "Inkling-2-Mini", "reasoning_effort": "medium"}
+    model_controls.normalize_api_reasoning_effort(inkling, body)
+    assert body["reasoning_effort"] == "high"
+
+    # 3. Non-thinking model maps non-OpenAI 'off' -> 'none' to avoid vLLM 422
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    (plain_dir / "chat_template.jinja").write_text("{{ messages[0].content }}")
+    plain = {"model_path": str(plain_dir), "served_model_name": "plain"}
+    body = {"model": "plain", "reasoning_effort": "off"}
+    model_controls.normalize_api_reasoning_effort(plain, body)
+    assert body["reasoning_effort"] == "none"
+
+
+@pytest.mark.asyncio
+async def test_api_proxy_normalizes_reasoning_effort_before_forwarding(tmp_path, monkeypatch):
+    from starlette.requests import Request
+    from onecat import proxy
+
+    qwen4_dir = tmp_path / "qwen4_proxy"
+    qwen4_dir.mkdir()
+    (qwen4_dir / "chat_template.jinja").write_text(
+        "{% set enable_thinking = enable_thinking | default(none) %}\n"
+        "{% if reasoning_effort not in ('xhigh', 'high', 'low', 'off') %}\n"
+        "{{ raise_exception('unsupported') }}\n{% endif %}\n"
+    )
+    prof = {"name": "Qwen4", "model_path": str(qwen4_dir), "served_model_name": "Qwen4-35B-A3B-NVFP4"}
+    db.put(
+        "engine",
+        "active",
+        {
+            "state": "ready",
+            "port": 46981,
+            "api_key": "secret",
+            "pid": 1,
+            "process_created": 1.0,
+            "profile_id": "p1",
+            "profile": prof,
+        },
+    )
+    forwarded = []
+    original = httpx.AsyncClient
+
+    async def handler(request):
+        forwarded.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "cmpl-1",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+            },
+        )
+
+    monkeypatch.setattr(
+        proxy.httpx,
+        "AsyncClient",
+        lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs),
+    )
+
+    for payload in (
+        {"model": "Qwen4-35B-A3B-NVFP4", "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"},
+        {"model": "Qwen4-35B-A3B-NVFP4", "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "off"},
+        {"model": "Qwen4-35B-A3B-NVFP4", "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "medium"},
+    ):
+        raw = json.dumps(payload).encode()
+        sent = False
+
+        async def receive(data=raw):
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": data}
+            await asyncio.Event().wait()
+            return {"type": "http.disconnect"}
+
+        req = Request({"type": "http", "method": "POST", "headers": []}, receive)
+        resp = await proxy.forward(req, "/v1/chat/completions", "api")
+        assert resp.status_code == 200
+
+    await asyncio.gather(*list(proxy.pending))
+    assert "reasoning_effort" not in forwarded[0]
+    assert forwarded[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "reasoning_effort" not in forwarded[1]
+    assert forwarded[1]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert forwarded[2]["reasoning_effort"] == "high"
