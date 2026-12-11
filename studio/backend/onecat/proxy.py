@@ -397,6 +397,10 @@ async def _forward(request: Request, endpoint: str, source: str):
     alias = state["profile"]["served_model_name"]
     if body.get("model") != alias:
         raise HTTPException(404, f"The active model is {alias}")
+    if source == "api" and endpoint == "/v1/chat/completions":
+        from .model_controls import normalize_api_reasoning_effort
+
+        normalize_api_reasoning_effort(state["profile"], body)
     if source == "studio":
         from .attachments import prepare_messages
         from .chat_settings import normalize
