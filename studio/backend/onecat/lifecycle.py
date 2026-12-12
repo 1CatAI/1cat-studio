@@ -43,12 +43,22 @@ def log_progress(text: str, previous: dict | None = None) -> dict:
             continue
         selected = None
         if any(
-            s in lower for s in ("loading safetensors", "loading checkpoint", "loading weights")
+            s in lower
+            for s in (
+                "loading safetensors",
+                "loading checkpoint",
+                "loading weights",
+                "loaded .1cw weight arena",
+                "packing safetensors",
+            )
         ):
             selected = "loading_weights"
         elif any(s in lower for s in ("torch.compile", "compiling", "compile time", "inductor")):
             selected = "compiling"
-        elif any(s in lower for s in ("capturing cuda", "graph capture", "capturing graphs")):
+        elif any(
+            s in lower
+            for s in ("capturing cuda", "graph capture", "capturing graphs", "graph_s=")
+        ):
             selected = "capturing_graphs"
         elif any(
             s in lower
@@ -56,6 +66,8 @@ def log_progress(text: str, previous: dict | None = None) -> dict:
                 "application startup complete",
                 "uvicorn running",
                 "engine initialization complete",
+                "api server listening",
+                "1cat-vllm 2.",
             )
         ):
             selected = "checking_service"

@@ -41,18 +41,43 @@ def search(query: str, runtime_id=None, all_verified=False) -> list[dict]:
 
 def inspect_model(path: str, source: str = "local", repo_id: str | None = None) -> dict:
     folder = Path(path).expanduser().resolve()
+    if folder.is_file() and folder.suffix.lower() == ".gguf":
+        existing = next((m for m in db.all_records("models") if m["path"] == str(folder)), None)
+        info = {
+            "verified": bool(existing and existing.get("verified")),
+            "catalog_id": existing.get("catalog_id") if existing else None,
+            "default_profile_id": existing.get("default_profile_id") if existing else None,
+            "id": existing["id"] if existing else db.uid(),
+            "name": folder.stem,
+            "path": str(folder),
+            "source": source,
+            "repo_id": repo_id,
+            "model_type": "gguf",
+            "architectures": ["GGUF"],
+            "role": "target",
+            "quantization": "gguf",
+            "max_context": None,
+            "bytes": folder.stat().st_size,
+            "state": "downloaded",
+            "added_at": time.time(),
+        }
+        db.put("models", info["id"], info)
+        return info
     config_file = folder / "config.json"
+    manifest_file = folder / "manifest.json"
     try:
         has_config = config_file.is_file()
+        has_manifest = manifest_file.is_file()
     except PermissionError:
         has_config = False
+        has_manifest = False
         user = getpass.getuser()
         raise ValueError(
             f"权限不足：当前服务用户 {user} 无法访问该目录，请检查上级目录权限（如 chmod o+x）"
             f"或将模型放入 {state_root() / 'models'} / "
             f"Permission denied for service user '{user}'; grant execute/read access or move weights into {state_root() / 'models'}"
         )
-    if not has_config:
+    if not has_config and not has_manifest:
         # On Ubuntu 24.04, /home/<user> defaults to 0750; surface permission issues clearly.
         parent = folder
         while parent != parent.parent:
@@ -65,12 +90,20 @@ def inspect_model(path: str, source: str = "local", repo_id: str | None = None) 
                 )
             parent = parent.parent
         raise ValueError("未找到 config.json，请选择完整的模型目录 / Select a model directory containing config.json")
-    if config_file.stat().st_size > 10 * 1024 * 1024:
+    if has_config and config_file.stat().st_size > 10 * 1024 * 1024:
         raise ValueError("Model configuration is unexpectedly large")
-    config = json.loads(config_file.read_text())
-    weights = list(folder.glob("*.safetensors")) or list(folder.glob("*.bin"))
+    config = json.loads(config_file.read_text()) if has_config else json.loads(manifest_file.read_text())
+    weights = (
+        list(folder.glob("*.safetensors"))
+        or list(folder.glob("*.bin"))
+        or list(folder.glob("*.1cw"))
+        or list(folder.glob("*.gguf"))
+    )
     if not weights:
-        raise ValueError("目录中未找到 .safetensors 或 .bin 权重文件 / No safetensors or PyTorch model weights found")
+        raise ValueError(
+            "目录中未找到 .safetensors、.bin、.1cw 或 .gguf 权重文件 / "
+            "No safetensors, PyTorch, .1cw, or .gguf model weights found"
+        )
     existing = next((m for m in db.all_records("models") if m["path"] == str(folder)), None)
     quant = config.get("quantization_config") or {}
     info = {

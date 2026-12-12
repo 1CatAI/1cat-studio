@@ -154,11 +154,180 @@ def run_command(job: Job, argv: list[str], env=None, cwd=None, timeout=3600):
         raise
 
 
+def is_native_v2_runtime(record: dict | None) -> bool:
+    if not isinstance(record, dict):
+        return False
+    if record.get("kind") == "native_v2":
+        return True
+    caps = record.get("capabilities")
+    return isinstance(caps, dict) and caps.get("runtime_kind") == "native_v2"
+
+
+def is_native_v2_binary(path: Path) -> bool:
+    """Detect a native Rust 1Cat-vLLM V2 `onecat` binary without importing Python."""
+    if not path.is_file() or not os.access(path, os.X_OK):
+        return False
+    if path.name == "onecat":
+        return True
+    try:
+        probe = subprocess.run(
+            [str(path), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        return probe.returncode == 0 and probe.stdout.strip().lower().startswith("onecat ")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _inspect_native_v2_runtime(record: dict, binary: Path) -> dict:
+    lib_dir = record.get("lib_dir")
+    if not lib_dir and (binary.parent / "lib1cat_sm70.so").is_file():
+        lib_dir = str(binary.parent)
+    probe_rec = {
+        **record,
+        "kind": "native_v2",
+        "binary_path": str(binary),
+        "python_path": str(binary),
+        **({"lib_dir": lib_dir} if lib_dir else {}),
+    }
+    env = runtime_environment(probe_rec)
+    ver_res = subprocess.run(
+        [str(binary), "--version"],
+        cwd=record.get("working_directory") or None,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if ver_res.returncode != 0:
+        detail = (ver_res.stderr or ver_res.stdout)[-1200:]
+        raise ValueError("Native 1Cat-vLLM V2 binary failed --version: " + detail)
+    ver_text = ver_res.stdout.strip()
+    engine_version = ver_text.split()[-1] if ver_text else "2.3.0"
+
+    doctor_info: dict = {}
+    try:
+        doc_res = subprocess.run(
+            [str(binary), "doctor", "--json"],
+            cwd=record.get("working_directory") or None,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        if doc_res.returncode == 0 and doc_res.stdout.strip():
+            parsed = json.loads(doc_res.stdout)
+            if isinstance(parsed, dict):
+                doctor_info = parsed
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        pass
+
+    serve_flags: list[str] = []
+    try:
+        help_res = subprocess.run(
+            [str(binary), "serve", "--help"],
+            cwd=record.get("working_directory") or None,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if help_res.returncode == 0:
+            serve_flags = sorted(set(re.findall(r"(?<![\w-])--[a-zA-Z0-9][\w.-]*", help_res.stdout)))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    capabilities = {
+        "runtime_kind": "native_v2",
+        "engine_version": engine_version,
+        "distribution_version": engine_version,
+        "vllm_version": f"onecat-v2-{engine_version}",
+        "abi_version": doctor_info.get("abi_version"),
+        "doctor_healthy": doctor_info.get("healthy"),
+        "prompt_token_details": True,
+        "ple_offload": True,
+        "serve_flags": serve_flags,
+        "source_fingerprints": {},
+        "native_files": {
+            binary.name: [binary.stat().st_size, binary.stat().st_mtime_ns],
+            **(
+                {
+                    "lib1cat_sm70.so": [
+                        (Path(lib_dir) / "lib1cat_sm70.so").stat().st_size,
+                        (Path(lib_dir) / "lib1cat_sm70.so").stat().st_mtime_ns,
+                    ]
+                }
+                if lib_dir and (Path(lib_dir) / "lib1cat_sm70.so").is_file()
+                else {}
+            ),
+        },
+        "sm70_profiles": {},
+        "studio_bridge": {
+            "schema_version": "1cat-studio-bridge/v1",
+            "native_v2": True,
+            "zero_env_auto_profile": True,
+            "preflight_admission": True,
+            "status_endpoint": "/v1/1cat/status",
+            "acceleration_endpoint": "/v1/sm70/acceleration",
+            "protocols": [
+                "openai_chat",
+                "openai_completions",
+                "openai_responses",
+                "anthropic_messages",
+                "embeddings",
+            ],
+        },
+    }
+    record.update(
+        {
+            "id": record.get("id") or db.uid(),
+            "kind": "native_v2",
+            "binary_path": str(binary),
+            "python_path": str(binary),
+            **({"lib_dir": lib_dir} if lib_dir else {}),
+            "validated": True,
+            "capabilities": capabilities,
+            "validated_at": time.time(),
+        }
+    )
+    db.put("runtimes", record["id"], record)
+    return record
+
+
 def with_serve_flags(record: dict) -> dict:
     """The runtime with its `serve` flags, read once from its own parser."""
     capabilities = record.get("capabilities") or {}
     if capabilities.get("serve_flags"):
         return record
+    if is_native_v2_runtime(record):
+        binary = record.get("binary_path") or record.get("python_path")
+        if not binary:
+            return record
+        env = runtime_environment(record)
+        try:
+            result = subprocess.run(
+                [str(binary), "serve", "--help"],
+                cwd=record.get("working_directory") or None,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return record
+        flags = sorted(set(re.findall(r"(?<![\w-])--[a-zA-Z0-9][\w.-]*", result.stdout)))
+        if result.returncode or not flags:
+            return record
+        updated = {**record, "capabilities": {**capabilities, "serve_flags": flags}}
+        db.put("runtimes", record["id"], updated)
+        return updated
     env = {**runtime_environment(record), "PYTHONNOUSERSITE": "1"}
     if "PYTHONPATH" not in record.get("environment", {}):
         env.pop("PYTHONPATH", None)
@@ -183,9 +352,15 @@ def with_serve_flags(record: dict) -> dict:
 
 
 def inspect_runtime(record: dict) -> dict:
-    python = Path(record["python_path"]).expanduser().absolute()
-    if not python.is_file() or not os.access(python, os.X_OK):
-        raise ValueError("Python executable does not exist or is not executable")
+    raw_exec = record.get("binary_path") or record.get("python_path")
+    if not raw_exec:
+        raise ValueError("Runtime executable path is required")
+    executable = Path(raw_exec).expanduser().absolute()
+    if not executable.is_file() or not os.access(executable, os.X_OK):
+        raise ValueError("Runtime executable does not exist or is not executable")
+    if is_native_v2_runtime(record) or is_native_v2_binary(executable):
+        return _inspect_native_v2_runtime(record, executable)
+    python = executable
     env = {**runtime_environment(record), "PYTHONNOUSERSITE": "1"}
     if "PYTHONPATH" not in record.get("environment", {}):
         env.pop("PYTHONPATH", None)
@@ -315,13 +490,23 @@ def download_file(job: Job, url: str, target: Path, expected_sha: str | None = N
             offset = 0
             total = int(response.headers.get("content-length", 0))
         started, initial = time.monotonic(), offset
-        last = 0
+        last = 0.0
+        stall_anchor_t, stall_anchor_bytes = started, offset
         with partial.open("ab" if offset else "wb") as stream:
-            for chunk in response.iter_content(1024 * 1024):
+            for chunk in response.iter_content(64 * 1024):
                 job.check_cancelled()
+                if not chunk:
+                    continue
                 stream.write(chunk)
                 offset += len(chunk)
                 now = time.monotonic()
+                if now - stall_anchor_t >= 45.0:
+                    window_rate = (offset - stall_anchor_bytes) / max(0.01, now - stall_anchor_t)
+                    if window_rate < 16 * 1024:
+                        raise requests.ReadTimeout(
+                            f"Download stalled ({window_rate / 1024:.1f} KiB/s < 16 KiB/s over 45s)"
+                        )
+                    stall_anchor_t, stall_anchor_bytes = now, offset
                 if now - last > 0.5:
                     rate = (offset - initial) / max(0.01, now - started)
                     job.update(
@@ -529,7 +714,7 @@ def download_asset_with_fallback(job: Job, asset: dict, target: Path):
         try:
             download_file(job, url, target, asset["sha256"])
             return
-        except requests.RequestException as exc:
+        except (requests.RequestException, ValueError, OSError) as exc:
             last_error = exc
             if index + 1 < len(urls):
                 job.update(

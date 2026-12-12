@@ -122,7 +122,7 @@ export function ServicePage() {
     [keyName, setKeyName] = useState(""),
     [secret, setSecret] = useState(""),
     [logName, setLogName] = useState<string | null>(null),
-    [clientTab, setClientTab] = useState<"claude" | "cursor" | "python" | "curl">("claude"),
+    [clientTab, setClientTab] = useState<"claude" | "dsh" | "cursor" | "python" | "curl">("claude"),
     [benchBusy, setBenchBusy] = useState(false),
     [benchError, setBenchError] = useState(""),
     [benchResult, setBenchResult] = useState<{
@@ -620,7 +620,8 @@ export function ServicePage() {
                 <h3><Terminal size={15} aria-hidden="true" /> {t("一键接入客户端", "Quick-connect snippets")}</h3>
                 <Segments role="radiogroup" aria-label={t("客户端类型", "Client snippet")}>
                   {([
-                    ["claude", "OpenAI CLI"],
+                    ["claude", "Claude Code"],
+                    ["dsh", "dsh"],
                     ["cursor", "Cursor"],
                     ["python", "Python"],
                     ["curl", "cURL"],
@@ -665,6 +666,7 @@ export function ServicePage() {
                   !["127.0.0.1", "localhost", "::1"].includes(window.location.hostname) &&
                   currentEndpoint !== endpoint;
                 const activeUrl = isRemoteOrigin ? currentEndpoint : endpoint;
+                const activeOrigin = activeUrl.replace(/\/v1\/?$/, "");
                 const apiKeyVal = secret || "<YOUR_API_KEY>";
                 const keyNote = secret
                   ? ""
@@ -673,7 +675,8 @@ export function ServicePage() {
                       "# Create an API key below and replace <YOUR_API_KEY>\n",
                     );
                 const snippets = {
-                  claude: `${keyNote}export OPENAI_BASE_URL="${activeUrl}"\nexport OPENAI_API_KEY="${apiKeyVal}"\nexport OPENAI_MODEL="${served}"`,
+                  claude: `${keyNote}export ANTHROPIC_BASE_URL="${activeOrigin}"\nexport ANTHROPIC_AUTH_TOKEN="${apiKeyVal}"\nexport ANTHROPIC_MODEL="${served}"\nexport ANTHROPIC_DEFAULT_SONNET_MODEL="${served}"\nexport ANTHROPIC_DEFAULT_HAIKU_MODEL="${served}"\nclaude`,
+                  dsh: `${keyNote}# ~/.dsh/profiles/headless/cordis.patch.yml\n- id: llm-pi-ai\n  name: '@deepseek-ai/dsh-llm-pi-ai'\n  config:\n    providers:\n      onecat-studio:\n        displayName: 1Cat Studio\n        apiKeyEnv: ONECAT_API_KEY\n        api: openai-completions\n        baseURL: ${activeUrl}\n        models:\n          - id: ${served}\n            name: ${served}\n            input: [text, image]\n# export ONECAT_API_KEY="${apiKeyVal}"`,
                   cursor: `// Cursor Settings -> Models -> OpenAI API Key\n// Override OpenAI Base URL: ${activeUrl}\n// Model Name: ${served}\n// API Key: ${apiKeyVal}`,
                   python: `${keyNote}from openai import OpenAI\n\nclient = OpenAI(base_url="${activeUrl}", api_key="${apiKeyVal}")\nresp = client.chat.completions.create(\n    model="${served}",\n    messages=[{"role": "user", "content": "Hello!"}],\n    stream=True,\n)\nfor chunk in resp:\n    print(chunk.choices[0].delta.content or "", end="", flush=True)`,
                   curl: `${keyNote}curl ${activeUrl}/chat/completions \\\n  -H 'Authorization: Bearer ${apiKeyVal}' \\\n  -H 'Content-Type: application/json' \\\n  -d '${JSON.stringify({ model: served, messages: [{ role: "user", content: "Hello" }], stream: true })}'`,

@@ -1132,9 +1132,38 @@ def _is_qwen4_35b_dflash_eligible(path, runtime) -> bool:
         return False
 
 
+def _is_native_v2(runtime: dict | None) -> bool:
+    from .runtimes import is_native_v2_runtime
+
+    return is_native_v2_runtime(runtime)
+
+
 def capabilities(path, runtime_id):
     runtime = db.get("runtimes", runtime_id, {})
     details = _model_capabilities(path, runtime_id, runtime)
+    if _is_native_v2(runtime):
+        from .vram import _host_ram_gb, model_ple_offload_bytes
+
+        target = Path(path).expanduser()
+        verified_item = model_entry(path) if target.is_dir() else None
+        ple_bytes = (
+            model_ple_offload_bytes(path, verified_item["id"] if verified_item else None)
+            if target.is_dir()
+            else 0
+        )
+        has_ple_ngram = ple_bytes > 0
+        host_ram_total_gb, host_ram_avail_gb = _host_ram_gb() if has_ple_ngram else (0.0, 0.0)
+        return {
+            **details,
+            "max_context": _model_max_context(path, verified_item),
+            "default_kv_cache_dtype": "auto",
+            "int8_kv_available": True,
+            "has_ple_ngram": has_ple_ngram,
+            "ple_ngram_bytes": ple_bytes,
+            "ple_offload_supported": True,
+            "host_ram_total_gb": host_ram_total_gb,
+            "host_ram_available_gb": host_ram_avail_gb,
+        }
     from .engine import _runtime_supports_ple_offload
     from .sm70_profiles import PROFILE_NAME
     from .vram import _host_ram_gb, model_ple_offload_bytes
@@ -1262,6 +1291,34 @@ def capabilities(path, runtime_id):
 
 
 def _model_capabilities(path, runtime_id, runtime):
+    if _is_native_v2(runtime):
+        target = Path(path).expanduser().resolve()
+        if target.is_file():
+            inferred_parser = "auto"
+            inferred_vision, inferred_max_images = False, 0
+        else:
+            inferred_parser = _infer_local_tool_parser(target, runtime) or "auto"
+            inferred_vision, inferred_max_images = _infer_local_vision(target, runtime)
+        return {
+            "verified": True,
+            "vision": inferred_vision,
+            "max_images": inferred_max_images,
+            "tool_parser": inferred_parser,
+            "tool_reason": "",
+            "accelerators": ["dflash", "dflash2", "dspark", "mtp"],
+            "mtp_token_options": [1, 2, 3, 4, 5, 6, 7],
+            "default_speculative_config": None,
+            "vision_reason": (
+                ""
+                if inferred_vision
+                else (
+                    "当前检查点不包含视觉塔 / "
+                    "Checkpoint does not include a vision tower"
+                )
+            ),
+            "reason": "",
+            "recommended": {},
+        }
     item = model_entry(path)
     if item and runtime_matches(item, runtime):
         from .sm70_profiles import MODEL_IDS, default_speculation, recommendation
@@ -1387,8 +1444,9 @@ def _model_capabilities(path, runtime_id, runtime):
 
 def _model_max_context(path: str | None, verified_item: dict | None = None) -> int | None:
     if path:
-        cfg_path = Path(path).expanduser() / "config.json"
-        if cfg_path.is_file():
+        target = Path(path).expanduser()
+        cfg_path = target / "config.json" if target.is_dir() else None
+        if cfg_path and cfg_path.is_file():
             try:
                 cfg = json.loads(cfg_path.read_text())
                 text = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
@@ -1407,6 +1465,17 @@ def _model_max_context(path: str | None, verified_item: dict | None = None) -> i
 
 def _infer_local_vision(folder: Path, runtime: dict) -> tuple[bool, int]:
     """Detect native multimodal vision support on locally imported checkpoints."""
+    if not folder.is_dir():
+        return False, 0
+    if _is_native_v2(runtime):
+        manifest_path = folder / "manifest.json"
+        if manifest_path.is_file():
+            try:
+                manifest = json.loads(manifest_path.read_text())
+                if manifest.get("has_vision") or isinstance(manifest.get("vision_config"), dict):
+                    return True, 0
+            except (OSError, ValueError):
+                pass
     cfg_path = folder / "config.json"
     if not cfg_path.is_file():
         return False, 0
@@ -1416,6 +1485,8 @@ def _infer_local_vision(folder: Path, runtime: dict) -> tuple[bool, int]:
         return False, 0
     if not isinstance(cfg.get("vision_config"), dict):
         return False, 0
+    if _is_native_v2(runtime):
+        return True, 0
     archs = {str(a).lower() for a in (cfg.get("architectures") or [])}
     supported_vl = {
         "qwen4moeforconditionalgeneration",
@@ -1484,6 +1555,8 @@ def _infer_local_tool_parser(folder: Path, runtime: dict) -> str | None:
         return "deepseek_v3"
     if "inkling" in model_type or "inkling" in archs:
         return "inkling"
+    if _is_native_v2(runtime) and ("gemma" in model_type or "gemma" in archs):
+        return "gemma4"
     return None
 
 
@@ -1492,6 +1565,8 @@ def validate_features(profile, *, default_fields=()):
 
     rebind_profile(profile)
     selected = gpu.selected_devices(profile["gpu_uuids"]) if profile["gpu_uuids"] else []
+    runtime = db.get("runtimes", profile["runtime_id"], {})
+    native_v2 = _is_native_v2(runtime)
     caps = capabilities(profile["model_path"], profile["runtime_id"])
     if default_fields:
         settings = managed_settings(caps.get("recommended") or {}, caps.get("tool_parser"),
@@ -1518,7 +1593,7 @@ def validate_features(profile, *, default_fields=()):
         )
     if registered.get("catalog_id") and not profile.get("catalog_id"):
         profile["catalog_id"] = registered["catalog_id"]
-    if profile.get("catalog_id"):
+    if profile.get("catalog_id") and not native_v2:
         item = model_entry(profile["model_path"])
         if not item or item["id"] != profile["catalog_id"]:
             raise ValueError("Verified checkpoint does not match the selected local model")
@@ -1527,7 +1602,9 @@ def validate_features(profile, *, default_fields=()):
             # Deviating from the verified topology is the operator's call; the
             # preset reports it as a recommendation instead of refusing to run.
             raise ValueError("; ".join(reasons))
-    if profile.get("tool_calling") and (
+    if profile.get("tool_calling") and not (
+        native_v2 and profile.get("tool_parser") in (None, "", "auto", caps.get("tool_parser"))
+    ) and (
         not caps.get("tool_parser") or profile.get("tool_parser") != caps["tool_parser"]
     ):
         raise ValueError("Tool parser is not validated for this checkpoint and runtime")
@@ -1537,6 +1614,14 @@ def validate_features(profile, *, default_fields=()):
     if spec:
         if spec.get("method") not in caps.get("accelerators", []):
             raise ValueError("Acceleration is not validated for this checkpoint and runtime")
+        if native_v2:
+            if spec.get("method") == "mtp":
+                count = spec.get("num_speculative_tokens")
+                if isinstance(count, bool) or count not in caps.get("mtp_token_options", []):
+                    options = [str(n) for n in caps.get("mtp_token_options", [])]
+                    allowed = " or ".join([", ".join(options[:-1]), options[-1]]) if len(options) > 1 else ", ".join(options)
+                    raise ValueError(f"MTP speculative tokens must be one of {allowed}")
+            return profile
         if spec.get("method") == "dflash":
             if not spec.get("model") and caps.get("draft_local_path"):
                 spec["model"] = caps["draft_local_path"]

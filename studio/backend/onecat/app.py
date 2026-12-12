@@ -1939,15 +1939,31 @@ def create_app() -> FastAPI:
         await internal_pi_context(request)
         return await proxy.forward(request, "/v1/completions", "agent")
 
+    @app.post("/internal/agent/v1/messages")
+    async def internal_pi_messages(request: Request):
+        await internal_pi_context(request)
+        return await proxy.forward_passthrough(request, "/v1/messages", "agent")
+
+    @app.post("/internal/agent/v1/responses")
+    async def internal_pi_responses(request: Request):
+        await internal_pi_context(request)
+        return await proxy.forward_passthrough(request, "/v1/responses", "agent")
+
     @app.get("/v1/models", dependencies=[Depends(auth.require_inference)])
     async def api_models():
         seen: set[str] = set()
         data = []
         for inst in engine.ready_instances():
-            mid = (inst.get("profile") or {}).get("served_model_name")
+            prof = inst.get("profile") or {}
+            mid = prof.get("served_model_name")
             if mid and mid not in seen:
                 seen.add(mid)
-                data.append({"id": mid, "object": "model", "owned_by": "1cat"})
+                status_model = (inst.get("onecat_status") or {}).get("model") or {}
+                max_len = status_model.get("max_model_len") or prof.get("max_model_len")
+                entry: dict[str, Any] = {"id": mid, "object": "model", "owned_by": "1cat"}
+                if isinstance(max_len, int) and max_len > 0:
+                    entry["max_model_len"] = max_len
+                data.append(entry)
         return {"object": "list", "data": data}
 
     @app.post("/v1/chat/completions", dependencies=[Depends(auth.require_inference)])
@@ -1957,6 +1973,22 @@ def create_app() -> FastAPI:
     @app.post("/v1/completions", dependencies=[Depends(auth.require_inference)])
     async def api_completion(request: Request):
         return await proxy.forward(request, "/v1/completions")
+
+    @app.post("/v1/messages", dependencies=[Depends(auth.require_inference)])
+    async def api_anthropic_messages(request: Request):
+        return await proxy.forward_passthrough(request, "/v1/messages")
+
+    @app.post("/v1/messages/count_tokens", dependencies=[Depends(auth.require_inference)])
+    async def api_anthropic_count_tokens(request: Request):
+        return await proxy.forward_passthrough(request, "/v1/messages/count_tokens")
+
+    @app.post("/v1/responses", dependencies=[Depends(auth.require_inference)])
+    async def api_responses(request: Request):
+        return await proxy.forward_passthrough(request, "/v1/responses")
+
+    @app.post("/v1/embeddings", dependencies=[Depends(auth.require_inference)])
+    async def api_embeddings(request: Request):
+        return await proxy.forward_passthrough(request, "/v1/embeddings")
 
     @app.get("/{path:path}")
     def frontend(path: str, request: Request):

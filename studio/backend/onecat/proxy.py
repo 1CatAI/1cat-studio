@@ -681,3 +681,187 @@ async def _forward(request: Request, endpoint: str, source: str):
             "X-Accel-Buffering": "no",
         },
     )
+
+
+def _normalize_protocol_usage(raw_usage: dict) -> dict:
+    """Normalize Anthropic / Responses usage payloads into Studio's request-history schema."""
+    if not isinstance(raw_usage, dict):
+        return {}
+    if "prompt_tokens" in raw_usage or "completion_tokens" in raw_usage:
+        return dict(raw_usage)
+    if "input_tokens" in raw_usage or "output_tokens" in raw_usage:
+        in_tok = raw_usage.get("input_tokens")
+        out_tok = raw_usage.get("output_tokens")
+        anth_cached = raw_usage.get("cache_read_input_tokens")
+        in_details = raw_usage.get("input_tokens_details")
+        resp_cached = in_details.get("cached_tokens") if isinstance(in_details, dict) else None
+        if isinstance(anth_cached, int) and isinstance(in_tok, int):
+            total_prompt = in_tok + anth_cached
+            return {
+                "prompt_tokens": total_prompt,
+                "completion_tokens": out_tok if isinstance(out_tok, int) else 0,
+                "prompt_tokens_details": {"cached_tokens": anth_cached},
+                **raw_usage,
+            }
+        if isinstance(in_tok, int):
+            norm = {
+                "prompt_tokens": in_tok,
+                "completion_tokens": out_tok if isinstance(out_tok, int) else 0,
+                **raw_usage,
+            }
+            if isinstance(resp_cached, int):
+                norm["prompt_tokens_details"] = {"cached_tokens": resp_cached}
+            return norm
+    return dict(raw_usage)
+
+
+async def forward_passthrough(request: Request, endpoint: str, source: str = "api"):
+    """Forward Anthropic Messages, Responses, Count-Tokens, and Embeddings with multi-model routing."""
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(422, "Request body must be an object")
+    requested_model = body.get("model") if isinstance(body.get("model"), str) else None
+    ready = engine.ready_instances()
+    try:
+        base, headers, state = connection(model=requested_model)
+    except HTTPException as exc:
+        # When exactly one model is serving, tolerate Claude Code sub-model aliases (e.g. haiku)
+        # on /v1/messages* so title/compaction helpers route smoothly to the active local model.
+        if exc.status_code == 404 and endpoint.startswith("/v1/messages") and len(ready) == 1:
+            base, headers, state = connection(model=None)
+        else:
+            raise
+    alias = state["profile"]["served_model_name"]
+    upstream_headers = dict(headers)
+    for h_name in ("anthropic-version", "anthropic-beta"):
+        val = request.headers.get(h_name)
+        if val:
+            upstream_headers[h_name] = val
+
+    # Lightweight token-counting endpoint skips request-history accounting.
+    if endpoint.endswith("/count_tokens"):
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10), trust_env=False) as client:
+            try:
+                resp = await client.post(base + endpoint, json=body, headers=upstream_headers)
+            except httpx.HTTPError as error:
+                raise HTTPException(502, "The inference service could not be reached") from error
+            try:
+                data = resp.json()
+            except ValueError:
+                data = {"error": {"message": resp.text[:1500]}}
+            return JSONResponse(data, status_code=resp.status_code)
+
+    stream = bool(body.get("stream", False)) and endpoint != "/v1/embeddings"
+    id, started_wall = begin(
+        alias,
+        source,
+        state["port"],
+        expected_instance=instance_identity(state),
+        instance_id=engine.instance_id_of(state) or None,
+    )
+    client = httpx.AsyncClient(timeout=httpx.Timeout(1800, connect=10), trust_env=False)
+    started = time.monotonic()
+
+    def record_simple(status_code: int, raw_usage: dict, first_at: float | None, err=None):
+        end = time.monotonic()
+        norm_usage = _normalize_protocol_usage(raw_usage)
+        ttft = (first_at - started) if first_at is not None else None
+        result = {
+            "ttft_s": ttft,
+            "ttft_source": "local_token_stream" if ttft is not None else None,
+            **usage_cache(norm_usage),
+            "elapsed_s": end - started,
+            "model_name": state["profile"]["name"],
+            "pending": False,
+            "metrics_pending": False,
+            "single_sequence": True,
+            "gpu_uuids": state["profile"].get("gpu_uuids", []),
+            "protocol_endpoint": endpoint,
+        }
+        finish(
+            id,
+            started_wall,
+            status_code,
+            norm_usage,
+            ttft,
+            err,
+            elapsed=end - started,
+            metrics=result,
+        )
+
+    try:
+        await decode_aggregator.wait_for_capacity(id)
+        upstream = await client.send(
+            client.build_request("POST", base + endpoint, json=body, headers=upstream_headers),
+            stream=True,
+        )
+    except (httpx.HTTPError, asyncio.CancelledError) as error:
+        await client.aclose()
+        record_simple(499 if isinstance(error, asyncio.CancelledError) else 502, {}, None, error)
+        if isinstance(error, asyncio.CancelledError):
+            raise
+        raise HTTPException(502, "The inference service could not be reached") from error
+
+    if upstream.status_code >= 400 or not stream:
+        try:
+            content = await upstream.aread()
+            try:
+                data = json.loads(content)
+            except ValueError:
+                data = {"error": {"message": content.decode(errors="replace")[:1500]}}
+            record_simple(upstream.status_code, data.get("usage", {}), time.monotonic(), data.get("error"))
+            return JSONResponse(data, status_code=upstream.status_code, headers={"X-Request-ID": id})
+        except (httpx.HTTPError, asyncio.CancelledError) as error:
+            record_simple(499 if isinstance(error, asyncio.CancelledError) else 502, {}, None, error)
+            raise
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    async def passthrough_events():
+        usage: dict = {}
+        first_at: float | None = None
+        status_code = upstream.status_code
+        err = None
+        try:
+            async for line in upstream.aiter_lines():
+                if line.startswith("data:"):
+                    raw = line[5:].strip()
+                    if raw and raw != "[DONE]":
+                        try:
+                            ev = json.loads(raw)
+                            if first_at is None and ev.get("type") in {
+                                "content_block_delta",
+                                "response.output_text.delta",
+                                "response.reasoning_text.delta",
+                                "response.function_call_arguments.delta",
+                            }:
+                                first_at = time.monotonic()
+                            if isinstance(ev.get("message"), dict) and isinstance(ev["message"].get("usage"), dict):
+                                usage.update(ev["message"]["usage"])
+                            if isinstance(ev.get("usage"), dict):
+                                usage.update(ev["usage"])
+                            if isinstance(ev.get("response"), dict) and isinstance(ev["response"].get("usage"), dict):
+                                usage.update(ev["response"]["usage"])
+                        except ValueError:
+                            pass
+                yield (line + "\n").encode()
+        except asyncio.CancelledError:
+            status_code = 499
+            raise
+        except httpx.HTTPError as exc:
+            status_code, err = 502, str(exc)
+        finally:
+            record_simple(status_code, usage, first_at, err)
+            await upstream.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        passthrough_events(),
+        media_type="text/event-stream",
+        headers={
+            "X-Request-ID": id,
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )

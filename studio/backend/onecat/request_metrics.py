@@ -12,11 +12,23 @@ PREFIX = "vllm:"
 
 def usage_cache(usage: dict) -> dict:
     """Per-request usage remains attributable during concurrency and full cache hits."""
+    if not isinstance(usage, dict):
+        return {}
     details = usage.get("prompt_tokens_details")
     cached = details.get("cached_tokens") if isinstance(details, dict) else None
     prompt = usage.get("prompt_tokens")
     if type(cached) is int and type(prompt) is int and 0 <= cached <= prompt:
         return {"cached_tokens": cached, "cache_source": "request_usage"}
+    # OpenAI Responses API: input_tokens_details.cached_tokens
+    in_details = usage.get("input_tokens_details")
+    in_cached = in_details.get("cached_tokens") if isinstance(in_details, dict) else None
+    in_tokens = usage.get("input_tokens")
+    if type(in_cached) is int and type(in_tokens) is int and 0 <= in_cached <= in_tokens:
+        return {"cached_tokens": in_cached, "cache_source": "request_usage"}
+    # Anthropic Messages API: cache_read_input_tokens (uncached input_tokens + cache_read_input_tokens)
+    anth_cached = usage.get("cache_read_input_tokens")
+    if type(anth_cached) is int and anth_cached >= 0 and type(in_tokens) is int and in_tokens >= 0:
+        return {"cached_tokens": anth_cached, "cache_source": "request_usage"}
     return {}
 
 

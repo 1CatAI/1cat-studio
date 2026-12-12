@@ -13,6 +13,7 @@ import shlex
 import signal
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -935,6 +936,75 @@ def read_onecat_status(data: dict, client) -> dict | None:
         return None
 
 
+def _preflight_native_v2(
+    model_path: str,
+    runtime: dict,
+    *,
+    tensor_parallel_size: int = 1,
+    pipeline_parallel_size: int = 1,
+    draft_model_path: str | None = None,
+    gpu_uuids: list[str] | None = None,
+) -> dict:
+    binary = runtime.get("binary_path") or runtime.get("python_path")
+    if not binary:
+        return {"supported": False, "reason": "runtime_missing_binary"}
+    env = runtime_environment(runtime)
+    if gpu_uuids:
+        from . import gpu
+
+        try:
+            devices = gpu.selected_devices(gpu_uuids)
+            if devices:
+                env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+                env["CUDA_VISIBLE_DEVICES"] = ",".join(str(d["index"]) for d in devices)
+        except ValueError:
+            pass
+    argv = [
+        str(binary),
+        "plan",
+        "--model",
+        model_path,
+        "--tp",
+        str(int(tensor_parallel_size)),
+        "--pp",
+        str(int(pipeline_parallel_size)),
+        "--min-sm-clock",
+        "135",
+        "--json",
+    ]
+    if draft_model_path:
+        argv += ["--dflash2-dir", draft_model_path]
+    try:
+        proc = subprocess.run(
+            argv,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"supported": False, "reason": f"preflight_invoke_failed: {exc}"}
+    if proc.returncode or not proc.stdout.strip():
+        return {
+            "supported": False,
+            "reason": "preflight_unavailable",
+            "detail": (proc.stderr or proc.stdout)[-400:],
+        }
+    try:
+        plan = json.loads(proc.stdout)
+    except ValueError:
+        return {"supported": False, "reason": "preflight_malformed"}
+    return {
+        "supported": True,
+        "runtime_kind": "native_v2",
+        "plan": plan,
+        "max_model_len": plan.get("max_context"),
+        "kv_cache_dtype": plan.get("kv_codec"),
+        "admission": {"status": "ok", "issues": []},
+    }
+
+
 def preflight_profile(
     model_path: str,
     runtime: dict,
@@ -946,6 +1016,17 @@ def preflight_profile(
     gpu_uuids: list[str] | None = None,
 ) -> dict:
     """Ask the selected 1Cat-vLLM runtime for a fast (<1s) preflight estimate."""
+    from .runtimes import is_native_v2_runtime
+
+    if is_native_v2_runtime(runtime):
+        return _preflight_native_v2(
+            model_path,
+            runtime,
+            tensor_parallel_size=tensor_parallel_size,
+            pipeline_parallel_size=pipeline_parallel_size,
+            draft_model_path=draft_model_path,
+            gpu_uuids=gpu_uuids,
+        )
     python_path = runtime.get("python_path")
     if not python_path:
         return {"supported": False, "reason": "runtime_missing_python"}
@@ -1103,8 +1184,71 @@ def _runtime_supports_ple_offload(runtime: dict, flags) -> bool:
     return False
 
 
+def _map_native_v2_kv_codec(kv_cache_dtype: str | None) -> str:
+    raw = (kv_cache_dtype or "").strip().lower()
+    if raw in {"fp8", "fp8_e4m3", "fp8_e5m2"}:
+        return "fp8"
+    if raw in {"int8", "i8"}:
+        return "int8"
+    return "fp16"
+
+
+def _build_native_v2_argv(p: Profile, runtime: dict, port: int, api_key: str | None) -> list[str]:
+    binary = str(runtime.get("binary_path") or runtime["python_path"])
+    flags = (runtime.get("capabilities") or {}).get("serve_flags")
+    command = [
+        binary,
+        "serve",
+        "--model",
+        p.model_path,
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--served-model-name",
+        p.served_model_name,
+        "--tp",
+        str(p.tensor_parallel_size),
+        "--kv-codec",
+        _map_native_v2_kv_codec(p.kv_cache_dtype),
+        "--prefill-chunk",
+        str(p.max_num_batched_tokens),
+        "--max-concurrency",
+        str(p.max_num_seqs),
+        "--gpu-memory-util",
+        str(p.gpu_memory_utilization),
+        "--min-sm-clock",
+        "135",
+    ]
+    if not p.auto_profile and p.max_model_len:
+        command += ["--max-context", str(p.max_model_len)]
+    if p.enforce_eager:
+        command.append("--no-cudagraph")
+    if api_key:
+        command.append("--api-key=" + api_key)
+    spec = p.speculative_config or {}
+    if isinstance(spec, dict) and spec:
+        method = str(spec.get("method") or "").lower()
+        draft_dir = spec.get("dflash2_dir") or spec.get("dspark_dir") or spec.get("model") or spec.get("draft_model_path")
+        if draft_dir and isinstance(draft_dir, str):
+            if "dspark" in method:
+                command += ["--dspark-dir", draft_dir]
+            else:
+                command += ["--dflash2-dir", draft_dir]
+        num_spec = spec.get("num_speculative_tokens")
+        if isinstance(num_spec, int) and num_spec >= 0:
+            command += ["--mtp-steps", str(num_spec)]
+        if spec.get("dynamic") is False:
+            command.append("--no-spec-dynamic")
+    return command + supported_extra_args(list(p.extra_args), flags)
+
+
 def build_argv(profile: dict, runtime: dict, port: int, api_key: str | None) -> list[str]:
+    from .runtimes import is_native_v2_runtime
+
     p = Profile.model_validate(profile)
+    if is_native_v2_runtime(runtime):
+        return _build_native_v2_argv(p, runtime, port, api_key)
     capabilities = runtime.get("capabilities", {})
     bridge = capabilities.get("studio_bridge") or {}
     flags = capabilities.get("serve_flags")
@@ -1396,16 +1540,27 @@ def stop(
 
 
 def validate_profile(profile: dict) -> tuple[dict, dict]:
+    from .runtimes import is_native_v2_runtime
+
     p = Profile.model_validate(profile).model_dump()
     runtime = db.get("runtimes", p["runtime_id"])
     if not runtime or not runtime.get("validated"):
         raise ValueError("Import or install a validated runtime first")
     path = Path(p["model_path"]).expanduser().resolve()
-    if not (path / "config.json").is_file():
-        raise ValueError("Model directory must contain config.json")
-    json.loads((path / "config.json").read_text())
-    if not (list(path.glob("*.safetensors")) or list(path.glob("*.bin"))):
-        raise ValueError("Model weights are not present; finish the download first")
+    is_v2 = is_native_v2_runtime(runtime)
+    if is_v2 and path.is_file() and path.suffix.lower() == ".gguf":
+        pass
+    else:
+        if not (path / "config.json").is_file():
+            raise ValueError("Model directory must contain config.json")
+        json.loads((path / "config.json").read_text())
+        has_weights = bool(
+            list(path.glob("*.safetensors"))
+            or list(path.glob("*.bin"))
+            or (is_v2 and (list(path.glob("*.1cw")) or list(path.glob("*.gguf"))))
+        )
+        if not has_weights:
+            raise ValueError("Model weights are not present; finish the download first")
     if not p["gpu_uuids"]:
         raise ValueError("Select GPUs before starting")
     from .catalog import validate_features
@@ -1450,6 +1605,9 @@ def launch(command: list[str], runtime: dict, profile: dict, logfile: Path) -> d
             "import json,os,pathlib\nd=json.loads(pathlib.Path(__file__).with_name('launch.json').read_text())\n"
             "os.chdir(d['cwd'] or '/')\nos.execve(d['argv'][0], d['argv'], d['env'])\n"
         )
+        from .runtimes import is_native_v2_runtime
+
+        exec_python = sys.executable if is_native_v2_runtime(runtime) else runtime["python_path"]
         subprocess.run(
             [
                 "systemd-run",
@@ -1463,7 +1621,7 @@ def launch(command: list[str], runtime: dict, profile: dict, logfile: Path) -> d
                 "--property=KillSignal=SIGINT",
                 "--property=StandardOutput=append:" + str(logfile),
                 "--property=StandardError=append:" + str(logfile),
-                runtime["python_path"],
+                exec_python,
                 str(script),
             ],
             check=True,
