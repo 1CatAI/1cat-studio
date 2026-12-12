@@ -500,6 +500,8 @@ export type RequestMetrics = {
   agent_task_id?: string | null;
   swarm_id?: string | null;
   queue_s?: number | null;
+  endpoint?: string | null;
+  protocol_endpoint?: string | null;
 };
 export type RequestRecord = {
   id: string;
@@ -532,20 +534,25 @@ export type DecodeAggregate = {
 export type Runtime = {
   id: string;
   name: string;
+  kind?: string;
+  binary_path?: string;
   python_path: string;
   working_directory?: string;
   validated: boolean;
   managed?: boolean;
   capabilities?: {
-    python_version: string;
-    vllm_version: string;
-    torch_version: string;
-    cuda_version: string;
+    runtime_kind?: string;
+    engine_version?: string;
+    python_version?: string;
+    vllm_version?: string;
+    torch_version?: string;
+    cuda_version?: string;
     source_snapshot?: string;
     studio_bridge?: {
+      native_v2?: boolean;
       zero_env_auto_profile?: boolean;
       preflight_admission?: boolean;
-      status_endpoint?: boolean;
+      status_endpoint?: boolean | string;
     };
   };
 };

@@ -50,6 +50,8 @@ def log_progress(text: str, previous: dict | None = None) -> dict:
                 "loading weights",
                 "loaded .1cw weight arena",
                 "packing safetensors",
+                "[onecat auto-pack]",
+                "auto-pack",
             )
         ):
             selected = "loading_weights"
@@ -78,6 +80,40 @@ def log_progress(text: str, previous: dict | None = None) -> dict:
                 done, total = map(int, count.groups())
                 if total and 0 <= done <= total:
                     progress = {"done": done, "total": total, "percent": done / total * 100}
+            elif phase == "loading_weights" and ("auto-pack" in lower or "packing" in lower):
+                rank_match = re.search(
+                    r"\b(?:rank|shard|layer|tensor)s?\s*[=:]?\s*(\d+)\s*/\s*(\d+)\b",
+                    line,
+                    re.IGNORECASE,
+                )
+                pct_match = re.search(
+                    r"\bpct\s*[=:]\s*(\d+(?:\.\d+)?)\s*%?",
+                    line,
+                    re.IGNORECASE,
+                ) or re.search(r"(?<![\w.])(\d+(?:\.\d+)?)\s*%", line)
+                done: int | None = None
+                total: int | None = None
+                if rank_match:
+                    d_val, t_val = map(int, rank_match.groups())
+                    if t_val > 0 and 0 <= d_val <= t_val:
+                        done, total = d_val, t_val
+                pct: float | None = None
+                if pct_match:
+                    p_val = float(pct_match.group(1))
+                    if 0.0 <= p_val <= 100.0:
+                        pct = p_val
+                if done is not None and total is not None:
+                    progress = {
+                        "done": done,
+                        "total": total,
+                        "percent": pct if pct is not None else (done / total * 100.0),
+                    }
+                elif pct is not None:
+                    progress = {
+                        "done": int(round(pct)),
+                        "total": 100,
+                        "percent": pct,
+                    }
     return {"phase": phase, "detail": detail, "phase_progress": progress}
 
 

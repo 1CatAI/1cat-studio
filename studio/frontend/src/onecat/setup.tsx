@@ -92,16 +92,25 @@ export function SetupPage() {
         <TabsContent value="install"><RuntimeInstaller /></TabsContent>
         <TabsContent value="import">
           <div className="oc-panel">
-            <h2>{t("导入已安装的 vLLM", "Import an existing vLLM runtime")}</h2>
+            <h2>{t("导入已安装的推理引擎", "Import an existing inference runtime")}</h2>
             <div className="oc-form-grid">
               <Field label={t("环境名称", "Runtime name")}>
                 <Input value={name} onChange={(e) => setName(e.target.value)} />
               </Field>
-              <Field label={t("Python 可执行文件", "Python executable")}>
+              <Field
+                label={t("可执行文件路径（Python 或 V2 onecat）", "Executable path (Python or V2 onecat)")}
+                hint={t(
+                  "可填写 1Cat-vLLM V1 虚拟环境 Python 路径，或原生 1Cat-vLLM V2 的 onecat 二进制路径。",
+                  "Enter either a 1Cat-vLLM V1 venv Python path or a native 1Cat-vLLM V2 onecat binary path.",
+                )}
+              >
                 <Input
                   value={python}
                   onChange={(e) => setPython(e.target.value)}
-                  placeholder="/path/to/environment/bin/python"
+                  placeholder={t(
+                    "/path/to/venv/bin/python 或 /usr/local/bin/onecat",
+                    "/path/to/venv/bin/python or /usr/local/bin/onecat",
+                  )}
                 />
               </Field>
               <Field

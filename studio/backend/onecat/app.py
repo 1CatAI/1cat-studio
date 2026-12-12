@@ -125,6 +125,7 @@ async def lifecycle_monitor():
     while updates.activating():
         await asyncio.sleep(2)
     await asyncio.to_thread(runtimes.register_staged_ota_runtime)
+    await asyncio.to_thread(runtimes.auto_register_native_v2_if_absent)
     await asyncio.to_thread(runtimes.refresh_incomplete_metadata)
     from .catalog import backfill_default_profiles
 
@@ -778,6 +779,15 @@ def create_app() -> FastAPI:
     @admin.post("/runtimes/import")
     def runtime_import(payload: RuntimeImport):
         return scheduled_job("import_runtime", payload.model_dump())
+
+    @admin.post("/runtimes/discover-v2")
+    async def runtime_discover_v2():
+        registered = await asyncio.to_thread(runtimes.auto_register_native_v2)
+        return {
+            "discovered": [public_runtime(r) for r in registered],
+            "count": len(registered),
+            "items": [public_runtime(r) for r in db.all_records("runtimes")],
+        }
 
     @admin.get("/runtimes/releases")
     def runtime_releases(refresh: bool = False):
@@ -1867,8 +1877,10 @@ def create_app() -> FastAPI:
 
     @admin.post("/inference/adopt")
     def adopt(payload: dict):
+        from .adopt import ADOPT_UNIT_RE
+
         unit = str(payload.get("unit", ""))
-        if not re.fullmatch(r"(?:1cat-vllm|onecat-studio)-[a-zA-Z0-9_.@-]+\.service", unit):
+        if not ADOPT_UNIT_RE.fullmatch(unit):
             raise ValueError("Enter a 1Cat systemd user service name")
         return scheduled_job("adopt_service", {"unit": unit})
 

@@ -32,6 +32,7 @@ class _Request:
     queue_s: float = 0.0
     finished: float | None = None
     last_output: float | None = None
+    passthrough: bool = False
 
     def wake(self):
         if self.loop and self.loop.is_running():
@@ -60,15 +61,31 @@ class DecodeAggregator:
             if request.finished is not None and request.finished < cutoff:
                 del self._requests[key]
 
-    def begin(self, request_id, *, source, bucket, task_id=None, capacity=1, now=None):
+    def begin(
+        self,
+        request_id,
+        *,
+        source,
+        bucket,
+        task_id=None,
+        capacity=1,
+        now=None,
+        passthrough=False,
+    ):
         now = time.monotonic() if now is None else now
         with self._lock:
             self._prune(now)
             if request_id in self._requests:
                 return self._requests[request_id].waiting
             running = sum(r.finished is None and not r.waiting for r in self._requests.values())
-            request = _Request(bucket if bucket in BUCKETS else "api", task_id, now,
-                               max(1, capacity), running >= max(1, capacity))
+            request = _Request(
+                bucket if bucket in BUCKETS else "api",
+                task_id,
+                now,
+                max(1, capacity),
+                running >= max(1, capacity),
+                passthrough=bool(passthrough),
+            )
             try:
                 request.loop = asyncio.get_running_loop()
             except RuntimeError:
@@ -128,13 +145,58 @@ class DecodeAggregator:
             self._prune(now)
             return decoded
 
+    def observe_passthrough(
+        self,
+        request_id,
+        tokens: int = 1,
+        *,
+        exact_total: int | None = None,
+        now=None,
+    ):
+        """Record live decode progress for SSE protocols without token_ids (Anthropic / Responses)."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            request = self._requests.get(request_id)
+            if request is None or request.finished is not None:
+                return 0
+            request.passthrough = True
+            if exact_total is not None:
+                count = max(0, int(exact_total) - request.observed)
+            else:
+                count = max(0, int(tokens))
+            if count <= 0:
+                return 0
+            request.last_output = now
+            request.observed += count
+            decoded = 0
+            if request.first_batch:
+                request.first_batch = False
+                if exact_total is not None and count > 1:
+                    decoded = count - 1
+            else:
+                decoded = count
+            self._samples.append((now, request_id, count, decoded))
+            request.decoded += decoded
+            self._prune(now)
+            return decoded
+
     def finish(self, request_id, *, usage=None, now=None):
         now = time.monotonic() if now is None else now
         with self._lock:
             request = self._requests.get(request_id)
             if not request or request.finished is not None:
                 return
-            if usage and usage.get("completion_tokens") != request.observed:
+            if request.passthrough:
+                comp = usage.get("completion_tokens") if isinstance(usage, dict) else None
+                if isinstance(comp, int) and comp > request.observed:
+                    extra = comp - request.observed
+                    request.observed += extra
+                    decoded = extra if not request.first_batch else max(0, extra - 1)
+                    request.first_batch = False
+                    request.last_output = now
+                    self._samples.append((now, request_id, extra, decoded))
+                    request.decoded += decoded
+            elif usage and usage.get("completion_tokens") != request.observed:
                 request.complete_ids = False
                 request.last_output = now
             if request.waiting:
@@ -180,8 +242,13 @@ class DecodeAggregator:
                 if request.finished is None:
                     detail["waiting_requests" if request.waiting else "active_requests"] += 1
                 if request.last_output is not None and request.last_output >= cutoff:
-                    quality = ("incomplete_token_ids" if not request.complete_ids else
-                               "complete" if request.decoded else "waiting_for_tokens")
+                    quality = (
+                        "incomplete_token_ids"
+                        if not request.complete_ids
+                        else "complete"
+                        if (request.decoded or (request.passthrough and request.finished is not None))
+                        else "waiting_for_tokens"
+                    )
                 elif request.finished is None and not request.waiting:
                     quality = "waiting_for_tokens" if request.first_batch else "complete"
                 if request.finished is None and not request.complete_ids:

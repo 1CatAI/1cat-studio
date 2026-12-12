@@ -254,15 +254,34 @@ def test_studio_proxy_messages_responses_embeddings_and_x_api_key(client, monkey
     )
     assert r_emb.status_code == 200 and r_emb.json()["data"][0]["embedding"] == [0.1, 0.2]
 
-    # Verify requests table captured cached_tokens from Anthropic SSE & Responses!
+    # Verify requests table captured cached_tokens, decode_tokens_s, prefill_tokens_s & endpoints!
     with db.connect() as conn:
         rows = conn.execute("SELECT prompt_tokens, completion_tokens, metrics FROM requests ORDER BY started").fetchall()
     assert len(rows) == 3
     m0 = json.loads(rows[0]["metrics"])
     assert rows[0]["prompt_tokens"] == 200  # 20 uncached + 180 cache_read
     assert m0["cached_tokens"] == 180
+    assert m0["endpoint"] == "/v1/messages"
+    assert m0["protocol_endpoint"] == "/v1/messages"
+    assert m0["decode_tokens_s"] is not None and m0["decode_tokens_s"] > 0
+    assert m0["prefill_tokens_s"] is not None and m0["prefill_tokens_s"] > 0
+    assert m0["uncached_prompt_tokens"] == 20
+    assert m0["stream_chunks"] == 1
     m1 = json.loads(rows[1]["metrics"])
     assert m1["cached_tokens"] == 80
+    assert m1["endpoint"] == "/v1/responses"
+    assert m1["protocol_endpoint"] == "/v1/responses"
+    assert m1["decode_tokens_s"] is not None and m1["decode_tokens_s"] > 0
+    assert m1["prefill_tokens_s"] is not None and m1["prefill_tokens_s"] > 0
+    assert m1["uncached_prompt_tokens"] == 20
+
+    # GET /api/requests surfaces decode_tokens_s, prefill_tokens_s & protocol_endpoint cleanly
+    req_list = client.get("/api/requests").json()["items"]
+    by_ep = {item["metrics"].get("protocol_endpoint"): item for item in req_list}
+    assert by_ep["/v1/messages"]["metrics"]["decode_tokens_s"] > 0
+    assert by_ep["/v1/messages"]["metrics"]["prefill_tokens_s"] > 0
+    assert by_ep["/v1/responses"]["metrics"]["decode_tokens_s"] > 0
+    assert by_ep["/v1/responses"]["metrics"]["prefill_tokens_s"] > 0
 
 
 def test_download_fallback_catches_value_error_and_os_error(tmp_path, monkeypatch):
@@ -340,3 +359,437 @@ def test_cancelled_install_runtime_download_stage_is_reaped(monkeypatch):
     rec = jobs.list_jobs()[0]
     assert killed and killed[0][0] == "killpg" and killed[0][1] == 4321
     assert rec["state"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_passthrough_streaming_feeds_decode_aggregator_live_and_records_rates(monkeypatch):
+    import asyncio
+    from starlette.requests import Request
+    from onecat.decode_metrics import aggregator as decode_aggregator
+
+    ready_inst = {
+        "instance_id": "inst-v2-live",
+        "launch_id": "inst-v2-live",
+        "state": "ready",
+        "pid": os.getpid(),
+        "process_created": 1.0,
+        "port": 18998,
+        "api_key": "k",
+        "profile_id": "prof-live",
+        "profile": {
+            "name": "Qwen3.8-27B",
+            "served_model_name": "qwen3.8-27b-nvfp4",
+            "gpu_uuids": [],
+            "max_num_seqs": 8,
+        },
+    }
+    db.put("engine_instances", "inst-v2-live", ready_inst)
+    db.put("engine", "active", ready_inst)
+    monkeypatch.setattr(engine, "ready_instances", lambda: [ready_inst])
+    monkeypatch.setattr(engine, "private_state", lambda: ready_inst)
+
+    mid_snapshots: dict[str, dict] = {}
+
+    class AnthropicStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'event: message_start\ndata: {"type":"message_start","message":{"id":"m1","usage":{"input_tokens":50,"cache_read_input_tokens":150,"output_tokens":0}}}\n\n'
+            await asyncio.sleep(0.01)
+            yield b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"step"}}\n\n'
+            await asyncio.sleep(0.01)
+            yield b'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"hello"}}\n\n'
+            await asyncio.sleep(0.01)
+            yield b'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" world"}}\n\n'
+            mid_snapshots["anthropic"] = decode_aggregator.snapshot(2)
+            yield b'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":8}}\n\n'
+            yield b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+
+    class ResponsesStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'event: response.created\ndata: {"type":"response.created","response":{"id":"r1"}}\n\n'
+            await asyncio.sleep(0.01)
+            yield b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"foo"}\n\n'
+            await asyncio.sleep(0.01)
+            yield b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"bar"}\n\n'
+            mid_snapshots["responses"] = decode_aggregator.snapshot(2)
+            yield b'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r1","usage":{"input_tokens":120,"output_tokens":6,"input_tokens_details":{"cached_tokens":40}}}}\n\n'
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/messages":
+            return httpx.Response(200, stream=AnthropicStream(), headers={"content-type": "text/event-stream"})
+        if request.url.path == "/v1/responses":
+            return httpx.Response(200, stream=ResponsesStream(), headers={"content-type": "text/event-stream"})
+        return httpx.Response(404)
+
+    orig_async = httpx.AsyncClient
+    monkeypatch.setattr(
+        proxy.httpx,
+        "AsyncClient",
+        lambda *a, **kw: orig_async(*a, transport=httpx.MockTransport(handler), **kw),
+    )
+
+    async def call_passthrough(endpoint: str, payload: dict):
+        raw_body = json.dumps(payload).encode()
+
+        async def receive():
+            return {"type": "http.request", "body": raw_body}
+
+        req = Request({"type": "http", "method": "POST", "headers": []}, receive)
+        resp = await proxy.forward_passthrough(req, endpoint)
+        chunks = [c async for c in resp.body_iterator]
+        return b"".join(chunks)
+
+    out_anth = await call_passthrough(
+        "/v1/messages",
+        {"model": "qwen3.8-27b-nvfp4", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+    )
+    assert b"message_stop" in out_anth
+    assert mid_snapshots["anthropic"]["active_requests"] == 1
+    assert mid_snapshots["anthropic"]["quality"] == "complete"
+    assert mid_snapshots["anthropic"]["decode_tokens_s"] is not None and mid_snapshots["anthropic"]["decode_tokens_s"] > 0
+    assert mid_snapshots["anthropic"]["buckets"]["api"] is not None and mid_snapshots["anthropic"]["buckets"]["api"] > 0
+    after_anth = decode_aggregator.snapshot(2)
+    assert after_anth["active_requests"] == 0
+    assert after_anth["quality"] == "complete"
+    assert after_anth["decode_tokens_s"] is not None and after_anth["decode_tokens_s"] > 0
+
+    out_resp = await call_passthrough(
+        "/v1/responses",
+        {"model": "qwen3.8-27b-nvfp4", "input": "hi", "stream": True},
+    )
+    assert b"response.completed" in out_resp
+    assert mid_snapshots["responses"]["active_requests"] == 1
+    assert mid_snapshots["responses"]["quality"] == "complete"
+    assert mid_snapshots["responses"]["decode_tokens_s"] is not None and mid_snapshots["responses"]["decode_tokens_s"] > 0
+
+    with db.connect() as conn:
+        rows = conn.execute("SELECT prompt_tokens, completion_tokens, metrics FROM requests ORDER BY started").fetchall()
+    assert len(rows) == 2
+    m_anth = json.loads(rows[0]["metrics"])
+    assert rows[0]["prompt_tokens"] == 200 and rows[0]["completion_tokens"] == 8
+    assert m_anth["stream_chunks"] == 3
+    assert m_anth["decode_tokens_s"] is not None and m_anth["decode_tokens_s"] > 0
+    assert m_anth["prefill_tokens_s"] is not None and m_anth["prefill_tokens_s"] > 0
+    assert m_anth["uncached_prompt_tokens"] == 50
+    assert m_anth["endpoint"] == "/v1/messages"
+
+    m_resp = json.loads(rows[1]["metrics"])
+    assert rows[1]["prompt_tokens"] == 120 and rows[1]["completion_tokens"] == 6
+    assert m_resp["stream_chunks"] == 2
+    assert m_resp["decode_tokens_s"] is not None and m_resp["decode_tokens_s"] > 0
+    assert m_resp["prefill_tokens_s"] is not None and m_resp["prefill_tokens_s"] > 0
+    assert m_resp["uncached_prompt_tokens"] == 80
+    assert m_resp["endpoint"] == "/v1/responses"
+
+
+def test_adopt_service_supports_native_v2_and_attach_from_env_v2(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from onecat import adopt, gpu
+
+    bin_dir = tmp_path / "v2-bin"
+    bin_dir.mkdir()
+    binary = _make_fake_onecat_binary(bin_dir)
+
+    pack_dir = tmp_path / "qwen-pack"
+    pack_dir.mkdir()
+    (pack_dir / "config.json").write_text('{"architectures":["Qwen3_5ForConditionalGeneration"],"max_position_embeddings":262144}')
+    (pack_dir / "rank0.1cw").write_bytes(b"1CW")
+
+    gpu0 = "GPU-11111111-1111-1111-1111-111111111111"
+    gpu1 = "GPU-22222222-2222-2222-2222-222222222222"
+    monkeypatch.setattr(
+        gpu,
+        "snapshot",
+        lambda: {
+            "gpus": [
+                {"index": 0, "uuid": gpu0, "compute_capability": [7, 0]},
+                {"index": 1, "uuid": gpu1, "compute_capability": [7, 0]},
+            ]
+        },
+    )
+
+    monkeypatch.setattr(
+        adopt.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(stdout="42424\n", returncode=0),
+    )
+
+    class FakeV2Proc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def uids(self):
+            return SimpleNamespace(real=os.getuid())
+
+        def cmdline(self):
+            return [
+                str(binary),
+                "serve",
+                "--model",
+                str(pack_dir),
+                "--tp",
+                "2",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "18123",
+                "--served-model-name",
+                "qwen3.8-v2",
+                "--kv-codec",
+                "fp8",
+                "--max-context",
+                "131072",
+                "--max-concurrency",
+                "12",
+                "--gpu-memory-util",
+                "0.88",
+                "--api-key",
+                "v2-secret",
+                "--dflash2-dir",
+                "/models/dflash2",
+                "--mtp-steps",
+                "7",
+            ]
+
+        def environ(self):
+            return {
+                "CUDA_VISIBLE_DEVICES": "0,1",
+                "LD_LIBRARY_PATH": str(bin_dir),
+                "ONECAT_API_KEY": "do-not-store",
+            }
+
+        def cwd(self):
+            return str(tmp_path)
+
+        def create_time(self):
+            return 123456.0
+
+    monkeypatch.setattr(adopt.psutil, "Process", FakeV2Proc)
+
+    def v2_http_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"ok": True})
+        if request.url.path == "/v1/models":
+            assert request.headers.get("Authorization") == "Bearer v2-secret"
+            return httpx.Response(200, json={"data": [{"id": "qwen3.8-v2"}]})
+        if request.url.path == "/v1/1cat/status":
+            return httpx.Response(
+                200,
+                json={
+                    "schema_version": "1cat-status/v1",
+                    "runtime_kind": "native_v2",
+                    "engine_version": "2.3.0",
+                    "gpu_uuids": [gpu0, gpu1],
+                    "model": {
+                        "model": str(pack_dir),
+                        "served_model_name": "qwen3.8-v2",
+                        "max_model_len": 131072,
+                        "tensor_parallel_size": 2,
+                        "kv_codec": "fp8",
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    orig_client = httpx.Client
+    monkeypatch.setattr(
+        adopt.httpx,
+        "Client",
+        lambda **kw: orig_client(transport=httpx.MockTransport(v2_http_handler), **kw),
+    )
+
+    adopted = adopt.adopt_service("1cat-vllm-v2.service")
+    rt = db.get("runtimes", adopted["runtime_id"])
+    assert rt["kind"] == "native_v2"
+    assert rt["binary_path"] == str(binary)
+    assert "ONECAT_API_KEY" not in rt.get("environment", {})
+    prof = db.get("profiles", adopted["profile_id"])
+    assert prof["served_model_name"] == "qwen3.8-v2"
+    assert prof["tensor_parallel_size"] == 2
+    assert prof["gpu_uuids"] == [gpu0, gpu1]
+    assert prof["kv_cache_dtype"] == "fp8"
+    assert prof["max_model_len"] == 131072
+    assert prof["max_num_seqs"] == 12
+    assert prof["gpu_memory_utilization"] == pytest.approx(0.88)
+    assert prof["speculative_config"] == {
+        "method": "dflash2",
+        "dflash2_dir": "/models/dflash2",
+        "num_speculative_tokens": 7,
+    }
+    active = db.get("engine", "active")
+    assert active["state"] == "ready"
+    assert active["port"] == 18123
+    assert active["adopted_service"] is True
+
+    # Also verify attach_from_env detects a running V2 server and registers kind="native_v2"
+    monkeypatch.setenv("ONECAT_STUDIO_ATTACH_PORT", "18123")
+    monkeypatch.setenv("ONECAT_STUDIO_ATTACH_PID", "42424")
+    monkeypatch.setenv("ONECAT_STUDIO_ATTACH_API_KEY", "v2-secret")
+    attached = adopt.attach_from_env()
+    assert attached is not None
+    attached_rt = db.get("runtimes", attached["runtime_id"])
+    assert attached_rt["kind"] == "native_v2"
+    assert attached_rt["capabilities"]["runtime_kind"] == "native_v2"
+    assert attached_rt["capabilities"]["studio_bridge"]["native_v2"] is True
+    assert attached["profile"]["kv_cache_dtype"] == "fp8"
+    assert attached["profile"]["max_model_len"] == 131072
+
+
+def test_adopt_service_keeps_v1_vllm_serve_working(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from onecat import adopt, gpu
+
+    model_dir = tmp_path / "hf-model"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text('{"architectures":["Qwen2ForCausalGeneration"],"max_position_embeddings":32768}')
+    (model_dir / "model.safetensors").write_bytes(b"weights")
+
+    gpu0 = "GPU-33333333-3333-3333-3333-333333333333"
+    monkeypatch.setattr(gpu, "snapshot", lambda: {"gpus": [{"index": 0, "uuid": gpu0, "compute_capability": [7, 0]}]})
+    monkeypatch.setattr(adopt.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout="51515\n", returncode=0))
+
+    class FakeV1Proc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def uids(self):
+            return SimpleNamespace(real=os.getuid())
+
+        def cmdline(self):
+            return [
+                "/opt/vllm/bin/python",
+                "-m",
+                "vllm.entrypoints.cli.main",
+                "serve",
+                str(model_dir),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "18124",
+                "--served-model-name",
+                "v1-model",
+                "--tensor-parallel-size",
+                "1",
+                "--max-model-len",
+                "16384",
+            ]
+
+        def environ(self):
+            return {"CUDA_VISIBLE_DEVICES": "0"}
+
+        def cwd(self):
+            return str(tmp_path)
+
+        def create_time(self):
+            return 222222.0
+
+    monkeypatch.setattr(adopt.psutil, "Process", FakeV1Proc)
+    monkeypatch.setattr(
+        runtimes,
+        "inspect_runtime",
+        lambda rec: db.put("runtimes", rec["id"], {**rec, "validated": True, "capabilities": {"vllm_version": "0.19.1"}}),
+    )
+
+    def v1_http_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "v1-model"}]})
+        return httpx.Response(404)
+
+    orig_client = httpx.Client
+    monkeypatch.setattr(
+        adopt.httpx,
+        "Client",
+        lambda **kw: orig_client(transport=httpx.MockTransport(v1_http_handler), **kw),
+    )
+
+    adopted = adopt.adopt_service("1cat-vllm-legacy.service")
+    rt = db.get("runtimes", adopted["runtime_id"])
+    assert rt.get("kind") != "native_v2"
+    prof = db.get("profiles", adopted["profile_id"])
+    assert prof["served_model_name"] == "v1-model"
+    assert prof["max_model_len"] == 16384
+    assert prof["gpu_uuids"] == [gpu0]
+
+
+def test_discover_and_auto_register_native_v2_binaries(client, tmp_path, monkeypatch):
+    bin_dir = tmp_path / "local-v2"
+    bin_dir.mkdir()
+    binary = _make_fake_onecat_binary(bin_dir)
+
+    monkeypatch.setenv("ONECAT_V2_BINARY", str(binary))
+    monkeypatch.setattr(runtimes, "NATIVE_V2_SEARCH_PATHS", ())
+    monkeypatch.setattr(runtimes.shutil, "which", lambda name: None)
+    monkeypatch.setattr(runtimes.Path, "home", classmethod(lambda cls: tmp_path / "empty-home"))
+
+    found = runtimes.discover_native_v2_binaries()
+    assert len(found) == 1
+    assert found[0]["binary_path"] == str(binary.resolve())
+    assert found[0]["version"] == "2.3.0"
+    assert found[0]["kind"] == "native_v2"
+
+    # Endpoint registers discovered binary and subsequent discovery skips already-registered path
+    resp = client.post("/api/runtimes/discover-v2")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["count"] == 1
+    assert data["discovered"][0]["kind"] == "native_v2"
+    assert runtimes.discover_native_v2_binaries() == []
+
+
+def test_lifecycle_log_progress_parses_v2_auto_pack_lines():
+    from onecat import lifecycle
+
+    p1 = lifecycle.log_progress("[onecat auto-pack] packing HF safetensors -> .1cw rank=2/4 pct=50%")
+    assert p1["phase"] == "loading_weights"
+    assert p1["phase_progress"] == {"done": 2, "total": 4, "percent": 50.0}
+
+    p2 = lifecycle.log_progress("[onecat auto-pack] rank=3/4", p1)
+    assert p2["phase"] == "loading_weights"
+    assert p2["phase_progress"] == {"done": 3, "total": 4, "percent": 75.0}
+
+    p3 = lifecycle.log_progress("[onecat auto-pack] packing gguf pct=85.5%", p2)
+    assert p3["phase"] == "loading_weights"
+    assert p3["phase_progress"] == {"done": 86, "total": 100, "percent": 85.5}
+
+    p4 = lifecycle.log_progress("1Cat-vLLM 2.3.0 API server listening on 127.0.0.1:8000", p3)
+    assert p4["phase"] == "checking_service"
+
+
+def test_runtime_releases_recognizes_native_v2_tarball_alongside_v1_wheels():
+    from onecat import runtime_releases as releases
+
+    info = releases.native_v2_archive_info("onecat-v2-2.3.0-cu128-linux-x86_64.tar.gz")
+    assert info == {
+        "package": "onecat-v2",
+        "package_version": "2.3.0",
+        "runtime_kind": "native_v2",
+        "python": None,
+        "cuda": "12.8",
+        "platforms": ["linux_x86_64"],
+    }
+    assert releases.native_v2_archive_info("1cat_vllm-1.6.0-cp312-cp312-linux_x86_64.whl") is None
+
+    gh_release = {
+        "id": 99,
+        "tag_name": "v2.3.0",
+        "name": "1Cat-vLLM V2 2.3.0",
+        "draft": False,
+        "prerelease": False,
+        "published_at": "2026-12-12T00:00:00Z",
+        "body": "V100 / SM70 native Rust engine. CUDA 12.8.",
+        "assets": [
+            {
+                "id": 201,
+                "name": "onecat-v2-2.3.0-cu128-linux-x86_64.tar.gz",
+                "browser_download_url": "https://github.com/1CatAI/1Cat-vLLM/releases/download/v2.3.0/onecat-v2-2.3.0-cu128-linux-x86_64.tar.gz",
+                "digest": "sha256:" + "a" * 64,
+                "size": 52_000_000,
+            }
+        ],
+    }
+    rows = releases.parse_release(gh_release)
+    assert len(rows) == 1
+    assert rows[0]["runtime_kind"] == "native_v2"
+    assert rows[0]["version"] == "2.3.0"
+    assert rows[0]["cuda"] == "12.8"
+    assert rows[0]["python"] is None
+    assert rows[0]["problems"] == []

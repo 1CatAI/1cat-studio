@@ -1683,11 +1683,17 @@ export function ModelsPage() {
         onOpenChange={setImportOpen}
         title={t("导入本地模型", "Import local model")}
       >
-        <Field label={t("服务器上的模型目录", "Model directory on the server")}>
+        <Field
+          label={t("服务器上的模型路径", "Model path on the server")}
+          hint={t(
+            "支持 HuggingFace Safetensors 目录、1Cat V2 .1cw 权重包目录，或单个 .gguf 文件路径。",
+            "Supports HuggingFace Safetensors directories, 1Cat V2 .1cw pack directories, or standalone .gguf files.",
+          )}
+        >
           <Input
             value={path}
             onChange={(e) => setPath(e.target.value)}
-            placeholder="/path/to/model"
+            placeholder="/path/to/model (HF / .1cw / model.gguf)"
           />
         </Field>
         <Action

@@ -110,6 +110,7 @@ def begin(
     expected_instance=None,
     agent_context: dict | None = None,
     instance_id: str | None = None,
+    passthrough: bool = False,
 ) -> tuple[str, float]:
     id, now = db.uid(), time.time()
     iid = instance_id or (expected_instance[0] if expected_instance else None)
@@ -197,6 +198,7 @@ def begin(
         bucket=bucket,
         task_id=context.get("task_id"),
         capacity=int(state.get("profile", {}).get("max_num_seqs") or DEFAULT_MAX_NUM_SEQS),
+        passthrough=passthrough,
     )
     return id, now
 
@@ -483,6 +485,8 @@ async def _forward(request: Request, endpoint: str, source: str):
             "agent_task_id": agent_context.get("task_id") if agent_context else None,
             "swarm_id": agent_context.get("swarm_id") if agent_context else None,
             "queue_s": None,
+            "endpoint": endpoint,
+            "protocol_endpoint": endpoint,
         }
         if status != 200:
             result.update(
@@ -712,7 +716,41 @@ def _normalize_protocol_usage(raw_usage: dict) -> dict:
             if isinstance(resp_cached, int):
                 norm["prompt_tokens_details"] = {"cached_tokens": resp_cached}
             return norm
+        if isinstance(out_tok, int):
+            return {"completion_tokens": out_tok, **raw_usage}
     return dict(raw_usage)
+
+
+def _is_passthrough_delta_event(ev: dict) -> bool:
+    ev_type = ev.get("type")
+    if ev_type == "content_block_delta":
+        delta = ev.get("delta")
+        if isinstance(delta, dict):
+            if delta.get("type") == "signature_delta":
+                return False
+            return bool(
+                delta.get("text")
+                or delta.get("thinking")
+                or delta.get("partial_json")
+            )
+        return True
+    if ev_type in {
+        "response.output_text.delta",
+        "response.reasoning_text.delta",
+        "response.reasoning_summary_text.delta",
+        "response.function_call_arguments.delta",
+        "response.refusal.delta",
+    }:
+        return ev.get("delta") != ""
+    return False
+
+
+def _merge_usage(target: dict, update: dict | None) -> None:
+    if not isinstance(update, dict):
+        return
+    for key, value in update.items():
+        if value is not None:
+            target[key] = value
 
 
 async def forward_passthrough(request: Request, endpoint: str, source: str = "api"):
@@ -720,10 +758,20 @@ async def forward_passthrough(request: Request, endpoint: str, source: str = "ap
     body = await request.json()
     if not isinstance(body, dict):
         raise HTTPException(422, "Request body must be an object")
+    agent_context = getattr(request.state, "onecat_agent_context", None)
     requested_model = body.get("model") if isinstance(body.get("model"), str) else None
+    agent_instance_id = None
+    if agent_context:
+        source = "agent"
+        identity = agent_context.get("engine_identity")
+        if identity:
+            agent_instance_id = identity[0]
     ready = engine.ready_instances()
     try:
-        base, headers, state = connection(model=requested_model)
+        base, headers, state = connection(
+            model=requested_model,
+            instance_id=agent_instance_id,
+        )
     except HTTPException as exc:
         # When exactly one model is serving, tolerate Claude Code sub-model aliases (e.g. haiku)
         # on /v1/messages* so title/compaction helpers route smoothly to the active local model.
@@ -757,26 +805,121 @@ async def forward_passthrough(request: Request, endpoint: str, source: str = "ap
         source,
         state["port"],
         expected_instance=instance_identity(state),
+        agent_context=agent_context,
         instance_id=engine.instance_id_of(state) or None,
+        passthrough=True,
     )
     client = httpx.AsyncClient(timeout=httpx.Timeout(1800, connect=10), trust_env=False)
     started = time.monotonic()
 
-    def record_simple(status_code: int, raw_usage: dict, first_at: float | None, err=None):
+    def record_simple(
+        status_code: int,
+        raw_usage: dict,
+        first_at: float | None,
+        err=None,
+        *,
+        last_at: float | None = None,
+        stream_chunks: int = 0,
+    ):
         end = time.monotonic()
+        elapsed = max(0.0, end - started)
         norm_usage = _normalize_protocol_usage(raw_usage)
-        ttft = (first_at - started) if first_at is not None else None
+        cache_info = usage_cache(norm_usage)
+        if first_at is not None:
+            ttft = max(0.0, first_at - started)
+        elif not stream and status_code == 200 and elapsed > 0:
+            ttft = elapsed
+        else:
+            ttft = None
+
+        prompt_tokens = norm_usage.get("prompt_tokens")
+        output_tokens = norm_usage.get("completion_tokens")
+        cached_val = cache_info.get("cached_tokens")
+        cached_int = cached_val if isinstance(cached_val, int) else 0
+
+        decode_s: float | None = None
+        decode_tokens_s: float | None = None
+        decode_source: str | None = None
+        prefill_s: float | None = None
+        prefill_tokens_s: float | None = None
+        prefill_source: str | None = None
+        uncached_prompt_tokens: int | None = None
+
+        if status_code == 200:
+            if isinstance(output_tokens, int) and output_tokens > 0:
+                if stream:
+                    if first_at is not None and end > first_at:
+                        decode_s = end - first_at
+                        decode_tokens_s = output_tokens / max(1e-6, decode_s)
+                        decode_source = "local_token_stream"
+                elif elapsed > 0:
+                    decode_s = elapsed
+                    decode_tokens_s = output_tokens / max(1e-6, elapsed)
+                    decode_source = "local_token_stream"
+            if ttft is not None and ttft > 0 and isinstance(prompt_tokens, int):
+                uncached_input_tokens = max(0, prompt_tokens - cached_int)
+                uncached_prompt_tokens = uncached_input_tokens
+                if uncached_input_tokens > 0:
+                    prefill_s = ttft
+                    prefill_tokens_s = uncached_input_tokens / ttft
+                    prefill_source = "local_token_stream"
+
         result = {
             "ttft_s": ttft,
             "ttft_source": "local_token_stream" if ttft is not None else None,
-            **usage_cache(norm_usage),
-            "elapsed_s": end - started,
+            "decode_s": decode_s,
+            "decode_tokens_s": decode_tokens_s,
+            "decode_source": decode_source,
+            "decode_reason": (
+                None
+                if decode_tokens_s is not None
+                else (
+                    "请求取消或中断 / Cancelled or interrupted request"
+                    if status_code != 200
+                    else "尚无完整 token 计数及有效时间区间 / Incomplete token counts or timing interval"
+                )
+            ),
+            "prefill_s": prefill_s,
+            "prefill_tokens_s": prefill_tokens_s,
+            "prefill_source": prefill_source,
+            "prefill_reason": (
+                None
+                if prefill_tokens_s is not None
+                else (
+                    "请求取消或中断 / Cancelled or interrupted request"
+                    if status_code != 200
+                    else "缓存计数缺失、全部命中或统计不可归因 / Missing cache counts, fully cached input or ambiguous engine statistics"
+                )
+            ),
+            **(
+                {"uncached_prompt_tokens": uncached_prompt_tokens}
+                if uncached_prompt_tokens is not None
+                else {}
+            ),
+            **cache_info,
+            "elapsed_s": elapsed,
             "model_name": state["profile"]["name"],
             "pending": False,
             "metrics_pending": False,
             "single_sequence": True,
             "gpu_uuids": state["profile"].get("gpu_uuids", []),
+            "endpoint": endpoint,
             "protocol_endpoint": endpoint,
+            **({"stream_chunks": stream_chunks} if stream else {}),
+            **(
+                {"last_delta_s": max(0.0, last_at - started)}
+                if (stream and last_at is not None)
+                else {}
+            ),
+            **(
+                {
+                    "agent_engine": agent_context.get("engine"),
+                    "agent_task_id": agent_context.get("task_id"),
+                    "swarm_id": agent_context.get("swarm_id"),
+                }
+                if agent_context
+                else {}
+            ),
         }
         finish(
             id,
@@ -785,7 +928,7 @@ async def forward_passthrough(request: Request, endpoint: str, source: str = "ap
             norm_usage,
             ttft,
             err,
-            elapsed=end - started,
+            elapsed=elapsed,
             metrics=result,
         )
 
@@ -809,18 +952,21 @@ async def forward_passthrough(request: Request, endpoint: str, source: str = "ap
                 data = json.loads(content)
             except ValueError:
                 data = {"error": {"message": content.decode(errors="replace")[:1500]}}
-            record_simple(upstream.status_code, data.get("usage", {}), time.monotonic(), data.get("error"))
+            record_simple(upstream.status_code, data.get("usage", {}), None, data.get("error"))
             return JSONResponse(data, status_code=upstream.status_code, headers={"X-Request-ID": id})
         except (httpx.HTTPError, asyncio.CancelledError) as error:
             record_simple(499 if isinstance(error, asyncio.CancelledError) else 502, {}, None, error)
             raise
         finally:
+            decode_aggregator.finish(id)
             await upstream.aclose()
             await client.aclose()
 
     async def passthrough_events():
         usage: dict = {}
         first_at: float | None = None
+        last_at: float | None = None
+        stream_chunks = 0
         status_code = upstream.status_code
         err = None
         try:
@@ -830,19 +976,33 @@ async def forward_passthrough(request: Request, endpoint: str, source: str = "ap
                     if raw and raw != "[DONE]":
                         try:
                             ev = json.loads(raw)
-                            if first_at is None and ev.get("type") in {
-                                "content_block_delta",
-                                "response.output_text.delta",
-                                "response.reasoning_text.delta",
-                                "response.function_call_arguments.delta",
-                            }:
-                                first_at = time.monotonic()
-                            if isinstance(ev.get("message"), dict) and isinstance(ev["message"].get("usage"), dict):
-                                usage.update(ev["message"]["usage"])
-                            if isinstance(ev.get("usage"), dict):
-                                usage.update(ev["usage"])
-                            if isinstance(ev.get("response"), dict) and isinstance(ev["response"].get("usage"), dict):
-                                usage.update(ev["response"]["usage"])
+                            if isinstance(ev, dict):
+                                if ev.get("type") == "error" or ev.get("error"):
+                                    status_code = 502
+                                    err = ev.get("error") or ev
+                                if _is_passthrough_delta_event(ev):
+                                    now = time.monotonic()
+                                    if first_at is None:
+                                        first_at = now
+                                    last_at = now
+                                    stream_chunks += 1
+                                    decode_aggregator.observe_passthrough(id, 1, now=now)
+                                if isinstance(ev.get("message"), dict):
+                                    _merge_usage(usage, ev["message"].get("usage"))
+                                _merge_usage(usage, ev.get("usage"))
+                                if isinstance(ev.get("response"), dict):
+                                    _merge_usage(usage, ev["response"].get("usage"))
+                                reported_out = (
+                                    usage.get("output_tokens")
+                                    if isinstance(usage.get("output_tokens"), int)
+                                    else usage.get("completion_tokens")
+                                )
+                                if isinstance(reported_out, int) and reported_out > 0:
+                                    decode_aggregator.observe_passthrough(
+                                        id,
+                                        exact_total=reported_out,
+                                        now=time.monotonic(),
+                                    )
                         except ValueError:
                             pass
                 yield (line + "\n").encode()
@@ -852,9 +1012,19 @@ async def forward_passthrough(request: Request, endpoint: str, source: str = "ap
         except httpx.HTTPError as exc:
             status_code, err = 502, str(exc)
         finally:
-            record_simple(status_code, usage, first_at, err)
-            await upstream.aclose()
-            await client.aclose()
+            try:
+                record_simple(
+                    status_code,
+                    usage,
+                    first_at,
+                    err,
+                    last_at=last_at,
+                    stream_chunks=stream_chunks,
+                )
+            finally:
+                decode_aggregator.finish(id)
+                await upstream.aclose()
+                await client.aclose()
 
     return StreamingResponse(
         passthrough_events(),

@@ -281,8 +281,9 @@ export function SettingsPage() {
                   )}
                 </strong>
                 <p className="oc-muted">
-                  vLLM {r.capabilities?.vllm_version} · Torch{" "}
-                  {r.capabilities?.torch_version}
+                  {r.kind === "native_v2" || r.capabilities?.runtime_kind === "native_v2"
+                    ? `1Cat-vLLM V2 · ${r.capabilities?.engine_version || r.capabilities?.vllm_version || "native"}`
+                    : `vLLM ${r.capabilities?.vllm_version} · Torch ${r.capabilities?.torch_version}`}
                 </p>
               </div>
               <div className="oc-actions">

@@ -182,6 +182,132 @@ def is_native_v2_binary(path: Path) -> bool:
         return False
 
 
+NATIVE_V2_SEARCH_PATHS: tuple[str, ...] = (
+    "/usr/local/bin/onecat",
+    "/opt/1cat/bin/onecat",
+    "/mnt/nas/1cat-cluster/v2-bin/onecat",
+)
+
+
+def _registered_runtime_paths() -> set[str]:
+    paths: set[str] = set()
+    for record in db.all_records("runtimes"):
+        for field in ("binary_path", "python_path"):
+            raw = record.get(field)
+            if not raw:
+                continue
+            try:
+                paths.add(str(Path(str(raw)).expanduser().resolve()))
+            except OSError:
+                paths.add(str(raw))
+    return paths
+
+
+def discover_native_v2_binaries(search_paths: list[str | Path] | None = None) -> list[dict]:
+    """Scan well-known locations for unregistered native 1Cat-vLLM V2 `onecat` binaries."""
+    candidates: list[Path] = []
+    if search_paths is not None:
+        candidates = [Path(p) for p in search_paths]
+    else:
+        env_bin = os.environ.get("ONECAT_V2_BINARY", "").strip()
+        if env_bin:
+            candidates.append(Path(env_bin))
+        candidates.extend(Path(p) for p in NATIVE_V2_SEARCH_PATHS)
+        candidates.append(Path.home() / ".local" / "bin" / "onecat")
+        which_bin = shutil.which("onecat")
+        if which_bin:
+            candidates.append(Path(which_bin))
+
+    registered = _registered_runtime_paths()
+    seen: set[str] = set()
+    discovered: list[dict] = []
+    for candidate in candidates:
+        try:
+            resolved = candidate.expanduser().resolve()
+        except OSError:
+            continue
+        key = str(resolved)
+        if key in seen or key in registered:
+            continue
+        if not resolved.is_file() or not os.access(resolved, os.X_OK):
+            continue
+        lib_dir = str(resolved.parent) if (resolved.parent / "lib1cat_sm70.so").is_file() else None
+        probe_env = runtime_environment(
+            {
+                "kind": "native_v2",
+                "binary_path": key,
+                "python_path": key,
+                **({"lib_dir": lib_dir} if lib_dir else {}),
+                "environment": {},
+            }
+        )
+        try:
+            probe = subprocess.run(
+                [key, "--version"],
+                env=probe_env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        out = probe.stdout.strip()
+        if probe.returncode != 0 or not out.lower().startswith("onecat "):
+            continue
+        version = out.split()[-1] if out else "2.3.0"
+        seen.add(key)
+        discovered.append(
+            {
+                "kind": "native_v2",
+                "binary_path": key,
+                "version": version,
+                "name": f"1Cat-vLLM V2 ({version})",
+                "lib_dir": lib_dir,
+            }
+        )
+    return discovered
+
+
+def auto_register_native_v2(search_paths: list[str | Path] | None = None) -> list[dict]:
+    """Discover and register any unregistered local native 1Cat-vLLM V2 binaries."""
+    registered: list[dict] = []
+    for item in discover_native_v2_binaries(search_paths=search_paths):
+        payload = {
+            "name": item["name"],
+            "kind": "native_v2",
+            "binary_path": item["binary_path"],
+            "python_path": item["binary_path"],
+            **({"lib_dir": item["lib_dir"]} if item.get("lib_dir") else {}),
+            "source": "auto_discovered",
+            "environment": {},
+        }
+        try:
+            registered.append(inspect_runtime(payload))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            continue
+    return registered
+
+
+def _skip_auto_discover() -> bool:
+    if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
+        return True
+    return os.environ.get("ONECAT_DISABLE_V2_AUTODISCOVER", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
+def auto_register_native_v2_if_absent() -> list[dict]:
+    """Lightweight startup auto-registration when no native_v2 runtime is registered yet."""
+    if _skip_auto_discover():
+        return []
+    if any(is_native_v2_runtime(r) for r in db.all_records("runtimes")):
+        return []
+    return auto_register_native_v2()
+
+
 def _inspect_native_v2_runtime(record: dict, binary: Path) -> dict:
     lib_dir = record.get("lib_dir")
     if not lib_dir and (binary.parent / "lib1cat_sm70.so").is_file():
