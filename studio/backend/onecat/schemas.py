@@ -83,14 +83,20 @@ class Profile(StrictModel):
     dtype: Literal["half", "bfloat16", "auto"] = "half"
     quantization: str | None = None
     kv_cache_dtype: str = "auto"
-    max_model_len: int = Field(default=32768, ge=512, le=2097152)
+    max_model_len: int | None = Field(default=32768, ge=512, le=2097152)
     max_num_batched_tokens: int = Field(default=4096, ge=256, le=2097152)
-    max_num_seqs: int = Field(default=DEFAULT_MAX_NUM_SEQS, ge=1, le=4096)
+    max_num_seqs: int | None = Field(default=DEFAULT_MAX_NUM_SEQS, ge=1, le=4096)
     gpu_memory_utilization: float = Field(default=0.8, ge=0.1, le=0.98)
     attention_backend: str | None = None
     enforce_eager: bool = False
     enable_prefix_caching: bool = True
     ple_offload: Literal["auto", "ram", "disk"] = "auto"
+    hicache_gb: float = Field(default=0.0, ge=0.0, le=1024.0)
+    default_greedy: bool = False
+    request_timeout_s: int | None = Field(default=None, ge=10, le=7200)
+    max_queue_depth: int | None = Field(default=None, ge=1, le=4096)
+    pack_dir: str | None = None
+    lora_adapters: list[str] = Field(default_factory=list)
     speculative_config: dict | None = None
     auto_profile: bool = False
     extra_args: list[str] = Field(default_factory=list)
@@ -159,6 +165,25 @@ class Profile(StrictModel):
             "--mm-processor-kwargs",
             "--ssl-keyfile",
             "--ssl-certfile",
+            # Native 1Cat-vLLM V2 managed flags
+            "--tp",
+            "--kv-codec",
+            "--max-context",
+            "--max-concurrency",
+            "--prefill-chunk",
+            "--gpu-memory-util",
+            "--dflash2-dir",
+            "--dspark-dir",
+            "--mtp-steps",
+            "--no-spec-dynamic",
+            "--no-cudagraph",
+            "--hicache-gb",
+            "--pack-dir",
+            "--cache-dir",
+            "--default-greedy",
+            "--request-timeout-s",
+            "--max-queue-depth",
+            "--lora",
         }
         if any("\x00" in v or v.split("=", 1)[0] in owned for v in values):
             raise ValueError("Extra arguments cannot override managed fields")
@@ -185,7 +210,7 @@ class Profile(StrictModel):
             isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
         ):
             raise ValueError("Output token limit must be automatic (null) or a positive integer")
-        if self.tool_calling and not self.tool_parser:
+        if self.tool_calling and self.tool_parser not in (None, "", "auto") and not str(self.tool_parser).strip():
             raise ValueError("Choose a verified tool parser")
         return self
 

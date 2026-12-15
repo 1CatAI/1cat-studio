@@ -197,6 +197,7 @@ export function ProfileEditor({
     "/api/models/list", 5000,
   );
   const [caps, setCaps] = useState<{
+    native_v2?: boolean;
     verified: boolean;
     tool_parser?: string;
     vision: boolean;
@@ -271,6 +272,11 @@ export function ProfileEditor({
       active = false;
     };
   }, [p.model_path, p.runtime_id, capRevision]);
+  const selectedRuntime = runtimes?.items.find((r) => r.id === p.runtime_id);
+  const isNativeV2 =
+    selectedRuntime?.kind === "native_v2" ||
+    selectedRuntime?.capabilities?.runtime_kind === "native_v2" ||
+    !!caps?.native_v2;
   const defaultMtp = caps?.default_speculative_config;
   const spec = specOverride ?? (defaultMtp ? JSON.stringify(defaultMtp, null, 2) : "");
   let specValue: Record<string, unknown> | null = null;
@@ -317,7 +323,7 @@ export function ProfileEditor({
   const draftRepo = caps?.draft_repo_id;
   const revision = caps?.draft_download_revision;
   const draftPath = caps && "draft_local_path" in caps ? caps.draft_local_path : specValue?.model;
-  const wantsDraft = specValue?.method === "dflash";
+  const wantsDraft = specValue?.method === "dflash" || specValue?.method === "dflash2";
   const needsDraft = wantsDraft && !!caps && !draftPath;
   const [draftId, setDraftId] = useBrowserState<string | null>(
     "onecat:dflash-job:" + p.runtime_id + ":" + p.model_path, null);
@@ -375,7 +381,6 @@ export function ProfileEditor({
       ...(prev.auto_profile && manualKeys.has(key) && prev[key] !== value ? { auto_profile: false } : {}),
     }));
   }
-  const selectedRuntime = runtimes?.items.find((r) => r.id === p.runtime_id);
   const supportsAutoProfile = !!selectedRuntime?.capabilities?.studio_bridge?.zero_env_auto_profile;
   const [vramEstimate, setVramEstimate] = useState<VramEstimate | null>(null);
   const gpuKey = p.gpu_uuids.join(",");
@@ -453,6 +458,7 @@ export function ProfileEditor({
   const suggestInt8ForLongCtx =
     p.max_model_len >= 524288 &&
     !!caps?.int8_kv_available &&
+    effectiveKv !== "int8" &&
     effectiveKv !== "int8_per_token_head" &&
     !!vramEstimate &&
     vramEstimate.status !== "ok";
@@ -557,6 +563,19 @@ export function ProfileEditor({
           </button>
         </div>
       )}
+      {isNativeV2 && (
+        <div
+          className="oc-ctx-hint"
+          style={{ marginTop: 8, marginBottom: 8 }}
+        >
+          <span>
+            {t(
+              "1Cat-vLLM V2 纯 Rust 引擎：首次加载自动预打包 .1cw 至本地持久化缓存，二次加载秒级就绪；开启「自动调优」时并发与上下文按显存自动最优分配。",
+              "1Cat-vLLM V2 pure-Rust engine: first launch auto-packs .1cw into persistent local cache for fast reloads; Auto-tune resolves VRAM-optimal concurrency & context.",
+            )}
+          </span>
+        </div>
+      )}
       <VramMeter
         estimate={vramEstimate}
         totalHostGpus={gpus?.gpus.length}
@@ -596,7 +615,7 @@ export function ProfileEditor({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => set("kv_cache_dtype", "int8_per_token_head")}
+                onClick={() => set("kv_cache_dtype", isNativeV2 ? "int8" : "int8_per_token_head")}
               >
                 {t("切换 INT8 KV", "Switch to INT8 KV")}
               </Button>
@@ -604,19 +623,53 @@ export function ProfileEditor({
           )}
         </div>
         <div className="oc-field oc-concurrency-presets">
-          <span className="oc-field-label">{t("服务并发", "Concurrency")}</span>
+          <span className="oc-field-label">
+            {t("服务并发", "Concurrency")}
+            {isNativeV2 && p.auto_profile ? (
+              <span className="oc-muted" style={{ marginLeft: 6, fontWeight: 400 }}>
+                {t("（自动调优已接管）", "(Auto-managed)")}
+              </span>
+            ) : null}
+          </span>
           <div className="oc-actions" role="group" aria-label={t("服务并发", "Concurrency")}>
-            {Array.from(new Set([1, 2, 4, 8, p.max_num_seqs])).sort((a, b) => a - b).map((value) => (
-              <Button key={value} type="button" size="sm" aria-pressed={p.max_num_seqs === value} variant={p.max_num_seqs === value ? "secondary" : "outline"} onClick={() => set("max_num_seqs", value)}>
-                <Check size={14} aria-hidden="true" />{value}
-              </Button>
-            ))}
+            {Array.from(
+              new Set(
+                isNativeV2
+                  ? [1, 4, 8, 16, 32, 64, p.max_num_seqs || 4]
+                  : [1, 2, 4, 8, p.max_num_seqs || 4],
+              ),
+            )
+              .sort((a, b) => a - b)
+              .map((value) => (
+                <Button
+                  key={value}
+                  type="button"
+                  size="sm"
+                  aria-pressed={!p.auto_profile && p.max_num_seqs === value}
+                  variant={!p.auto_profile && p.max_num_seqs === value ? "secondary" : "outline"}
+                  onClick={() => {
+                    if (isNativeV2 && p.auto_profile) {
+                      setP((prev) => ({ ...prev, auto_profile: false, max_num_seqs: value }));
+                    } else {
+                      set("max_num_seqs", value);
+                    }
+                  }}
+                >
+                  <Check size={14} aria-hidden="true" />{value}
+                </Button>
+              ))}
           </div>
         </div>
 
           <Field label={t("推理加速", "Acceleration")}>
             <select
-              value={dynamic ? "entmtp" : String(specValue?.method || "off")}
+              value={
+                dynamic
+                  ? "entmtp"
+                  : specValue?.method === "dflash2"
+                    ? "dflash"
+                    : String(specValue?.method || "off")
+              }
               onChange={e => chooseAcceleration(e.target.value)}
             >
               <option value="off">{t("关闭", "Off")}</option>
@@ -733,7 +786,7 @@ export function ProfileEditor({
               </Segments>
             </Field>
           )}
-          {hasPleNgram && (
+          {hasPleNgram && !isNativeV2 && (
             <Field
               label={t("N-gram 表存放 (PLE)", "N-gram table placement (PLE)")}
               hint={
@@ -1115,17 +1168,72 @@ export function ProfileEditor({
         </Field>
         <Field label="KV Cache">
           <select
-            value={p.kv_cache_dtype || caps?.default_kv_cache_dtype || "auto"}
+            value={p.kv_cache_dtype || caps?.default_kv_cache_dtype || (isNativeV2 ? "fp16" : "auto")}
             onChange={(e) => set("kv_cache_dtype", e.target.value)}
           >
-            <option value="auto">Auto</option>
-            {(caps?.int8_kv_available || p.kv_cache_dtype === "int8_per_token_head") && <option value="int8_per_token_head">INT8 · Per Token/Head</option>}
-            <option value="float16">FP16</option>
-            <option value="fp8_e5m2">FP8 E5M2</option>
-            <option value="fp8_e4m3">FP8 E4M3</option>
+            {isNativeV2 ? (
+              <>
+                <option value="fp16">{t("FP16（默认 · 无损）", "FP16 (Default · Lossless)")}</option>
+                <option value="int8">{t("INT8（推荐 · 翻倍 KV 容量）", "INT8 (2× KV Capacity)")}</option>
+                {p.kv_cache_dtype === "int8_per_token_head" && (
+                  <option value="int8_per_token_head">INT8 · Per Token/Head (V2 INT8)</option>
+                )}
+                <option value="fp8">FP8</option>
+              </>
+            ) : (
+              <>
+                <option value="auto">Auto</option>
+                {(caps?.int8_kv_available || p.kv_cache_dtype === "int8_per_token_head") && (
+                  <option value="int8_per_token_head">INT8 · Per Token/Head</option>
+                )}
+                <option value="float16">FP16</option>
+                <option value="fp8_e5m2">FP8 E5M2</option>
+                <option value="fp8_e4m3">FP8 E4M3</option>
+              </>
+            )}
           </select>
         </Field>
         </div>
+        {isNativeV2 && (
+          <div className="oc-form-grid">
+            <Field
+              label={t("L2 主机内存 HiCache (GiB)", "L2 CPU RAM HiCache (GiB)")}
+              hint={t("0 为关闭；>0 时将冷 KV 换出至锁页主机内存", "0 disables; >0 offloads cold KV blocks to pinned CPU RAM")}
+            >
+              <Input
+                type="number"
+                min={0}
+                max={512}
+                step={4}
+                value={String(p.hicache_gb ?? 0)}
+                onChange={(e) => set("hicache_gb", Math.max(0, Number(e.target.value) || 0))}
+              />
+            </Field>
+            <Field
+              label={t("默认贪婪采样 (--default-greedy)", "Default greedy (--default-greedy)")}
+              hint={t("客户端未传采样参数时强制 temperature=0", "Force temperature=0 when clients omit sampling params")}
+            >
+              <Segments className="oc-segments" role="radiogroup" aria-label={t("默认贪婪采样", "Default greedy")}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!p.default_greedy}
+                  onClick={() => set("default_greedy", false)}
+                >
+                  {t("遵循模型配置", "Model default")}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!!p.default_greedy}
+                  onClick={() => set("default_greedy", true)}
+                >
+                  {t("强制贪婪", "Force greedy")}
+                </button>
+              </Segments>
+            </Field>
+          </div>
+        )}
         <Field
           label={t(
             "推测解码配置（JSON）",

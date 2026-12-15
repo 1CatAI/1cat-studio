@@ -88,8 +88,9 @@ def _native_v2_lib_dirs(record: dict) -> list[str]:
     if binary_raw:
         try:
             parent = Path(str(binary_raw)).expanduser().resolve().parent
-            if (parent / "lib1cat_sm70.so").is_file() and str(parent) not in dirs:
-                dirs.append(str(parent))
+            for candidate in (parent, parent.parent / "lib"):
+                if (candidate / "lib1cat_sm70.so").is_file() and str(candidate) not in dirs:
+                    dirs.append(str(candidate))
         except OSError:
             pass
     for cuda_dir in ("/usr/local/cuda/lib64", "/usr/local/cuda-12.8/lib64"):

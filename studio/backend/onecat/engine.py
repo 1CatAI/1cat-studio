@@ -29,9 +29,10 @@ from .schemas import Profile
 logger = logging.getLogger(__name__)
 
 _ENGINE_FAILURE_MARKERS = re.compile(
-    r"(?i)(cuda out of memory|outofmemoryerror|cuda error|nccl|illegal memory access|"
+    r"(?i)(cuda out of memory|outofmemoryerror|cuda error|cuda_error_|nccl|illegal memory access|"
     r"bus error|segmentation fault|sig(?:abrt|bus|kill|segv)|killed process|"
-    r"(?:assertion|attribute|index|key|memory|module|name|os|runtime|type|value)error:)"
+    r"panicked at|insufficient disk space|abi.*mismatch|kv capacity|"
+    r"^\s*error:\s+|(?:assertion|attribute|index|key|memory|module|name|os|runtime|type|value)error:)"
 )
 _ENGINE_WRAPPER_ERRORS = (
     "engine core initialization failed",
@@ -51,15 +52,20 @@ def identity(profile: dict) -> str:
         k: runtime.get(k) for k in ("python_path", "environment", "capabilities")
     }
     path = Path(profile.get("model_path", ""))
-    values["model_files"] = [
-        (p.name, p.stat().st_size, p.stat().st_mtime_ns)
-        for p in sorted(path.glob("*"))
-        if p.is_file() and p.suffix in {".json", ".safetensors", ".bin"}
-    ]
-    if (path / "config.json").is_file():
-        values["model_config_sha256"] = hashlib.sha256(
-            (path / "config.json").read_bytes()
-        ).hexdigest()
+    if path.is_file():
+        values["model_files"] = [(path.name, path.stat().st_size, path.stat().st_mtime_ns)]
+    else:
+        values["model_files"] = [
+            (p.name, p.stat().st_size, p.stat().st_mtime_ns)
+            for p in sorted(path.glob("*"))
+            if p.is_file() and p.suffix in {".json", ".safetensors", ".bin", ".1cw", ".gguf"}
+        ]
+    for cfg_name in ("config.json", "manifest.json"):
+        if (path / cfg_name).is_file():
+            values["model_config_sha256"] = hashlib.sha256(
+                (path / cfg_name).read_bytes()
+            ).hexdigest()
+            break
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
@@ -89,7 +95,9 @@ _FATAL_STARTUP_MARKERS = re.compile(
     r"|Failed core proc\(s\)"
     r"|CUDA out of memory"
     r"|torch\.OutOfMemoryError"
-    r"|Address already in use",
+    r"|Address already in use"
+    r"|panicked at "
+    r"|insufficient disk space in pack cache",
     re.IGNORECASE,
 )
 
@@ -805,8 +813,75 @@ def drain(job: Job, timeout: float = 1800, *, model: str | None = None):
         time.sleep(0.3)
 
 
+def native_v2_pack_cache_dir() -> Path:
+    """Persistent Studio-managed local `.1cw` pre-pack cache directory for 1Cat-vLLM V2."""
+    cache_dir = state_root() / "cache" / "packs"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir
+
+
+def list_pack_cache() -> dict:
+    """Inspect cached `.1cw` pre-packed weight directories and total disk usage."""
+    root = native_v2_pack_cache_dir()
+    items = []
+    total_bytes = 0
+    for child in sorted(root.iterdir()):
+        if not child.is_dir():
+            continue
+        ranks = sorted(child.glob("rank*.1cw"))
+        size = sum(f.stat().st_size for f in child.rglob("*") if f.is_file())
+        total_bytes += size
+        meta: dict = {}
+        for meta_name in ("pack_meta.json", "manifest.json"):
+            mp = child / meta_name
+            if mp.is_file():
+                try:
+                    meta = json.loads(mp.read_text(encoding="utf-8", errors="ignore"))
+                    break
+                except (OSError, ValueError):
+                    pass
+        items.append(
+            {
+                "id": child.name,
+                "path": str(child),
+                "rank_files": len(ranks),
+                "bytes": size,
+                "model_path": meta.get("source_model") or meta.get("model_path"),
+                "architecture": meta.get("architecture") or meta.get("arch"),
+                "tp": meta.get("tp_size") or meta.get("tp") or len(ranks),
+                "modified_at": child.stat().st_mtime,
+            }
+        )
+    return {"cache_dir": str(root), "total_bytes": total_bytes, "items": items}
+
+
+def clear_pack_cache(pack_id: str | None = None) -> dict:
+    """Remove one cached `.1cw` pack (by id) or clear all cached packs."""
+    import shutil
+
+    root = native_v2_pack_cache_dir()
+    removed = 0
+    freed_bytes = 0
+    targets = [root / pack_id] if pack_id else [c for c in root.iterdir() if c.is_dir()]
+    for target in targets:
+        try:
+            resolved = target.resolve()
+        except OSError:
+            continue
+        if not resolved.is_relative_to(root.resolve()) or resolved == root.resolve():
+            continue
+        if not resolved.exists():
+            continue
+        size = sum(f.stat().st_size for f in resolved.rglob("*") if f.is_file())
+        shutil.rmtree(resolved, ignore_errors=False)
+        removed += 1
+        freed_bytes += size
+    return {"removed": removed, "freed_bytes": freed_bytes, "cache_dir": str(root)}
+
+
 def runtime_env(runtime: dict, profile: dict) -> dict:
     from . import gpu
+    from .runtimes import is_native_v2_runtime
 
     env = runtime_environment(runtime)
     env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
@@ -828,10 +903,14 @@ def runtime_env(runtime: dict, profile: dict) -> dict:
         and _driver_supports_disable_perf_boost(gpu.snapshot().get("driver"))
     ):
         env["CUDA_DISABLE_PERF_BOOST"] = "1"
+    env.setdefault("ONECAT_STUDIO_MANAGED", "1")
+    if is_native_v2_runtime(runtime):
+        env.setdefault("ONECAT_CACHE_DIR", str(native_v2_pack_cache_dir()))
+        env.pop("PYTHONPATH", None)
+        return env
     env["PYTHONNOUSERSITE"] = "1"
     env["HF_HUB_OFFLINE"] = "1"
     env["TRANSFORMERS_OFFLINE"] = "1"
-    env.setdefault("ONECAT_STUDIO_MANAGED", "1")
     if "PYTORCH_CUDA_ALLOC_CONF" not in runtime.get("environment", {}):
         from .vram import model_ple_offload_bytes
 
@@ -944,11 +1023,22 @@ def _preflight_native_v2(
     pipeline_parallel_size: int = 1,
     draft_model_path: str | None = None,
     gpu_uuids: list[str] | None = None,
+    kv_cache_dtype: str | None = None,
+    max_model_len: int | None = None,
+    max_num_seqs: int | None = None,
+    gpu_memory_utilization: float | None = None,
+    prefill_chunk: int | None = None,
+    hicache_gb: float = 0.0,
+    speculative_config: dict | None = None,
+    auto_profile: bool = False,
+    pack_dir: str | None = None,
 ) -> dict:
     binary = runtime.get("binary_path") or runtime.get("python_path")
     if not binary:
         return {"supported": False, "reason": "runtime_missing_binary"}
     env = runtime_environment(runtime)
+    cache_dir = str(native_v2_pack_cache_dir())
+    env.setdefault("ONECAT_CACHE_DIR", cache_dir)
     if gpu_uuids:
         from . import gpu
 
@@ -968,19 +1058,53 @@ def _preflight_native_v2(
         str(int(tensor_parallel_size)),
         "--pp",
         str(int(pipeline_parallel_size)),
-        "--min-sm-clock",
-        "135",
+        "--kv-codec",
+        _map_native_v2_kv_codec(kv_cache_dtype),
         "--json",
     ]
-    if draft_model_path:
-        argv += ["--dflash2-dir", draft_model_path]
+    resolved_pack = pack_dir
+    if not resolved_pack and model_path and (Path(model_path).expanduser() / "rank0.1cw").is_file():
+        resolved_pack = model_path
+    if resolved_pack:
+        argv += ["--pack-dir", resolved_pack]
+    else:
+        argv += ["--cache-dir", cache_dir]
+    if gpu_memory_utilization is not None:
+        argv += ["--gpu-memory-util", str(float(gpu_memory_utilization))]
+    if prefill_chunk is not None and int(prefill_chunk) > 0:
+        argv += ["--prefill-chunk", str(int(prefill_chunk))]
+    if not auto_profile and max_model_len:
+        argv += ["--max-context", str(int(max_model_len))]
+    if not auto_profile and max_num_seqs:
+        argv += ["--max-concurrency", str(int(max_num_seqs))]
+    if hicache_gb and float(hicache_gb) > 0:
+        argv += ["--hicache-gb", str(float(hicache_gb))]
+    spec = speculative_config if isinstance(speculative_config, dict) else {}
+    method = str(spec.get("method") or "").lower()
+    effective_draft = (
+        draft_model_path
+        or spec.get("dflash2_dir")
+        or spec.get("dspark_dir")
+        or spec.get("model")
+        or spec.get("draft_model_path")
+    )
+    if effective_draft and isinstance(effective_draft, str):
+        if "dspark" in method:
+            argv += ["--dspark-dir", effective_draft]
+        else:
+            argv += ["--dflash2-dir", effective_draft]
+    num_spec = spec.get("num_speculative_tokens")
+    if isinstance(num_spec, int) and not isinstance(num_spec, bool) and num_spec >= 0:
+        argv += ["--mtp-steps", str(num_spec)]
+    if spec.get("dynamic") is False:
+        argv.append("--no-spec-dynamic")
     try:
         proc = subprocess.run(
             argv,
             env=env,
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=25,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -995,12 +1119,19 @@ def _preflight_native_v2(
         plan = json.loads(proc.stdout)
     except ValueError:
         return {"supported": False, "reason": "preflight_malformed"}
+    vram_plan = plan.get("vram") if isinstance(plan.get("vram"), dict) else {}
     return {
         "supported": True,
         "runtime_kind": "native_v2",
         "plan": plan,
         "max_model_len": plan.get("max_context"),
+        "max_concurrency": plan.get("max_concurrency"),
         "kv_cache_dtype": plan.get("kv_codec"),
+        "kv_capacity_tokens": vram_plan.get("kv_capacity_tokens"),
+        "dcp_size": plan.get("dcp_size"),
+        "vram": vram_plan,
+        "accel": plan.get("accel"),
+        "prefill_lane": plan.get("prefill_lane"),
         "admission": {"status": "ok", "issues": []},
     }
 
@@ -1014,6 +1145,15 @@ def preflight_profile(
     draft_model_path: str | None = None,
     enforce_eager: bool = False,
     gpu_uuids: list[str] | None = None,
+    kv_cache_dtype: str | None = None,
+    max_model_len: int | None = None,
+    max_num_seqs: int | None = None,
+    gpu_memory_utilization: float | None = None,
+    prefill_chunk: int | None = None,
+    hicache_gb: float = 0.0,
+    speculative_config: dict | None = None,
+    auto_profile: bool = False,
+    pack_dir: str | None = None,
 ) -> dict:
     """Ask the selected 1Cat-vLLM runtime for a fast (<1s) preflight estimate."""
     from .runtimes import is_native_v2_runtime
@@ -1026,6 +1166,15 @@ def preflight_profile(
             pipeline_parallel_size=pipeline_parallel_size,
             draft_model_path=draft_model_path,
             gpu_uuids=gpu_uuids,
+            kv_cache_dtype=kv_cache_dtype,
+            max_model_len=max_model_len,
+            max_num_seqs=max_num_seqs,
+            gpu_memory_utilization=gpu_memory_utilization,
+            prefill_chunk=prefill_chunk,
+            hicache_gb=hicache_gb,
+            speculative_config=speculative_config,
+            auto_profile=auto_profile,
+            pack_dir=pack_dir,
         )
     python_path = runtime.get("python_path")
     if not python_path:
@@ -1188,7 +1337,7 @@ def _map_native_v2_kv_codec(kv_cache_dtype: str | None) -> str:
     raw = (kv_cache_dtype or "").strip().lower()
     if raw in {"fp8", "fp8_e4m3", "fp8_e5m2"}:
         return "fp8"
-    if raw in {"int8", "i8"}:
+    if raw in {"int8", "i8", "int8_per_token_head", "int8_kv"} or raw.startswith("int8"):
         return "int8"
     return "fp16"
 
@@ -1196,6 +1345,7 @@ def _map_native_v2_kv_codec(kv_cache_dtype: str | None) -> str:
 def _build_native_v2_argv(p: Profile, runtime: dict, port: int, api_key: str | None) -> list[str]:
     binary = str(runtime.get("binary_path") or runtime["python_path"])
     flags = (runtime.get("capabilities") or {}).get("serve_flags")
+    cache_dir = str(native_v2_pack_cache_dir())
     command = [
         binary,
         "serve",
@@ -1213,19 +1363,37 @@ def _build_native_v2_argv(p: Profile, runtime: dict, port: int, api_key: str | N
         _map_native_v2_kv_codec(p.kv_cache_dtype),
         "--prefill-chunk",
         str(p.max_num_batched_tokens),
-        "--max-concurrency",
-        str(p.max_num_seqs),
         "--gpu-memory-util",
         str(p.gpu_memory_utilization),
-        "--min-sm-clock",
-        "135",
     ]
+    resolved_pack = p.pack_dir
+    if not resolved_pack and p.model_path and (Path(p.model_path).expanduser() / "rank0.1cw").is_file():
+        resolved_pack = p.model_path
+    if resolved_pack:
+        command += ["--pack-dir", resolved_pack]
+    else:
+        # First load transparently pre-packs Safetensors/GGUF into Studio's persistent local
+        # `.1cw` cache so every subsequent start hits cache in ~4-9s.
+        command += ["--cache-dir", cache_dir]
+    if not p.auto_profile and p.max_num_seqs is not None:
+        command += ["--max-concurrency", str(p.max_num_seqs)]
     if not p.auto_profile and p.max_model_len:
         command += ["--max-context", str(p.max_model_len)]
+    if p.hicache_gb and p.hicache_gb > 0:
+        command += ["--hicache-gb", str(p.hicache_gb)]
+    if p.default_greedy:
+        command.append("--default-greedy")
+    if p.request_timeout_s is not None:
+        command += ["--request-timeout-s", str(p.request_timeout_s)]
+    if p.max_queue_depth is not None:
+        command += ["--max-queue-depth", str(p.max_queue_depth)]
     if p.enforce_eager:
         command.append("--no-cudagraph")
     if api_key:
         command.append("--api-key=" + api_key)
+    for lora_spec in p.lora_adapters or []:
+        if isinstance(lora_spec, str) and "=" in lora_spec:
+            command += ["--lora", lora_spec]
     spec = p.speculative_config or {}
     if isinstance(spec, dict) and spec:
         method = str(spec.get("method") or "").lower()
@@ -1236,7 +1404,7 @@ def _build_native_v2_argv(p: Profile, runtime: dict, port: int, api_key: str | N
             else:
                 command += ["--dflash2-dir", draft_dir]
         num_spec = spec.get("num_speculative_tokens")
-        if isinstance(num_spec, int) and num_spec >= 0:
+        if isinstance(num_spec, int) and not isinstance(num_spec, bool) and num_spec >= 0:
             command += ["--mtp-steps", str(num_spec)]
         if spec.get("dynamic") is False:
             command.append("--no-spec-dynamic")
@@ -1321,11 +1489,11 @@ def build_argv(profile: dict, runtime: dict, port: int, api_key: str | None) -> 
         "--kv-cache-dtype",
         p.kv_cache_dtype,
         "--max-model-len",
-        str(p.max_model_len),
+        str(p.max_model_len or 32768),
         "--max-num-batched-tokens",
         str(p.max_num_batched_tokens),
         "--max-num-seqs",
-        str(p.max_num_seqs),
+        str(p.max_num_seqs or 4),
         "--gpu-memory-utilization",
         str(p.gpu_memory_utilization),
     ]

@@ -793,3 +793,185 @@ def test_runtime_releases_recognizes_native_v2_tarball_alongside_v1_wheels():
     assert rows[0]["cuda"] == "12.8"
     assert rows[0]["python"] is None
     assert rows[0]["problems"] == []
+
+    # Also recognizes tools/v2/package_release.sh -sm70 and -sm70-thin naming
+    thin = releases.native_v2_archive_info("onecat-v2-2.0.0-linux-x86_64-sm70-thin.tar.gz")
+    assert thin is not None
+    assert thin["package_version"] == "2.0.0"
+    assert thin["runtime_kind"] == "native_v2"
+    full_sm70 = releases.native_v2_archive_info("onecat-v2-2.0.0-linux-x86_64-sm70.tar.gz")
+    assert full_sm70 is not None
+    assert full_sm70["package_version"] == "2.0.0"
+
+
+def test_v2_0_0_kv_codec_auto_pack_cache_dir_and_auto_concurrency(tmp_path, monkeypatch):
+    from onecat import gpu
+
+    gpu_uuid = "GPU-22222222-2222-2222-2222-222222222222"
+    monkeypatch.setattr(
+        gpu,
+        "snapshot",
+        lambda: {
+            "gpus": [
+                {
+                    "index": 0,
+                    "uuid": gpu_uuid,
+                    "name": "Tesla V100-SXM2-32GB",
+                    "compute_capability": [7, 0],
+                    "memory_total_mib": 32768,
+                    "memory_free_mib": 32000,
+                }
+            ]
+        },
+    )
+    # Standard bin/onecat + lib/lib1cat_sm70.so layout
+    install_root = tmp_path / "opt-1cat"
+    (install_root / "bin").mkdir(parents=True)
+    (install_root / "lib").mkdir(parents=True)
+    binary = _make_fake_onecat_binary(install_root / "bin")
+    (install_root / "bin" / "lib1cat_sm70.so").unlink()
+    (install_root / "lib" / "lib1cat_sm70.so").write_bytes(b"ELF")
+
+    rec = runtimes.inspect_runtime({"name": "1Cat V2 2.0.0", "python_path": str(binary)})
+    assert rec["validated"] is True
+    env = runtime_environment(rec)
+    assert str((install_root / "lib").resolve()) in env.get("LD_LIBRARY_PATH", "")
+
+    # Raw HF directory (no rank0.1cw): should pass --cache-dir for automatic first-load pre-packing
+    raw_model = tmp_path / "hf-model"
+    raw_model.mkdir()
+    (raw_model / "config.json").write_text('{"architectures":["Qwen3_5ForConditionalGeneration"],"max_position_embeddings":262144}')
+    (raw_model / "model.safetensors").write_bytes(b"ST")
+
+    auto_prof = {
+        "name": "Auto Raw Model",
+        "model_path": str(raw_model),
+        "runtime_id": rec["id"],
+        "served_model_name": "qwen35-auto",
+        "gpu_uuids": [gpu_uuid],
+        "tensor_parallel_size": 1,
+        "kv_cache_dtype": "int8_per_token_head",
+        "auto_profile": True,
+    }
+    validated_auto, rt = engine.validate_profile(auto_prof)
+    argv_auto = engine.build_argv(validated_auto, rt, 18001, "key1")
+    assert argv_auto[argv_auto.index("--kv-codec") + 1] == "int8"
+    assert "--cache-dir" in argv_auto
+    assert argv_auto[argv_auto.index("--cache-dir") + 1] == str(engine.native_v2_pack_cache_dir())
+    assert "--pack-dir" not in argv_auto
+    assert "--max-concurrency" not in argv_auto
+    assert "--max-context" not in argv_auto
+    assert "--min-sm-clock" not in argv_auto
+
+    env_launch = engine.runtime_env(rt, validated_auto)
+    assert env_launch.get("ONECAT_CACHE_DIR") == str(engine.native_v2_pack_cache_dir())
+
+    # Explicit custom profile: forwards V2.0.0 knobs cleanly
+    custom_prof = {
+        **auto_prof,
+        "name": "Custom Raw Model",
+        "auto_profile": False,
+        "max_model_len": 131072,
+        "max_num_seqs": 16,
+        "hicache_gb": 12.0,
+        "default_greedy": True,
+        "request_timeout_s": 600,
+        "max_queue_depth": 64,
+        "lora_adapters": ["coder=/models/lora-coder"],
+    }
+    validated_custom, _ = engine.validate_profile(custom_prof)
+    argv_custom = engine.build_argv(validated_custom, rt, 18002, "key2")
+    assert argv_custom[argv_custom.index("--max-context") + 1] == "131072"
+    assert argv_custom[argv_custom.index("--max-concurrency") + 1] == "16"
+    assert argv_custom[argv_custom.index("--hicache-gb") + 1] == "12.0"
+    assert "--default-greedy" in argv_custom
+    assert argv_custom[argv_custom.index("--request-timeout-s") + 1] == "600"
+    assert argv_custom[argv_custom.index("--max-queue-depth") + 1] == "64"
+    assert argv_custom[argv_custom.index("--lora") + 1] == "coder=/models/lora-coder"
+
+
+def test_v2_0_0_pack_cache_and_sleep_wake_endpoints(client, monkeypatch):
+    cache_root = engine.native_v2_pack_cache_dir()
+    p1 = cache_root / "abc123def456"
+    p1.mkdir(parents=True, exist_ok=True)
+    (p1 / "rank0.1cw").write_bytes(b"1CWDATA" * 16)
+    (p1 / "pack_meta.json").write_text(json.dumps({"source_model": "/models/Qwen4-35B", "tp_size": 4}))
+
+    resp = client.get("/api/cache/packs")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["items"]) == 1
+    assert body["items"][0]["id"] == "abc123def456"
+    assert body["items"][0]["tp"] == 4
+    assert body["total_bytes"] > 0
+
+    del_resp = client.delete("/api/cache/packs?pack_id=abc123def456")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["removed"] == 1
+    assert client.get("/api/cache/packs").json()["items"] == []
+
+    # Sleep / wake / sleep-status passthrough
+    ready_inst = {
+        "instance_id": "inst-sleep",
+        "launch_id": "inst-sleep",
+        "state": "ready",
+        "pid": os.getpid(),
+        "process_created": 1.0,
+        "port": 18997,
+        "api_key": "k-sleep",
+        "profile": {"name": "V2", "served_model_name": "v2-model", "gpu_uuids": []},
+    }
+    db.put("engine_instances", "inst-sleep", ready_inst)
+    db.put("engine", "active", ready_inst)
+    monkeypatch.setattr(engine, "find_instance", lambda **kw: ready_inst)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/sleep":
+            return httpx.Response(200, json={"sleeping": True, "level": 1})
+        if request.url.path == "/v1/wake":
+            return httpx.Response(200, json={"sleeping": False})
+        if request.url.path == "/v1/sleep_status":
+            return httpx.Response(200, json={"sleeping": True})
+        return httpx.Response(404)
+
+    orig_client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda *a, **kw: orig_client(*a, transport=httpx.MockTransport(handler), **kw),
+    )
+
+    assert client.post("/api/inference/sleep", json={"level": 1}).json()["sleeping"] is True
+    assert client.get("/api/inference/sleep-status").json()["sleeping"] is True
+    assert client.post("/api/inference/wake", json={}).json()["sleeping"] is False
+
+
+def test_v2_0_0_offline_tarball_import(tmp_path, monkeypatch):
+    import tarfile
+
+    stage = tmp_path / "stage" / "onecat-v2-2.0.0-linux-x86_64-sm70"
+    (stage / "bin").mkdir(parents=True)
+    (stage / "lib").mkdir(parents=True)
+    _make_fake_onecat_binary(stage / "bin")
+    (stage / "bin" / "lib1cat_sm70.so").unlink()
+    (stage / "lib" / "lib1cat_sm70.so").write_bytes(b"ELF")
+
+    archive = tmp_path / "onecat-v2-2.0.0-linux-x86_64-sm70.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(stage, arcname=stage.name)
+
+    class DummyJob:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def update(self, *args, **kwargs):
+            pass
+
+    result = runtimes.import_offline(DummyJob({"path": str(archive), "name": "1Cat V2 Tarball"}))
+    rec = db.get("runtimes", result["runtime_id"])
+    assert rec["validated"] is True
+    assert rec["kind"] == "native_v2"
+    assert rec["managed"] is True
+    assert Path(rec["python_path"]).name == "onecat"
+    assert Path(rec["python_path"]).is_file()
+

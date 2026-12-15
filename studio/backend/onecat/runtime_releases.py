@@ -145,12 +145,18 @@ def wheel_info(name: str) -> dict | None:
 
 
 def native_v2_archive_info(name: str) -> dict | None:
-    """Parse a native 1Cat-vLLM V2 release tarball such as `onecat-v2-2.3.0-cu128-linux-x86_64.tar.gz`."""
+    """Parse a native 1Cat-vLLM V2 release tarball such as:
+    - `onecat-v2-2.0.0-linux-x86_64-sm70.tar.gz`
+    - `onecat-v2-2.0.0-linux-x86_64-sm70-thin.tar.gz`
+    - `onecat-v2-2.3.0-cu128-linux-x86_64.tar.gz`
+    """
     if not name.startswith("onecat-v2-") or not name.endswith(".tar.gz"):
         return None
     stem = name[len("onecat-v2-") : -len(".tar.gz")]
     if not stem:
         return None
+    # Strip trailing variant/arch qualifiers from package_release.sh (-thin, -bundled, -sm70, etc.)
+    stem = re.sub(r"(?:[-_](?:thin|bundled|portable|sm\d+))+$", "", stem, flags=re.IGNORECASE)
     plat = "linux_x86_64"
     plat_match = re.search(
         r"[-_]((?:linux|manylinux[0-9_]*|darwin|win)[_-](?:x86_64|aarch64|arm64|amd64))$",
@@ -173,7 +179,7 @@ def native_v2_archive_info(name: str) -> dict | None:
         "package_version": pkg_version,
         "runtime_kind": "native_v2",
         "python": None,
-        "cuda": cuda,
+        "cuda": cuda or "12.8",
         "platforms": [plat],
     }
 

@@ -49,7 +49,12 @@ def log_progress(text: str, previous: dict | None = None) -> dict:
                 "loading checkpoint",
                 "loading weights",
                 "loaded .1cw weight arena",
+                "mapped ram-resident ple",
+                "cache hit: reusing pre-packed .1cw",
                 "packing safetensors",
+                "packing qwen4",
+                "packing inkling2",
+                "packing ",
                 "[onecat auto-pack]",
                 "auto-pack",
             )
@@ -59,7 +64,13 @@ def log_progress(text: str, previous: dict | None = None) -> dict:
             selected = "compiling"
         elif any(
             s in lower
-            for s in ("capturing cuda", "graph capture", "capturing graphs", "graph_s=")
+            for s in (
+                "capturing cuda",
+                "graph capture",
+                "capturing graphs",
+                "measured resident capacity after eager graph capture",
+                "graph_s=",
+            )
         ):
             selected = "capturing_graphs"
         elif any(
@@ -69,6 +80,8 @@ def log_progress(text: str, previous: dict | None = None) -> dict:
                 "uvicorn running",
                 "engine initialization complete",
                 "api server listening",
+                "listening on http://",
+                "ready in ",
                 "1cat-vllm 2.",
             )
         ):
@@ -125,9 +138,11 @@ def healthy(data: dict, client=None) -> bool:
     base = f"http://127.0.0.1:{int(data['port'])}"
     headers = {"Authorization": "Bearer " + data.get("api_key", "")}
     try:
-        health = client.get(base + "/health", headers=headers)
-        if not health.is_success:
-            return False
+        ready = client.get(base + "/ready", headers=headers)
+        if not ready.is_success:
+            health = client.get(base + "/health", headers=headers)
+            if not health.is_success:
+                return False
         response = client.get(base + "/v1/models", headers=headers)
         return response.is_success and any(
             m.get("id") == data["profile"]["served_model_name"]

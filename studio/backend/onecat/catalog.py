@@ -727,17 +727,24 @@ def create_auto_profile(
     if runtime_id:
         runtime = db.get("runtimes", runtime_id, {})
     else:
-        validated = newest_first(
-            r for r in db.all_records("runtimes") if r.get("validated")
-        )
-        bridge_ready = [
-            r
-            for r in validated
-            if ((r.get("capabilities") or {}).get("studio_bridge") or {}).get(
-                "zero_env_auto_profile"
+        default_rt_id = db.settings().get("default_runtime_id")
+        default_rt = db.get("runtimes", str(default_rt_id), {}) if default_rt_id else {}
+        if default_rt and default_rt.get("validated"):
+            runtime = default_rt
+        else:
+            validated = newest_first(
+                r for r in db.all_records("runtimes") if r.get("validated")
             )
-        ]
-        runtime = (bridge_ready or validated)[0] if (bridge_ready or validated) else {}
+            native_v2 = [r for r in validated if _is_native_v2(r)]
+            bridge_ready = [
+                r
+                for r in validated
+                if ((r.get("capabilities") or {}).get("studio_bridge") or {}).get(
+                    "zero_env_auto_profile"
+                )
+            ]
+            pool_rt = native_v2 or bridge_ready or validated
+            runtime = pool_rt[0] if pool_rt else {}
     if not runtime or not runtime.get("validated"):
         raise ValueError("Install or import a validated 1Cat-vLLM runtime first")
     devices = gpu.snapshot()["gpus"]
@@ -799,17 +806,18 @@ def create_auto_profile(
                     or pf.get("plan")
                     or pf
                 )
-                if isinstance(rec.get("max_model_len"), int) and rec["max_model_len"] > 0:
-                    preflight_max_len = rec["max_model_len"]
-                if isinstance(rec.get("kv_cache_dtype"), str) and rec["kv_cache_dtype"]:
-                    preflight_kv = rec["kv_cache_dtype"]
-                if (
-                    isinstance(rec.get("max_num_batched_tokens"), int)
-                    and rec["max_num_batched_tokens"] > 0
-                ):
-                    preflight_batched = rec["max_num_batched_tokens"]
-                if isinstance(rec.get("max_num_seqs"), int) and rec["max_num_seqs"] > 0:
-                    preflight_seqs = rec["max_num_seqs"]
+                max_len_val = rec.get("max_model_len") or rec.get("max_context") or pf.get("max_model_len")
+                if isinstance(max_len_val, int) and max_len_val > 0:
+                    preflight_max_len = max_len_val
+                kv_val = rec.get("kv_cache_dtype") or rec.get("kv_codec") or pf.get("kv_cache_dtype")
+                if isinstance(kv_val, str) and kv_val:
+                    preflight_kv = kv_val
+                batched_val = rec.get("max_num_batched_tokens") or rec.get("prefill_chunk")
+                if isinstance(batched_val, int) and batched_val > 0:
+                    preflight_batched = batched_val
+                seqs_val = rec.get("max_num_seqs") or rec.get("max_concurrency") or pf.get("max_concurrency")
+                if isinstance(seqs_val, int) and seqs_val > 0:
+                    preflight_seqs = seqs_val
                 spec = rec.get("speculative_config") or rec.get("speculative") or pf.get("speculative")
                 if isinstance(spec, dict) and spec.get("method"):
                     preflight_spec = spec
@@ -836,7 +844,7 @@ def create_auto_profile(
             patch["max_images"] = int(caps.get("max_images") or 4)
         if preflight_max_len and existing.get("max_model_len") == 32768:
             patch["max_model_len"] = preflight_max_len
-        elif existing.get("max_model_len", 0) > 262144 and not preflight_max_len and max_model_len is None:
+        elif (existing.get("max_model_len") or 0) > 262144 and not preflight_max_len and max_model_len is None:
             patch["max_model_len"] = fallback_max_len
         if preflight_kv and existing.get("kv_cache_dtype") in {"", "auto"}:
             patch["kv_cache_dtype"] = preflight_kv
@@ -1153,14 +1161,62 @@ def capabilities(path, runtime_id):
         )
         has_ple_ngram = ple_bytes > 0
         host_ram_total_gb, host_ram_avail_gb = _host_ram_gb() if has_ple_ngram else (0.0, 0.0)
+        # Preserve local DFlash2 companion discovery for Qwen4-35B / 27B / Flash-Next on V2.
+        v2_draft_extra: dict = {}
+        if target.is_dir():
+            if _is_qwen4_35b_dflash_eligible(path, runtime):
+                v2_draft_extra["draft_repo_id"] = QWEN4_35B_DRAFT_REPO
+                v2_draft_extra["draft_local_path"] = _find_qwen4_35b_draft()
+                v2_draft_extra["draft_speculative_config"] = {
+                    "method": "dflash2",
+                    "num_speculative_tokens": 7,
+                    "dynamic": True,
+                }
+            elif _is_qwen38_27b_dflash_eligible(path, runtime):
+                from .sm70_profiles import qualified_draft, release_profile
+
+                draft = release_profile(runtime)["draft"]
+                v2_draft_extra["draft_repo_id"] = draft["repo"]
+                v2_draft_extra["draft_local_path"] = qualified_draft(runtime)
+                v2_draft_extra["draft_speculative_config"] = {
+                    "method": "dflash2",
+                    "num_speculative_tokens": 7,
+                    "dynamic": True,
+                }
+            else:
+                # Also match any local DFlash2/DSpark draft directory registered in Studio's library.
+                for m in db.all_records("models"):
+                    if m.get("role") == "draft" and m.get("path"):
+                        mname = str(m.get("name") or "").lower()
+                        tname = target.name.lower()
+                        if ("flash-next" in tname or "flashnext" in tname) and ("flash" in mname and "dflash" in mname):
+                            v2_draft_extra["draft_local_path"] = m["path"]
+                            v2_draft_extra["draft_speculative_config"] = {
+                                "method": "dflash2",
+                                "num_speculative_tokens": 7,
+                                "dynamic": True,
+                            }
+                            break
+                        if "inkling" in tname and ("dspark" in mname or "dflash" in mname):
+                            v2_draft_extra["draft_local_path"] = m["path"]
+                            v2_draft_extra["draft_speculative_config"] = {
+                                "method": "dspark",
+                                "num_speculative_tokens": 7,
+                                "dynamic": True,
+                            }
+                            break
         return {
             **details,
+            **v2_draft_extra,
+            "native_v2": True,
             "max_context": _model_max_context(path, verified_item),
-            "default_kv_cache_dtype": "auto",
+            "default_kv_cache_dtype": "int8"
+            if (target.is_dir() and "27b" in target.name.lower())
+            else "fp16",
             "int8_kv_available": True,
             "has_ple_ngram": has_ple_ngram,
             "ple_ngram_bytes": ple_bytes,
-            "ple_offload_supported": True,
+            "ple_offload_supported": False,
             "host_ram_total_gb": host_ram_total_gb,
             "host_ram_available_gb": host_ram_avail_gb,
         }

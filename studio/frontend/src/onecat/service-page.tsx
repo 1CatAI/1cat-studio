@@ -28,6 +28,8 @@ import {
   CheckCircle2,
   Activity,
   Server,
+  Moon,
+  Sun,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { Segments, SPRING, SpringNumber } from "./motion";
@@ -147,6 +149,44 @@ export function ServicePage() {
 
   const isReady = !error && engine?.state === "ready";
   const isLoading = !error && engine?.state === "loading";
+  const { data: v2Telemetry, refresh: refreshV2Telemetry } = useQuery<{
+    available: boolean;
+    status?: {
+      runtime?: string;
+      engine_version?: string;
+      sleeping?: boolean;
+      ready_secs?: number;
+      model?: {
+        kv_cache_dtype?: string;
+        dcp_size?: number;
+        speculative?: {
+          method?: string;
+          num_speculative_tokens?: number;
+          dynamic?: boolean;
+          draft_accept_rate?: number | null;
+          avg_accept_len?: number;
+        } | null;
+      };
+      kv?: {
+        capacity_tokens?: number;
+        utilization?: number;
+        effective_max_context?: number;
+        configured_max_concurrency?: number;
+        prefix_gdn_slots?: number;
+        hicache_l2_blocks?: number;
+      };
+      startup?: {
+        total_ready_s?: number;
+        ple_warmup_pending?: boolean;
+        ple_warmup_progress_pct?: number;
+      };
+    } | null;
+  }>(isReady ? "/api/inference/onecat-status" : null, 3000);
+  const v2Status =
+    v2Telemetry?.available && v2Telemetry.status?.runtime === "1cat-vllm-v2"
+      ? v2Telemetry.status
+      : null;
+  const v2Sleeping = Boolean(v2Status?.sleeping);
   const statusKind = error
     ? "error"
     : isReady
@@ -223,6 +263,50 @@ export function ServicePage() {
                       {t("加速路径", "Accel")} {engine.acceleration.enabled}/{engine.acceleration.total}
                     </span>
                   )}
+                  {v2Status && (
+                    <>
+                      <span className="oc-spec-chip oc-spec-chip-accent">
+                        V2 {v2Status.engine_version || "2.0"}
+                      </span>
+                      {v2Status.kv?.capacity_tokens ? (
+                        <span className="oc-spec-chip">
+                          KV {formatContextLen(v2Status.kv.capacity_tokens)}
+                          {v2Status.model?.kv_cache_dtype
+                            ? ` · ${v2Status.model.kv_cache_dtype.toUpperCase()}`
+                            : ""}
+                          {typeof v2Status.kv.utilization === "number"
+                            ? ` (${Math.round(v2Status.kv.utilization * 100)}%)`
+                            : ""}
+                        </span>
+                      ) : null}
+                      {v2Status.kv?.configured_max_concurrency ? (
+                        <span className="oc-spec-chip">
+                          {t(`并发 ${v2Status.kv.configured_max_concurrency}`, `C${v2Status.kv.configured_max_concurrency}`)}
+                          {v2Status.kv.prefix_gdn_slots
+                            ? ` · GDN ${v2Status.kv.prefix_gdn_slots}`
+                            : ""}
+                        </span>
+                      ) : null}
+                      {typeof v2Status.model?.speculative?.draft_accept_rate === "number" && (
+                        <span className="oc-spec-chip">
+                          {t("草稿接受率", "Accept")}{" "}
+                          {(v2Status.model.speculative.draft_accept_rate * 100).toFixed(1)}%
+                        </span>
+                      )}
+                      {v2Status.startup?.ple_warmup_pending && (
+                        <span className="oc-spec-chip">
+                          {t("PLE 预热", "PLE warm-up")}{" "}
+                          {Math.round(v2Status.startup.ple_warmup_progress_pct || 0)}%
+                        </span>
+                      )}
+                      {v2Sleeping && (
+                        <span className="oc-spec-chip">
+                          <Moon size={12} aria-hidden="true" />
+                          {t("显存休眠中", "Sleeping")}
+                        </span>
+                      )}
+                    </>
+                  )}
                 </>
               ) : (
                 <span className="oc-muted">
@@ -271,6 +355,21 @@ export function ServicePage() {
                   {t("双开模型", "Dual-run")}
                 </Link>
               </Button>
+            )}
+            {isReady && v2Status && (
+              <Action
+                variant="outline"
+                run={async () => {
+                  await mutation(
+                    v2Sleeping ? "/api/inference/wake" : "/api/inference/sleep",
+                    v2Sleeping ? {} : { level: 1 },
+                  );
+                  refreshV2Telemetry();
+                }}
+              >
+                {v2Sleeping ? <Sun size={14} /> : <Moon size={14} />}
+                {v2Sleeping ? t("唤醒显存", "Wake GPU") : t("显存休眠", "Sleep GPU")}
+              </Action>
             )}
             <Button variant="outline" onClick={() => setLogName(engine?.log_name || "engine")}>
               <FileText size={14} />

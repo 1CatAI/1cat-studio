@@ -597,6 +597,12 @@ export type Profile = {
   enforce_eager: boolean;
   enable_prefix_caching: boolean;
   ple_offload?: "auto" | "ram" | "disk";
+  hicache_gb?: number;
+  default_greedy?: boolean;
+  request_timeout_s?: number | null;
+  max_queue_depth?: number | null;
+  pack_dir?: string | null;
+  lora_adapters?: string[];
   speculative_config: Record<string, unknown> | null;
   extra_args: string[];
   default_sampling: Record<string, unknown>;

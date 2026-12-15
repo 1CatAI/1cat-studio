@@ -1135,6 +1135,15 @@ def create_app() -> FastAPI:
                 draft_model_path=spec.get("model") if isinstance(spec, dict) else None,
                 enforce_eager=bool(profile.get("enforce_eager", False)),
                 gpu_uuids=profile.get("gpu_uuids") or None,
+                kv_cache_dtype=profile.get("kv_cache_dtype"),
+                max_model_len=profile.get("max_model_len"),
+                max_num_seqs=profile.get("max_num_seqs"),
+                gpu_memory_utilization=profile.get("gpu_memory_utilization"),
+                prefill_chunk=profile.get("max_num_batched_tokens"),
+                hicache_gb=float(profile.get("hicache_gb") or 0.0),
+                speculative_config=spec if isinstance(spec, dict) else None,
+                auto_profile=bool(profile.get("auto_profile", False)),
+                pack_dir=profile.get("pack_dir"),
             )
         runtime = db.get("runtimes", str(payload.get("runtime_id", "")))
         if not runtime:
@@ -1149,6 +1158,27 @@ def create_app() -> FastAPI:
             draft_model_path=payload.get("draft_model_path") or None,
             enforce_eager=bool(payload.get("enforce_eager", False)),
             gpu_uuids=gpu_uuids,
+            kv_cache_dtype=payload.get("kv_cache_dtype"),
+            max_model_len=int(payload["max_model_len"]) if payload.get("max_model_len") else None,
+            max_num_seqs=int(payload["max_num_seqs"]) if payload.get("max_num_seqs") else None,
+            gpu_memory_utilization=(
+                float(payload["gpu_memory_utilization"])
+                if payload.get("gpu_memory_utilization") is not None
+                else None
+            ),
+            prefill_chunk=(
+                int(payload["max_num_batched_tokens"])
+                if payload.get("max_num_batched_tokens")
+                else None
+            ),
+            hicache_gb=float(payload.get("hicache_gb") or 0.0),
+            speculative_config=(
+                payload.get("speculative_config")
+                if isinstance(payload.get("speculative_config"), dict)
+                else None
+            ),
+            auto_profile=bool(payload.get("auto_profile", False)),
+            pack_dir=payload.get("pack_dir"),
         )
 
     @admin.post("/profiles/quick-launch")
@@ -1252,6 +1282,75 @@ def create_app() -> FastAPI:
             return {"available": True, "status": live}
         cached = data.get("onecat_status")
         return {"available": cached is not None, "status": cached}
+
+    @admin.get("/cache/packs")
+    def get_pack_cache():
+        return engine.list_pack_cache()
+
+    @admin.delete("/cache/packs")
+    def delete_pack_cache(pack_id: str | None = None):
+        return engine.clear_pack_cache(pack_id=pack_id)
+
+    @admin.post("/inference/sleep")
+    def inference_sleep(payload: dict | None = None):
+        import httpx
+
+        body = payload or {}
+        data = engine.find_instance(
+            instance_id=body.get("instance_id"), model=body.get("model"), ready_only=True
+        )
+        if not data or not data.get("port"):
+            raise HTTPException(409, "No active inference instance")
+        headers = {"Authorization": "Bearer " + data["api_key"]} if data.get("api_key") else {}
+        with httpx.Client(timeout=30, trust_env=False) as client:
+            resp = client.post(
+                f"http://127.0.0.1:{data['port']}/v1/sleep",
+                headers=headers,
+                json={"level": int(body.get("level") or 1)},
+            )
+        if not resp.is_success:
+            raise HTTPException(resp.status_code, resp.text[-500:])
+        return resp.json() if resp.content else {"ok": True}
+
+    @admin.post("/inference/wake")
+    def inference_wake(payload: dict | None = None):
+        import httpx
+
+        body = payload or {}
+        data = engine.find_instance(
+            instance_id=body.get("instance_id"), model=body.get("model")
+        )
+        if not data or not data.get("port"):
+            raise HTTPException(409, "No active inference instance")
+        headers = {"Authorization": "Bearer " + data["api_key"]} if data.get("api_key") else {}
+        with httpx.Client(timeout=60, trust_env=False) as client:
+            resp = client.post(
+                f"http://127.0.0.1:{data['port']}/v1/wake",
+                headers=headers,
+                json={},
+            )
+        if not resp.is_success:
+            raise HTTPException(resp.status_code, resp.text[-500:])
+        return resp.json() if resp.content else {"ok": True}
+
+    @admin.get("/inference/sleep-status")
+    def inference_sleep_status(instance_id: str | None = None, model: str | None = None):
+        import httpx
+
+        data = engine.find_instance(instance_id=instance_id, model=model)
+        if not data or not data.get("port"):
+            return {"available": False, "sleeping": False}
+        headers = {"Authorization": "Bearer " + data["api_key"]} if data.get("api_key") else {}
+        try:
+            with httpx.Client(timeout=3, trust_env=False) as client:
+                resp = client.get(
+                    f"http://127.0.0.1:{data['port']}/v1/sleep_status", headers=headers
+                )
+            if resp.is_success:
+                return {"available": True, **resp.json()}
+        except (httpx.HTTPError, ValueError):
+            pass
+        return {"available": False, "sleeping": False}
 
     @admin.post("/inference/load")
     def load(payload: dict):
@@ -2001,6 +2100,14 @@ def create_app() -> FastAPI:
     @app.post("/v1/embeddings", dependencies=[Depends(auth.require_inference)])
     async def api_embeddings(request: Request):
         return await proxy.forward_passthrough(request, "/v1/embeddings")
+
+    @app.post("/v1/load_lora_adapter", dependencies=[Depends(auth.require_inference)])
+    async def api_load_lora(request: Request):
+        return await proxy.forward_passthrough(request, "/v1/load_lora_adapter")
+
+    @app.post("/v1/unload_lora_adapter", dependencies=[Depends(auth.require_inference)])
+    async def api_unload_lora(request: Request):
+        return await proxy.forward_passthrough(request, "/v1/unload_lora_adapter")
 
     @app.get("/{path:path}")
     def frontend(path: str, request: Request):

@@ -185,8 +185,41 @@ def is_native_v2_binary(path: Path) -> bool:
 NATIVE_V2_SEARCH_PATHS: tuple[str, ...] = (
     "/usr/local/bin/onecat",
     "/opt/1cat/bin/onecat",
-    "/mnt/nas/1cat-cluster/v2-bin/onecat",
+    "/opt/1cat-v2/bin/onecat",
+    "/opt/onecat-v2/bin/onecat",
 )
+
+
+def _find_native_v2_lib_dir(binary: Path) -> str | None:
+    """Locate lib1cat_sm70.so beside `onecat` or in sibling `../lib`."""
+    for candidate in (binary.parent, binary.parent.parent / "lib"):
+        if (candidate / "lib1cat_sm70.so").is_file():
+            return str(candidate.resolve())
+    return None
+
+
+def _locate_extracted_v2_binary(folder: Path) -> tuple[Path, str | None] | None:
+    """Find `onecat` executable and its `lib1cat_sm70.so` directory inside an extracted V2 archive."""
+    direct_candidates = [
+        folder / "bin" / "onecat",
+        folder / "onecat",
+    ]
+    for child in sorted(folder.iterdir()):
+        if child.is_dir():
+            direct_candidates.append(child / "bin" / "onecat")
+            direct_candidates.append(child / "onecat")
+    for cand in direct_candidates:
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return cand, _find_native_v2_lib_dir(cand)
+    for cand in sorted(folder.rglob("onecat")):
+        if cand.is_file():
+            try:
+                cand.chmod(cand.stat().st_mode | 0o111)
+            except OSError:
+                pass
+            if os.access(cand, os.X_OK):
+                return cand, _find_native_v2_lib_dir(cand)
+    return None
 
 
 def _registered_runtime_paths() -> set[str]:
@@ -231,7 +264,7 @@ def discover_native_v2_binaries(search_paths: list[str | Path] | None = None) ->
             continue
         if not resolved.is_file() or not os.access(resolved, os.X_OK):
             continue
-        lib_dir = str(resolved.parent) if (resolved.parent / "lib1cat_sm70.so").is_file() else None
+        lib_dir = _find_native_v2_lib_dir(resolved)
         probe_env = runtime_environment(
             {
                 "kind": "native_v2",
@@ -310,8 +343,8 @@ def auto_register_native_v2_if_absent() -> list[dict]:
 
 def _inspect_native_v2_runtime(record: dict, binary: Path) -> dict:
     lib_dir = record.get("lib_dir")
-    if not lib_dir and (binary.parent / "lib1cat_sm70.so").is_file():
-        lib_dir = str(binary.parent)
+    if not lib_dir:
+        lib_dir = _find_native_v2_lib_dir(binary)
     probe_rec = {
         **record,
         "kind": "native_v2",
@@ -931,8 +964,12 @@ def install(job: Job):
             if job.payload.get("auto_activate"):
                 activate_runtime_as_default(existing)
             return {"runtime_id": existing["id"], "already_installed": True}
-        uv = find_uv()
-        if not uv:
+        is_native_v2_release = release.get("runtime_kind") == "native_v2" or any(
+            runtime_releases.native_v2_archive_info(str(a.get("name") or ""))
+            for a in (release.get("assets") or [])
+        )
+        uv = None if is_native_v2_release else find_uv()
+        if not is_native_v2_release and not uv:
             raise RuntimeError(
                 "uv is missing; install Studio's source dependencies from "
                 "studio/requirements-source.lock or repair the Studio bundle"
@@ -980,6 +1017,34 @@ def install(job: Job):
             else:
                 download_asset_with_fallback(job, asset, wheel)
             paths.append(wheel)
+        if is_native_v2_release:
+            job.update("extracting", 35, bytes_per_second=None)
+            for archive_path in paths:
+                extract_archive(archive_path, folder)
+            located = _locate_extracted_v2_binary(folder)
+            if not located:
+                raise ValueError(
+                    "Extracted 1Cat-vLLM V2 archive does not contain an executable `onecat` binary"
+                )
+            v2_bin, v2_lib = located
+            job.update("validating", 85)
+            record = inspect_runtime(
+                {
+                    "id": release["id"],
+                    "name": "1Cat-vLLM V2 (" + str(release["version"]) + ")",
+                    "kind": "native_v2",
+                    "binary_path": str(v2_bin),
+                    "python_path": str(v2_bin),
+                    **({"lib_dir": v2_lib} if v2_lib else {}),
+                    "environment": {},
+                    "managed": True,
+                    "install_directory": str(folder),
+                    "release": release,
+                }
+            )
+            if job.payload.get("auto_activate"):
+                activate_runtime_as_default(record)
+            return {"runtime_id": record["id"]}
         env = {**os.environ, "UV_PYTHON_INSTALL_DIR": str(folder / "python")}
         # Installation subprocesses must not inherit another inference checkout or environment.
         for name in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"):
@@ -1122,7 +1187,45 @@ def import_offline(job: Job):
     folder.mkdir()
     job.update("extracting", 10)
     extract_archive(source, folder)
-    manifest = json.loads((folder / "onecat-runtime.json").read_text())
+    manifest_file = folder / "onecat-runtime.json"
+    if not manifest_file.is_file():
+        located = _locate_extracted_v2_binary(folder)
+        if located:
+            v2_bin, v2_lib = located
+            job.update("validating", 90)
+            record = inspect_runtime(
+                {
+                    "name": source.name.removesuffix(".tar.gz"),
+                    "kind": "native_v2",
+                    "binary_path": str(v2_bin),
+                    "python_path": str(v2_bin),
+                    **({"lib_dir": v2_lib} if v2_lib else {}),
+                    "environment": {},
+                    "managed": True,
+                    "install_directory": str(folder),
+                }
+            )
+            return {"runtime_id": record["id"]}
+    manifest = json.loads(manifest_file.read_text())
+    if manifest.get("format") == "onecat-runtime-v2":
+        located = _locate_extracted_v2_binary(folder)
+        if not located:
+            raise ValueError("Offline V2 runtime archive does not contain an executable `onecat` binary")
+        v2_bin, v2_lib = located
+        job.update("validating", 90)
+        record = inspect_runtime(
+            {
+                "name": manifest.get("name", "Offline 1Cat-vLLM V2"),
+                "kind": "native_v2",
+                "binary_path": str(v2_bin),
+                "python_path": str(v2_bin),
+                **({"lib_dir": v2_lib} if v2_lib else {}),
+                "environment": {},
+                "managed": True,
+                "install_directory": str(folder),
+            }
+        )
+        return {"runtime_id": record["id"]}
     if manifest.get("format") != "onecat-runtime-v1":
         raise ValueError("Not a 1Cat runtime archive")
     original = manifest["original_prefix"]
