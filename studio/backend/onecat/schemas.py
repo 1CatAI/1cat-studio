@@ -14,6 +14,7 @@ class StrictModel(BaseModel):
 
 class StudioSettings(StrictModel):
     model_directory: str = Field(min_length=1)
+    pack_cache_directory: str = ""
     modelscope_endpoint: str
     idle_unload_minutes: int = Field(ge=0, le=1440, strict=True)
     restore_model_on_boot: bool = Field(default=False, strict=True)
@@ -32,6 +33,13 @@ class StudioSettings(StrictModel):
         if not value.strip() or "\x00" in value:
             raise ValueError("Enter a model directory")
         return value
+
+    @field_validator("pack_cache_directory")
+    @classmethod
+    def valid_pack_cache_directory(cls, value):
+        if "\x00" in value:
+            raise ValueError("Invalid pack cache directory")
+        return value.strip()
 
     @field_validator("modelscope_endpoint")
     @classmethod

@@ -738,6 +738,7 @@ export type Message = {
 };
 export type Settings = {
   model_directory: string;
+  pack_cache_directory?: string;
   modelscope_endpoint: string;
   idle_unload_minutes: number;
   autostart_profile: string | null;
@@ -749,6 +750,37 @@ export type Settings = {
   locale: "zh-CN" | "en";
   theme: "light" | "dark" | "system";
   modelscope_token_set?: boolean;
+};
+
+export type StorageDisk = {
+  id: string;
+  device: string;
+  mount_point: string;
+  fstype: string;
+  kind: "system" | "nvme" | "local" | "network";
+  is_system: boolean;
+  is_network: boolean;
+  writable: boolean;
+  total_bytes: number;
+  used_bytes: number;
+  free_bytes: number;
+  used_percent: number;
+  recommended_root: string;
+  recommended_models_dir: string;
+  recommended_pack_cache_dir: string;
+  selected_models: boolean;
+  selected_cache: boolean;
+  recommended: boolean;
+};
+
+export type StorageOverview = {
+  model_directory: string;
+  pack_cache_directory: string;
+  default_model_directory: string;
+  default_pack_cache_directory: string;
+  unified: boolean;
+  storage_root: string | null;
+  disks: StorageDisk[];
 };
 
 export function newMessageId() {

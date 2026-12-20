@@ -1253,4 +1253,39 @@ def test_v2_audit_fixes_speculative_ansi_quant_and_capabilities(tmp_path, monkey
     assert "dflash2" not in v1_only_caps["accelerators"]
 
 
+def test_unified_storage_disk_selector_and_pack_cache_dir(tmp_path, monkeypatch):
+    from onecat import models, storage
+
+    monkeypatch.setenv("ONECAT_STUDIO_HOME", str(tmp_path / "state"))
+    nvme_root = tmp_path / "mnt-nvme" / "onecat-studio"
+
+    overview_before = storage.list_storage_disks()
+    assert overview_before["disks"]
+    assert overview_before["pack_cache_directory"].endswith("cache/packs")
+
+    overview_after = storage.select_storage(storage_root=str(nvme_root))
+    assert overview_after["model_directory"] == str((nvme_root / "models").resolve())
+    assert overview_after["pack_cache_directory"] == str((nvme_root / "cache" / "packs").resolve())
+    assert overview_after["unified"] is True
+    assert engine.native_v2_pack_cache_dir() == (nvme_root / "cache" / "packs").resolve()
+
+    # ModelScope cache follows the unified storage root so large downloads stay off the small root disk
+    hub_api = models.hub()
+    cfg = getattr(hub_api, "_config", None) or getattr(hub_api, "config", None)
+    assert Path(cfg.cache_dir) == (nvme_root / "cache" / "modelscope").resolve()
+
+    # V2 runtime_env propagates configured pack_cache_directory via ONECAT_CACHE_DIR
+    rt = {
+        "id": "rt-v2",
+        "kind": "native_v2",
+        "python_path": "/usr/local/bin/onecat",
+        "environment": {},
+        "capabilities": {"runtime_kind": "native_v2"},
+    }
+    monkeypatch.setenv("ONECAT_CACHE_DIR", "/stale/env/cache")
+    env = engine.runtime_env(rt, {"model_path": str(tmp_path), "gpu_uuids": []})
+    assert env["ONECAT_CACHE_DIR"] == str((nvme_root / "cache" / "packs").resolve())
+
+
+
 

@@ -333,17 +333,10 @@ export function ServicePage() {
                   )
                 }
               >
-                {engine.state === "stopped" && !engine.error ? (
-                  <>
-                    <Play size={15} />
-                    {t("启动模型", "Start model")}
-                  </>
-                ) : (
-                  <>
-                    <RotateCcw size={15} />
-                    {t("重试启动", "Retry startup")}
-                  </>
-                )}
+                {engine.state === "stopped" && !engine.error ? <Play size={15} /> : <RotateCcw size={15} />}
+                {engine.state === "stopped" && !engine.error
+                  ? t("启动模型", "Start model")
+                  : t("重试启动", "Retry startup")}
               </Action>
             )}
             {isReady && (
@@ -433,7 +426,12 @@ export function ServicePage() {
         {engine?.error && (
           <div className="oc-service-failure" role="status">
             <p>
-              {engine.crashed_at
+              {/insufficient disk space/i.test(engine.error)
+                ? t(
+                    "模型预打包缓存所在磁盘空间不足。请前往「设置 → 模型与缓存存储盘」切换到大容量本地磁盘，或清理旧缓存后重试。",
+                    "Insufficient disk space in the pack cache directory. Switch to a larger local disk in Settings → Storage or clear old packs, then retry.",
+                  )
+                : engine.crashed_at
                 ? engine.crash_kind === "oom"
                   ? t(
                       "推理引擎运行中因显存耗尽（OOM）异常退出。请降低显存利用率或迁走同卡进程后重试。",
@@ -448,7 +446,16 @@ export function ServicePage() {
                     "The model failed to start. Check the startup log before retrying, or adjust the profile in the model library.",
                   )}
             </p>
-            <details open={Boolean(engine.crashed_at)}>
+            {/insufficient disk space/i.test(engine.error) && (
+              <div className="oc-actions" style={{ marginTop: 8 }}>
+                <Button variant="outline" size="sm" asChild>
+                  <Link to="/settings" hash="settings-data">
+                    {t("前往设置切换存储盘", "Switch storage disk in Settings")}
+                  </Link>
+                </Button>
+              </div>
+            )}
+            <details open={Boolean(engine.crashed_at) || /insufficient disk space/i.test(engine.error)}>
               <summary>{t("错误与诊断详情", "Error & diagnostic details")}</summary>
               <pre className="oc-log">{engine.error}</pre>
             </details>

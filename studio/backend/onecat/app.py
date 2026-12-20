@@ -693,6 +693,7 @@ def create_app() -> FastAPI:
     def set_settings(request: Request, payload: dict):
         allowed = {
             "model_directory",
+            "pack_cache_directory",
             "modelscope_endpoint",
             "idle_unload_minutes",
             "autostart_profile",
@@ -721,6 +722,13 @@ def create_app() -> FastAPI:
         except OSError as error:
             raise ValueError("Model directory is not available: " + str(error)) from error
         values["model_directory"] = str(directory)
+        if values.get("pack_cache_directory"):
+            cache_dir = Path(values["pack_cache_directory"]).expanduser().resolve()
+            try:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as error:
+                raise ValueError("Pack cache directory is not available: " + str(error)) from error
+            values["pack_cache_directory"] = str(cache_dir)
         db.put("settings", "main", values)
         # In auto-bind mode (default systemd/CLI launch), uvicorn already listens on 0.0.0.0;
         # toggle lan_api_only live so switching between 0.0.0.0 and 127.0.0.1 takes effect immediately.
@@ -1350,6 +1358,22 @@ def create_app() -> FastAPI:
             return {"available": True, "status": live}
         cached = data.get("onecat_status")
         return {"available": cached is not None, "status": cached}
+
+    @admin.get("/storage/disks")
+    def get_storage_disks():
+        from . import storage
+
+        return storage.list_storage_disks()
+
+    @admin.put("/storage")
+    def update_storage(payload: dict):
+        from . import storage
+
+        return storage.select_storage(
+            storage_root=payload.get("storage_root"),
+            model_directory=payload.get("model_directory"),
+            pack_cache_directory=payload.get("pack_cache_directory"),
+        )
 
     @admin.get("/cache/packs")
     def get_pack_cache():

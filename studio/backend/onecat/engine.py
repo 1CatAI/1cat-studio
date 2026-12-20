@@ -844,8 +844,9 @@ def drain(job: Job, timeout: float = 1800, *, model: str | None = None):
 
 
 def native_v2_pack_cache_dir() -> Path:
-    """Persistent Studio-managed local `.1cw` pre-pack cache directory for 1Cat-vLLM V2."""
-    cache_dir = state_root() / "cache" / "packs"
+    """Persistent Studio-managed local `.1cw` pre-pack cache directory for 1CatRT V2."""
+    configured = str(db.settings().get("pack_cache_directory") or "").strip()
+    cache_dir = Path(configured).expanduser() if configured else (state_root() / "cache" / "packs")
     cache_dir.mkdir(parents=True, exist_ok=True)
     return cache_dir
 
@@ -937,7 +938,11 @@ def runtime_env(runtime: dict, profile: dict) -> dict:
         env["CUDA_DISABLE_PERF_BOOST"] = "1"
     env.setdefault("ONECAT_STUDIO_MANAGED", "1")
     if is_native_v2_runtime(runtime):
-        env.setdefault("ONECAT_CACHE_DIR", str(native_v2_pack_cache_dir()))
+        cache_dir = str(native_v2_pack_cache_dir())
+        if str(db.settings().get("pack_cache_directory") or "").strip():
+            env["ONECAT_CACHE_DIR"] = cache_dir
+        else:
+            env.setdefault("ONECAT_CACHE_DIR", cache_dir)
         env.pop("PYTHONPATH", None)
         return env
     env["PYTHONNOUSERSITE"] = "1"
@@ -1077,7 +1082,10 @@ def _preflight_native_v2(
         return {"supported": False, "reason": "runtime_missing_binary"}
     env = runtime_environment(runtime)
     cache_dir = str(native_v2_pack_cache_dir())
-    env.setdefault("ONECAT_CACHE_DIR", cache_dir)
+    if str(db.settings().get("pack_cache_directory") or "").strip():
+        env["ONECAT_CACHE_DIR"] = cache_dir
+    else:
+        env.setdefault("ONECAT_CACHE_DIR", cache_dir)
     if gpu_uuids:
         from . import gpu
 

@@ -23,11 +23,22 @@ logger = logging.getLogger(__name__)
 
 
 def hub() -> HubApi:
+    settings = db.settings()
+    model_dir = Path(settings["model_directory"]).expanduser()
+    default_model_dir = state_root() / "models"
+    cache_dir = state_root() / "cache" / "modelscope"
+    try:
+        if model_dir.resolve() != default_model_dir.resolve():
+            candidate = model_dir.resolve().parent / "cache" / "modelscope"
+            candidate.mkdir(parents=True, exist_ok=True)
+            cache_dir = candidate
+    except OSError:
+        pass
     return HubApi(
         HubConfig(
-            endpoint=db.settings()["modelscope_endpoint"],
+            endpoint=settings["modelscope_endpoint"],
             token=db.get("secrets", "modelscope", {}).get("token"),
-            cache_dir=state_root() / "cache" / "modelscope",
+            cache_dir=cache_dir,
             config_dir=state_root() / "modelscope-config",
         )
     )
