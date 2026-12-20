@@ -1,42 +1,44 @@
 (() => {
   const FALLBACK_RELEASE = {
-    version: "0.7.20-b4f0b0cb40",
-    deb_version: "0.7.20+1796813520.b4f0b0cb40",
-    display_name: "1Cat Studio 0.7.20",
-    headline: "修复魔搭上游更新拦截下载 · 8 卡多 GPU 深度适配 · 根治网页长开内存上涨 · 更新按钮与诊断误报修复",
-    url: "/releases/onecat-studio_0.7.20+1796813520.b4f0b0cb40_amd64.deb",
-    mirrors: ["http://156.226.174.161:8089/onecat/studio/onecat-studio_0.7.20+1796813520.b4f0b0cb40_amd64.deb"],
-    sha256: "e12df126a80c036c32eb14303c6bc16e829b0ef811611e4cd573a4028677d5c1",
-    size: 204976640,
-    release_date: "2026-12-09T10:56:47Z",
+    version: "1.0.0-191dfcca09",
+    deb_version: "1.0.0+1797777139.191dfcca09",
+    display_name: "1Cat Studio 1.0.0",
+    headline: "1CatRT 2.0.0 纯 Rust 原生引擎 · 旗舰模型库扩充 · 三协议 API 网关 · 磁盘统一管理 · 浏览器远程 GPU 授权",
+    url: "/releases/onecat-studio_1.0.0+1797777139.191dfcca09_amd64.deb",
+    mirrors: ["http://156.226.174.161:8089/onecat/studio/onecat-studio_1.0.0+1797777139.191dfcca09_amd64.deb"],
+    sha256: "16f615b60f5215a8569fed5c2409dd8e3db529e02405d106036bdffdfdcfe84e",
+    size: 163695488,
+    release_date: "2026-12-20T14:45:00Z",
     runtime: {
-      name: "1Cat-vLLM 1.6.1+cu128",
-      version: "1.6.1+cu128",
-      notes: "1Cat-vLLM 1.6.1 正式版（Ubuntu 22.04 / 24.04 双系统通用，GLIBC <= 2.34）"
+      name: "1CatRT 2.0.0",
+      version: "2.0.0",
+      notes: "1CatRT 2.0.0 纯 Rust + SM70 原生推理引擎（升级 Studio 1.0.0 后通过香港/德国双源一键安装，含完整版与精简版）"
     },
     highlights: [
       {
-        category: "模型下载修复",
-        title: "彻底修复上游魔搭仓库更新导致模型无法下载的问题",
+        category: "1CatRT V2 原生引擎",
+        title: "全面升级 1CatRT 2.0.0 纯 Rust 推理引擎 · 启动提速 · 支持显存休眠",
         items: [
-          "修复上游魔搭（ModelScope）仓库更新权重、MTP 层或配置文件后（如 Qwen4-35B-A3B-NVFP4）报「The ModelScope snapshot differs from the verified manifest」拦截下载的问题",
-          "改为拉取魔搭实时文件清单并执行全文件 SHA-256 字节级校验与下载前后一致性校验，兼顾下载安全性与上游更新兼容性"
+          "原生兼容 1CatRT 2.0.0（纯 Rust + SM70 AOT 原生算子），告别繁琐 Python / PyTorch 依赖，与既有 1Cat-vLLM V1 环境无缝并存、按模型一键切换",
+          "支持 .1cw 持久化分片自动预打包与字节级实时进度展示，首次打包后二次冷启动秒级就绪",
+          "开放 FP16 / INT8 / FP8 / TQ4-NC 4-bit KV Cache、主机内存 HiCache 卸载、MTP / DSpark7 投机解码与显存一键休眠 / 秒级唤醒"
         ]
       },
       {
-        category: "多卡与 8 卡适配",
-        title: "8 卡服务器深度适配 · 修复选 4 卡却启 8 卡问题",
+        category: "旗舰模型与多协议 API",
+        title: "新增旗舰模型库 · Anthropic / OpenAI / Responses 三协议 API 网关",
         items: [
-          "修复多卡服务器上「选中 4 块 GPU 启动仍占用全部 8 块 GPU」的问题：配置保存、默认预设及启动预检均严格按选定 GPU UUID 绑定与注入 CUDA_VISIBLE_DEVICES",
-          "8 卡宿主机针对中小型模型自动采用 4 卡并行（大型模型自动扩展至 8 卡），模型配置新增「GPU 0-3 / GPU 4-7 / 前 2 卡 / 全部卡」快捷按钮与并行卡数校验提示"
+          "模型库原生内置 NemoChonk-Nano-95B-A7B-Preview（256K + MTP-3）与 Muse-Glimmer-1.5-30B-NVFP4（含 4×V100 32GB 双卡并行 / 双开预设）",
+          "内建 OpenAI Chat Completions、Anthropic Messages 与 OpenAI Responses 三协议兼容层，Claude Code / Codex CLI / Cursor 开箱即用，支持实时吞吐与工具调用遥测"
         ]
       },
       {
-        category: "性能与体验修复",
-        title: "根治网页长开内存上涨 · 修复更新按钮缺失与诊断误报",
+        category: "运维与稳定性全面增强",
+        title: "模型与缓存统一磁盘管理 · 浏览器内远程 GPU 授权 · 下载熔断与稳定性修复",
         items: [
-          "全面重构前端轮询架构（后台标签页暂停、响应指纹去重跳过无效重绘、共享查询去重、有界 LRU 缓存与自适应轮询降频），解决 Studio 网页长开后浏览器内存持续增长的问题",
-          "修复软件更新页残留旧安装状态导致「下载并安装」按钮消失及版本号显示错乱的 Bug，并修复 5 项远程诊断自动检测误报及新增单条忽略/恢复功能"
+          "设置页新增「存储与磁盘」面板：自动扫描本机全部可用挂载盘，一键统一切换模型与 .1cw 打包缓存目录（如外接大容量 NVMe 盘）",
+          "无桌面远程服务器支持在浏览器内弹窗一次性输入 sudo 密码完成 GPU 功耗控制授权（全程内存管道传递，不落盘、不记日志）",
+          "修复运行环境下载卡死、取消无响应与慢速镜像不自动切换问题（64 KB 分块 + 25s 停滞熔断自动切换香港/德国备用源 + SIGKILL 强杀兜底），并修复 V2 长时打包误报停滞与多项 UI/配置边界 Bug"
         ]
       }
     ]
@@ -171,7 +173,7 @@
   };
 
   let activeRelease = FALLBACK_RELEASE;
-  let activeDebFilename = "onecat-studio_0.7.20+1796813520.b4f0b0cb40_amd64.deb";
+  let activeDebFilename = "onecat-studio_1.0.0+1797777139.191dfcca09_amd64.deb";
   let activeDebHref = "/releases/" + activeDebFilename;
   let activeShowcase = SHOWCASE_ITEMS[0];
   let showcaseDark = true;
@@ -200,7 +202,7 @@
   }
 
   function shortVersion(ver) {
-    if (!ver) return "v0.7.20";
+    if (!ver) return "v1.0.0";
     const core = String(ver).split("-")[0].split("+")[0];
     return core.startsWith("v") ? core : "v" + core;
   }
