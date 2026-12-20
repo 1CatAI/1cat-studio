@@ -843,6 +843,53 @@ def drain(job: Job, timeout: float = 1800, *, model: str | None = None):
         time.sleep(0.3)
 
 
+def _native_v2_pack_tmp_bytes(pid: int | None) -> int:
+    """Measure bytes currently written into 1CatRT V2 `.tmp-*-<pid>-*` auto-pack directories."""
+    if not pid:
+        return 0
+    try:
+        root = native_v2_pack_cache_dir()
+    except OSError:
+        return 0
+    total = 0
+    needle = f"-{pid}-"
+    try:
+        for child in root.iterdir():
+            if not child.is_dir() or not child.name.startswith(".tmp-") or needle not in child.name:
+                continue
+            for fp in child.iterdir():
+                if fp.is_file():
+                    try:
+                        total += fp.stat().st_size
+                    except OSError:
+                        pass
+    except OSError:
+        return 0
+    return total
+
+
+def _model_source_weight_bytes(model_path: str | None) -> int:
+    if not model_path:
+        return 0
+    folder = Path(model_path).expanduser()
+    if folder.is_file():
+        try:
+            return folder.stat().st_size
+        except OSError:
+            return 0
+    if not folder.is_dir():
+        return 0
+    total = 0
+    try:
+        for pat in ("*.safetensors", "*.bin", "*.gguf"):
+            for fp in folder.glob(pat):
+                if fp.is_file():
+                    total += fp.stat().st_size
+    except OSError:
+        return 0
+    return total
+
+
 def native_v2_pack_cache_dir() -> Path:
     """Persistent Studio-managed local `.1cw` pre-pack cache directory for 1CatRT V2."""
     configured = str(db.settings().get("pack_cache_directory") or "").strip()
@@ -2125,6 +2172,11 @@ def start(job: Job, profile_id: str):
         fatal_seen_at: float | None = None
         last_log_size = -1
         last_log_growth_at = time.monotonic()
+        is_v2_launch = is_native_v2_runtime(runtime)
+        last_pack_bytes = 0
+        source_weight_bytes = (
+            _model_source_weight_bytes(profile.get("model_path")) if is_v2_launch else 0
+        )
         with httpx.Client(timeout=2, trust_env=False) as client:
             while time.monotonic() < deadline:
                 job.check_cancelled()
@@ -2143,8 +2195,13 @@ def start(job: Job, profile_id: str):
                         fatal_seen_at = time.monotonic()
                     elif time.monotonic() - fatal_seen_at >= 6:
                         raise RuntimeError(engine_failure_message(logfile, key))
+                pack_bytes = _native_v2_pack_tmp_bytes(data.get("pid")) if is_v2_launch else 0
+                if pack_bytes > last_pack_bytes:
+                    last_pack_bytes = pack_bytes
+                    last_log_growth_at = time.monotonic()
                 stalled_seconds = time.monotonic() - last_log_growth_at
-                if stalled_seconds >= 600:
+                stall_kill_secs = 900 if pack_bytes > 0 else 600
+                if stalled_seconds >= stall_kill_secs:
                     raise RuntimeError(
                         "引擎启动超过 10 分钟无任何日志进展，疑似卡死已自动中止 / "
                         "Engine startup stalled with no log output for 10 minutes.\n"
@@ -2152,7 +2209,26 @@ def start(job: Job, profile_id: str):
                     )
                 current_progress = db.get("engine_instances", job.id) or data
                 progress = log_progress(tail, current_progress)
-                if stalled_seconds >= 300:
+                if pack_bytes > 0 and progress["phase"] == "loading_weights":
+                    gb_done = pack_bytes / (1024 ** 3)
+                    if source_weight_bytes > 0:
+                        gb_total = source_weight_bytes / (1024 ** 3)
+                        pct = min(98.0, (pack_bytes / source_weight_bytes) * 100.0)
+                        progress["phase_progress"] = {
+                            "done": pack_bytes,
+                            "total": source_weight_bytes,
+                            "percent": round(pct, 1),
+                        }
+                        progress["detail"] = (
+                            f"首次预打包 .1cw 分片：{gb_done:.1f} / {gb_total:.1f} GB（{pct:.0f}% · 仅首次，后续秒开） / "
+                            f"Pre-packing .1cw cache: {gb_done:.1f} / {gb_total:.1f} GB ({pct:.0f}% · first load only)"
+                        )
+                    else:
+                        progress["detail"] = (
+                            f"首次预打包 .1cw 分片：已写入 {gb_done:.1f} GB（仅首次，后续秒开） / "
+                            f"Pre-packing .1cw cache: {gb_done:.1f} GB written (first load only)"
+                        )
+                elif stalled_seconds >= 300:
                     mins = int(stalled_seconds // 60)
                     progress["detail"] = (
                         f"已连续 {mins} 分钟无新启动日志，可能已卡住（可查看完整日志或取消重试） / "

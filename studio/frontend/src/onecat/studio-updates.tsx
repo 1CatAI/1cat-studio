@@ -655,42 +655,161 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
             ? "installed"
             : "current";
 
-  const spotlightPillars = [
+  const spotlightChapters = [
     {
-      icon: Cpu,
-      tag: t("Loop 循环架构", "Loop Architecture"),
-      title: t("Inkling-2-Mini + DSpark7 原生支持", "Inkling-2-Mini with built-in DSpark7"),
-      body: t(
-        "模型库原生内置 Loop 循环架构模型与 3× 循环显存精准预估，搭配内置 DSpark7 投机采样，4×V100 16GB 开箱即用。",
-        "Native Loop architecture support with per-GPU Loop KV estimation and built-in DSpark7 speculative decoding.",
+      id: "v2-engine",
+      accent: "orange",
+      category: t("1CatRT V2 引擎", "1CatRT V2 Engine"),
+      title: t(
+        "纯 Rust 原生推理引擎，告别繁琐 Python 环境",
+        "Pure-Rust native inference engine, zero Python overhead",
       ),
+      body: t(
+        "全面升级至原生 1CatRT 2.0.0，内置 SM70 AOT 原生算子；首次加载自动预打包 .1cw 持久化分片，二次启动秒级就绪；支持 FP16 / INT8 / FP8 / TQ4-NC 4-bit 多精度 KV Cache、主机内存 HiCache 与显存一键休眠 / 秒级唤醒。",
+        "Upgraded to native 1CatRT 2.0.0 with built-in SM70 AOT kernels, persistent .1cw auto-packing for fast reloads, FP16/INT8/FP8/TQ4-NC KV codecs, host HiCache, and instant GPU Sleep/Wake.",
+      ),
+      image: "/release-notes/1.0.0/v2-engine.png",
+      alt: t("1CatRT V2 引擎运行状态与显存休眠界面", "1CatRT V2 live engine card with Sleep/Wake and AOT SM70 status"),
     },
     {
-      icon: ShieldCheck,
-      tag: t("整机一体化 OTA", "Unified System OTA"),
-      title: t("Studio 与推理引擎一次升级，模型零中断", "Studio + 1CatRT in one signed OTA"),
-      body: t(
-        "单次 Ed25519 签名校验同步覆盖控制面与 1CatRT 推理引擎，香港/德国双节点断点续传，升级期间在线推理服务不掉线。",
-        "One Ed25519-signed update covers both Studio and 1CatRT with resumable mirrors and zero model downtime.",
+      id: "flagship-models",
+      accent: "violet",
+      category: t("旗舰新模型库", "Flagship Model Library"),
+      title: t(
+        "Mistral 5 · NemoChonk 与 Muse-Glimmer 1.5 原生入库",
+        "NemoChonk (Mistral 5) & Muse-Glimmer 1.5 built-in",
       ),
+      body: t(
+        "新增 NemoChonk-Nano-95B-A7B-Preview (MXFP4)，支持 1M 上下文、Pixtral 图像理解、MTP·3 加速及三档思考强度控制；新增 Muse-Glimmer-1.5-30B (BF16 / NVFP4) 与配套 DFlash2 草稿，2×V100 解码突破 140+ tok/s，同步加入 Flash-Next DFlash2 草稿。",
+        "Added NemoChonk-Nano-95B-A7B-Preview (MXFP4, 1M context, vision, MTP-3, 3-tier reasoning effort) and Muse-Glimmer-1.5-30B (BF16/NVFP4) with DFlash2 reaching 140+ tok/s on 2×V100, plus Flash-Next DFlash2 draft.",
+      ),
+      image: "/release-notes/1.0.0/flagship-models.png",
+      alt: t("模型库 Mistral 5 与 Muse-Glimmer 卡片展示", "Model library Mistral 5 and Muse-Glimmer showcase"),
     },
     {
-      icon: Sparkles,
-      tag: t("旗舰交互与高刷", "Flagship Fluid UI"),
-      title: t("全局 ⌘K 命令面板 · 顶栏流体云", "Global ⌘K palette & Fluid Cloud pill"),
-      body: t(
-        "新增液态玻璃 ⌘K 全局命令面板、实时声波流体云药丸与六阶段联通加载轨道，全程不锁 60fps，原生适配 120Hz/240Hz 高刷屏。",
-        "Liquid glass ⌘K command palette, live Fluid Cloud pill, and 6-stage launch rail running at native display refresh rates.",
+      id: "multi-protocol",
+      accent: "cyan",
+      category: t("多协议统一接入", "Multi-Protocol Gateway"),
+      title: t(
+        "一套端点直通 OpenAI、Responses 与 Anthropic",
+        "One endpoint for OpenAI, Responses & Anthropic",
       ),
+      body: t(
+        "原生代理 /v1/chat/completions、/v1/responses、/v1/messages（支持 x-api-key 直连 Claude Code）与 /v1/embeddings；统一采集三协议前缀缓存命中率与实时输出吞吐（tok/s），并支持 LoRA 热加载与按名路由。",
+        "Natively proxies Chat, Responses, Anthropic Messages (Claude Code ready with x-api-key), and Embeddings with unified prompt-cache & tok/s telemetry plus live LoRA hot-loading.",
+      ),
+      image: "/release-notes/1.0.0/multi-protocol.png",
+      alt: t("Token 吞吐与前缀缓存命中洞察界面", "Token throughput and prefix cache hit insights"),
     },
     {
-      icon: Zap,
-      tag: t("性能洞察与测速", "Insights & Benchmark"),
-      title: t("双轴能效联动曲线 · API 一键测速", "Dual-axis telemetry & live probe"),
-      body: t(
-        "性能页支持功率/速度/联动双轴同屏对比与实时能效比（tok/J）；服务 API 页提供多端接入代码与在线一键测速（TTFT + tok/s）。",
-        "Dual-axis power & decode charts with real-time tok/J efficiency, plus copy-ready client snippets and one-click live benchmarking.",
+      id: "storage-disks",
+      accent: "emerald",
+      category: t("存储盘智能管理", "Unified Storage Manager"),
+      title: t(
+        "自动识别系统硬盘，模型与缓存一盘搞定",
+        "Auto-detect disks, keep models & cache on one drive",
       ),
+      body: t(
+        "设置页自动扫描本机 NVMe、数据盘、系统盘与 NFS 网络存储，实时展示容量并推荐最大可用本地盘；一键将模型下载目录、1CatRT .1cw 预打包缓存及 ModelScope 临时缓存统一切换到大容量盘，彻底告别系统盘空间不足。",
+        "Automatically detects mounted NVMe, data disks, system root, and NFS shares, recommends the largest writable local drive, and unifies model downloads, .1cw pack cache, and ModelScope temp cache in one click.",
+      ),
+      image: "/release-notes/1.0.0/storage-disks.png",
+      alt: t("设置页模型与缓存存储盘自动识别与切换界面", "Unified model and pack-cache disk selector in Settings"),
+    },
+    {
+      id: "browser-sudo-auth",
+      accent: "coral",
+      category: t("远程一键授权", "Remote Browser Authorization"),
+      title: t(
+        "浏览器内直接完成 GPU 控制授权，无需 SSH",
+        "Authorize GPU power controls right in the browser",
+      ),
+      body: t(
+        "远程通过浏览器访问服务器时，点击「授权并启用」直接弹出安全 sudo 密码窗口即可一次性完成 GPU 功耗/锁频授权（支持切换管理员账号，密码仅通过内存管道直传本机 sudo，绝不存盘、不落日志）。",
+        "Remote browser operators can authorize GPU power/clock controls via an in-browser sudo dialog without SSH; credentials pass strictly over a one-shot stdin pipe and are never stored or logged.",
+      ),
+      image: "/release-notes/1.0.0/browser-sudo-auth.png",
+      alt: t("浏览器内服务器管理员 sudo 授权弹窗", "In-browser sudo authorization modal for GPU controls"),
+    },
+  ];
+
+  const spotlightMoreGroups: {
+    heading: string;
+    items: { badge: "new" | "opt" | "fix"; label: string; text: string }[];
+  }[] = [
+    {
+      heading: t("推理引擎与模型库", "Inference Engine & Model Library"),
+      items: [
+        {
+          badge: "new",
+          label: t("新增", "NEW"),
+          text: t(
+            "自动扫描导入本机 onecat 二进制并支持接管外部已运行 V2 进程；自动按 .1cw 分片数匹配 TP 宽度。",
+            "Auto-discovers local onecat binaries, adopts running V2 processes, and auto-matches TP width to .1cw shard count.",
+          ),
+        },
+        {
+          badge: "new",
+          label: t("新增", "NEW"),
+          text: t(
+            "支持 3000s 长思考超时保护、Compact Prefill Lane 与 LPM 调度策略透传，首次 .1cw 打包实时显示写入进度并避免卡顿误报。",
+            "Adds 3000s long-reasoning timeouts, Compact Prefill Lane, LPM scheduling, and live .1cw pack byte progress without false stall warnings.",
+          ),
+        },
+        {
+          badge: "opt",
+          label: t("优化", "OPT"),
+          text: t(
+            "V2 自动配置默认显存上限提升至 90%，本地导入的 Muse-Glimmer 按精度自动关联 -assistant 草稿。",
+            "V2 auto-profiles now default to 0.90 GPU memory utilization and auto-link precision-matched local Muse-Glimmer drafts.",
+          ),
+        },
+        {
+          badge: "fix",
+          label: t("修复", "FIX"),
+          text: t(
+            "修复 .1cw 内置 DFlash2 锁定保存按钮、运行时统计污染配置库、BF16/ModelOpt 量化误标及草稿与 .1cw 撞名问题。",
+            "Fixed bundled .1cw DFlash2 locking Save/Reload, telemetry polluting speculative_config, BF16/ModelOpt quantization labels, and draft/.1cw naming collisions.",
+          ),
+        },
+        {
+          badge: "fix",
+          label: t("修复", "FIX"),
+          text: t(
+            "修复未下载或 V1 专属模型误选 V2 环境、本地模型展示无效加速项，以及 V2 非 2 的幂显卡数未即时拦截的问题。",
+            "Fixed runtime compatibility checks for V1-only models, tightened local V2 accelerators, and added instant validation for non-power-of-two GPU counts.",
+          ),
+        },
+      ],
+    },
+    {
+      heading: t("下载、日志与界面体验", "Downloads, Logs & UI Polish"),
+      items: [
+        {
+          badge: "new",
+          label: t("新增", "NEW"),
+          text: t(
+            "运行环境下载升级为 64KB 细粒度分块与 25s 停滞/龟速自动熔断，断流无缝切换香港 / 德国 / 镜像节点断点续传。",
+            "Upgraded runtime downloads with 64KB chunks and 25s stall/slow-speed circuit breaking across multi-mirror fallbacks.",
+          ),
+        },
+        {
+          badge: "fix",
+          label: t("修复", "FIX"),
+          text: t(
+            "修复运行环境下载卡死时点「取消安装」无响应的问题（补齐 install_runtime 强杀白名单）。",
+            "Fixed unresponsive runtime install cancellation by adding install_runtime to the worker SIGKILL grace list.",
+          ),
+        },
+        {
+          badge: "fix",
+          label: t("修复", "FIX"),
+          text: t(
+            "修复 V2 引擎日志弹窗残留 ANSI 颜色乱码、服务页已停止状态按钮与「重试启动」图标错位、缓存盘满引导及弹窗重复标题等 14 项实机体验细节。",
+            "Fixed raw ANSI escape codes in engine logs, stopped-state Service actions, Retry icon layout, disk-full guidance, and duplicate modal titles.",
+          ),
+        },
+      ],
     },
   ];
 
@@ -732,7 +851,7 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
           <p className="oc-ota-subtitle">
             {available && release?.headline
               ? release.headline
-              : t("超流畅，更懂你", "Fluid intelligence, local by design")}
+              : t("纯 Rust 1CatRT V2 时代 · 更轻、更快、更懂你", "Pure-Rust 1CatRT V2 era · Lighter, faster, local by design")}
           </p>
         </div>
       </div>
@@ -1190,42 +1309,96 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
 
       <ErrorNotice error={startError || release?.error || query.error} />
 
-      {/* 3. ColorOS 17-style Editorial "亮点功能" Spotlight Dialog */}
+      {/* 3. ColorOS-style Illustrated Editorial "亮点功能" Spotlight Dialog */}
       <Dialog open={spotlightOpen} onOpenChange={setSpotlightOpen}>
-        <DialogContent className="oc-dialog oc-dialog-fixed oc-ota-spotlight-dialog">
+        <DialogContent
+          className="oc-dialog oc-dialog-fixed oc-ota-spotlight-dialog"
+          aria-describedby={undefined}
+        >
+          <DialogTitle className="sr-only">
+            1Cat Studio {heroVersion} {t("亮点更新说明", "Release Highlights")}
+          </DialogTitle>
           <div className="oc-ota-spotlight-hero">
             <SilkHeroArt />
             <div className="oc-ota-spotlight-hero-copy">
+              <span className="oc-ota-spotlight-kicker">
+                {t("重磅大版本体验升级", "MAJOR RELEASE UPGRADE")}
+              </span>
               <span className="oc-ota-spotlight-ver">{heroVersion}</span>
               <h2>1Cat Studio</h2>
-              <p>{t("超流畅，更懂你", "Fluid intelligence, local by design")}</p>
+              <p>
+                {t(
+                  "纯 Rust 1CatRT V2 时代 · 更快、更轻、开箱即用",
+                  "Pure-Rust 1CatRT V2 era · Faster, lighter, ready out of the box",
+                )}
+              </p>
             </div>
           </div>
           <div className="oc-dialog-body oc-ota-spotlight-body">
-            <div className="oc-ota-spotlight-grid">
-              {spotlightPillars.map((item, idx) => {
-                const Icon = item.icon;
-                return (
-                  <motion.article
-                    key={item.tag}
-                    className="oc-ota-spotlight-card"
-                    initial={enabled ? { opacity: 0, y: 14 } : false}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={
-                      enabled
-                        ? { ...SPRING.gentle, delay: idx * 0.055 }
-                        : { duration: 0 }
-                    }
-                  >
-                    <div className="oc-ota-spotlight-meta">
-                      <Icon size={15} aria-hidden="true" />
-                      <span>{item.tag}</span>
+            <div className="oc-ota-editorial-feed">
+              {spotlightChapters.map((chapter, idx) => (
+                <motion.article
+                  key={chapter.id}
+                  className="oc-ota-chapter"
+                  data-accent={chapter.accent}
+                  initial={enabled ? { opacity: 0, y: 18 } : false}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={
+                    enabled
+                      ? { ...SPRING.gentle, delay: Math.min(idx * 0.06, 0.24) }
+                      : { duration: 0 }
+                  }
+                >
+                  <div className="oc-ota-chapter-head">
+                    <span className="oc-ota-chapter-cat">{chapter.category}</span>
+                    <h3>{chapter.title}</h3>
+                    <p>{chapter.body}</p>
+                  </div>
+                  <div className="oc-ota-shot-frame">
+                    <img
+                      src={chapter.image}
+                      alt={chapter.alt}
+                      loading={idx === 0 ? "eager" : "lazy"}
+                    />
+                  </div>
+                </motion.article>
+              ))}
+
+              <section className="oc-ota-more-card">
+                <div className="oc-ota-more-head">
+                  <h3>{t("更多好用功能与修复", "More Enhancements & Fixes")}</h3>
+                  <p>
+                    {t(
+                      "覆盖 v0.8.0 至 1.0.0 的全部核心能力演进与实机细节打磨",
+                      "All core upgrades and live-audited fixes from v0.8.0 to 1.0.0",
+                    )}
+                  </p>
+                </div>
+                <div className="oc-ota-more-groups">
+                  {spotlightMoreGroups.map((group) => (
+                    <div className="oc-ota-more-group" key={group.heading}>
+                      <h4>{group.heading}</h4>
+                      <ul>
+                        {group.items.map((row, i) => (
+                          <li key={i}>
+                            <span className="oc-ota-tag" data-kind={row.badge}>
+                              {row.label}
+                            </span>
+                            <span>{row.text}</span>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
-                    <h3>{item.title}</h3>
-                    <p>{item.body}</p>
-                  </motion.article>
-                );
-              })}
+                  ))}
+                </div>
+                <div className="oc-ota-spotlight-signoff">
+                  <span>1Cat Studio {heroVersion}</span>
+                  <span>·</span>
+                  <span>1CatRT 2.0.0</span>
+                  <span>·</span>
+                  <span>{t("Ed25519 官方签名校验", "Ed25519 Signed")}</span>
+                </div>
+              </section>
             </div>
           </div>
         </DialogContent>

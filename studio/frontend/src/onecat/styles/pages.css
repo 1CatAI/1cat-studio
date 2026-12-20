@@ -4105,8 +4105,8 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 
 /* 3. ColorOS 17 Editorial "亮点功能" Spotlight Dialog */
 .oc-ota-spotlight-dialog {
-  max-width: min(740px, calc(100vw - 32px)) !important;
-  max-height: 86dvh;
+  max-width: min(820px, calc(100vw - 32px)) !important;
+  max-height: 88dvh;
 }
 .oc-ota-spotlight-dialog > [data-slot="dialog-close"] {
   background: rgb(0 0 0 / 0.28);
@@ -4118,7 +4118,7 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 }
 .oc-ota-spotlight-hero {
   position: relative;
-  height: 210px;
+  height: 220px;
   flex: none;
   display: flex;
   align-items: center;
@@ -4134,65 +4134,231 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
+}
+.oc-ota-spotlight-kicker {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  margin-bottom: 6px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.14);
+  border: 1px solid rgb(255 255 255 / 0.2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: rgb(255 255 255 / 0.92);
+  backdrop-filter: blur(8px);
 }
 .oc-ota-spotlight-ver {
   font-family: var(--font-heading);
-  font-size: 56px;
+  font-size: 58px;
   font-weight: 700;
   line-height: 1;
   letter-spacing: -0.045em;
 }
 .oc-ota-spotlight-hero-copy h2 {
   margin: 4px 0 0;
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 560;
-  color: rgb(255 255 255 / 0.94);
+  color: rgb(255 255 255 / 0.95);
 }
 .oc-ota-spotlight-hero-copy p {
   margin: 2px 0 0;
   font-size: 13px;
-  color: rgb(255 255 255 / 0.74);
+  color: rgb(255 255 255 / 0.78);
 }
 .oc-ota-spotlight-body {
-  padding: 22px 24px 26px !important;
+  padding: 28px 28px 34px !important;
   background: var(--background);
 }
-.oc-ota-spotlight-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+.oc-ota-editorial-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
 }
-.oc-ota-spotlight-card {
-  padding: 20px;
-  border-radius: 20px;
+.oc-ota-chapter {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 26px 24px 24px;
+  border-radius: 24px;
   border: 1px solid var(--border);
   background: var(--card);
   box-shadow: var(--oc-shadow-card);
+}
+.oc-ota-chapter-head {
+  text-align: center;
+  max-width: 620px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-.oc-ota-spotlight-meta {
-  display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--oc-accent-text);
 }
-.oc-ota-spotlight-card h3 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 640;
+.oc-ota-chapter-cat {
+  font-family: var(--font-heading);
+  font-size: 23px;
+  font-weight: 720;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  background: linear-gradient(120deg, #ff7a3c, #ffb454);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.oc-ota-chapter[data-accent="violet"] .oc-ota-chapter-cat {
+  background: linear-gradient(120deg, #8b7bff, #c084fc);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+.oc-ota-chapter[data-accent="cyan"] .oc-ota-chapter-cat {
+  background: linear-gradient(120deg, #38bdf8, #60a5fa);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+.oc-ota-chapter[data-accent="emerald"] .oc-ota-chapter-cat {
+  background: linear-gradient(120deg, #34d399, #2dd4bf);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+.oc-ota-chapter[data-accent="coral"] .oc-ota-chapter-cat {
+  background: linear-gradient(120deg, #fb7185, #fb923c);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+.oc-ota-chapter-head h3 {
+  margin: 2px 0 0;
+  font-size: 17px;
+  font-weight: 650;
   letter-spacing: -0.02em;
   color: var(--foreground);
 }
-.oc-ota-spotlight-card p {
+.oc-ota-chapter-head p {
   margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--muted-foreground);
+}
+.oc-ota-shot-frame {
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, rgb(255 255 255 / 0.12));
+  background: #0e1015;
+  box-shadow: 0 14px 34px rgb(0 0 0 / 0.28);
+}
+.oc-ota-shot-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+  object-fit: cover;
+}
+.oc-ota-more-card {
+  padding: 26px 24px 22px;
+  border-radius: 24px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--oc-shadow-card);
+}
+.oc-ota-more-head {
+  text-align: center;
+  margin-bottom: 20px;
+}
+.oc-ota-more-head h3 {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 20px;
+  font-weight: 680;
+  letter-spacing: -0.025em;
+  color: var(--foreground);
+}
+.oc-ota-more-head p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+.oc-ota-more-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.oc-ota-more-group + .oc-ota-more-group {
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+.oc-ota-more-group h4 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 640;
+  color: var(--foreground);
+}
+.oc-ota-more-group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.oc-ota-more-group li {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
   font-size: 13px;
   line-height: 1.6;
   color: var(--muted-foreground);
+}
+.oc-ota-tag {
+  flex: none;
+  margin-top: 2px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+}
+.oc-ota-tag[data-kind="new"] {
+  background: rgb(56 189 248 / 0.16);
+  color: #38bdf8;
+}
+.oc-ota-tag[data-kind="opt"] {
+  background: rgb(52 211 153 / 0.16);
+  color: #34d399;
+}
+.oc-ota-tag[data-kind="fix"] {
+  background: rgb(251 146 60 / 0.18);
+  color: #fb923c;
+}
+.oc-ota-spotlight-signoff {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+/* Crisp pill badges for Settings runtime & storage disk rows */
+.oc-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 560;
+  line-height: 1.4;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.oc-badge-ready {
+  border-color: rgb(52 211 153 / 0.32);
+  background: rgb(52 211 153 / 0.14);
+  color: #34d399;
 }
 
 /* 4. Clean Release Notes Dialog */
