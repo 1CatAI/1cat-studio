@@ -15,11 +15,13 @@ from . import db, native_rt
 
 
 @lru_cache(maxsize=64)
-def _template_support(files: tuple) -> tuple[bool, tuple[str, ...], bool, str]:
+def _template_support(files: tuple) -> tuple[bool, tuple[str, ...], bool, str, bool, str | None]:
     supported = False
     efforts = ()
     preserve = False
     mode = "enable_thinking"
+    required = False
+    declared_default = None
     for filename, _, _ in files:
         path = Path(filename)
         try:
@@ -47,9 +49,9 @@ def _template_support(files: tuple) -> tuple[bool, tuple[str, ...], bool, str]:
                     values = ast.literal_eval(py_efforts[1])
                     if isinstance(values, (tuple, list)):
                         efforts = tuple(v for v in ("low", "medium", "high", "xhigh") if v in values)
-            # Support templates that drive thinking via reasoning_effort / effort_map (e.g. Inkling-2-Mini Loop).
+            # Muse declares reasoning_effort_map without an off level. Inkling includes "none".
             if not efforts:
-                effort_map = re.search(r"\beffort_map\s*=\s*(\{[^}]*\})", text)
+                effort_map = re.search(r"\b(?:reasoning_)?effort_map\s*=\s*(\{[^}]*\})", text)
                 if effort_map:
                     mapping = ast.literal_eval(effort_map[1])
                     if isinstance(mapping, dict):
@@ -57,9 +59,15 @@ def _template_support(files: tuple) -> tuple[bool, tuple[str, ...], bool, str]:
                         if efforts and not supported:
                             supported = True
                             mode = "reasoning_effort"
+                            required = "none" not in mapping
+                            default = re.search(
+                                r"""\breasoning_effort\s*\|\s*default\(\s*['"](\w+)['"]""", text
+                            )
+                            if default and default[1] in efforts:
+                                declared_default = default[1]
         except (OSError, ValueError, SyntaxError):
             continue
-    return supported, efforts, preserve, mode
+    return supported, efforts, preserve, mode, required and mode == "reasoning_effort", declared_default
 
 
 def thinking_support(profile: dict) -> dict:
@@ -78,8 +86,8 @@ def thinking_support(profile: dict) -> dict:
                 files.append((str(file), stat.st_mtime_ns, stat.st_size))
             except OSError:
                 pass
-    supported, efforts, preserve, mode = _template_support(tuple(files))
-    default_effort = (
+    supported, efforts, preserve, mode, required, declared_default = _template_support(tuple(files))
+    default_effort = declared_default or (
         "high"
         if "high" in efforts and (mode == "reasoning_effort" or "medium" not in efforts)
         else "xhigh"
@@ -88,6 +96,7 @@ def thinking_support(profile: dict) -> dict:
     )
     return {
         "supported": supported,
+        "required": required,
         "mode": mode if supported else None,
         "efforts": list(efforts) if supported else [],
         "default_effort": default_effort,
@@ -208,7 +217,8 @@ def thinking_kwargs(profile: dict, thinking: bool | None, effort: str | None = N
         return {}
     if support.get("mode") == "reasoning_effort":
         if not thinking:
-            return {"reasoning_effort": "none"}
+            # Older Studio clients send false for models whose controls were disabled.
+            return {"reasoning_effort": support["efforts"][0] if support["required"] else "none"}
         chosen = effort if effort is not None else support.get("default_effort")
         if chosen is not None:
             if chosen not in support["efforts"]:

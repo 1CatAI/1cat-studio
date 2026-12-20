@@ -270,3 +270,15 @@ def test_native_catalog_kv_estimates_follow_attention_layout(devices):
     assert estimate(NEMO, "mtp") == (8 * (512 + 136) + 1024 + 136) // 4
     assert estimate(MUSE) == 13 * 2 * 128
     assert estimate(MUSE, "dflash") == estimate(MUSE) + 5 * 2 * 2 * 128 * 2
+
+
+def test_flash_next_companion_dflash2_draft_catalog_wiring():
+    draft = catalog.entry("incoai/Qwen3.8-Flash-Next-DFlash2")
+    assert draft and draft["role"] == "draft"
+    assert len(draft["files"]) == 7
+    assert all(len(f["sha256"]) == 64 and f["bytes"] > 0 for f in draft["files"])
+    for repo in ("RadixArk/Qwen3.8-Flash-Next-NVFP4", "Qwen/Qwen3.8-Flash-Next-FP8"):
+        item = catalog.entry(repo)
+        assert item["draft_repo_id"] == "incoai/Qwen3.8-Flash-Next-DFlash2"
+        assert "dflash" in item["accelerators"]
+        assert item["draft_speculative_config"]["num_speculative_tokens"] == 7

@@ -504,7 +504,9 @@ export function AgentPage() {
 
   const [thinking, setThinking] = useBrowserState<boolean | null>("onecat:agent-thinking:" + (taskId || projectId || "new"), null);
   const [effort, setEffort] = useBrowserState<ThinkingEffort | null>("onecat:agent-thinking-effort:" + (taskId || projectId || "new"), null);
-  const effectiveThinking = activeAgentModel?.thinking?.supported ? thinking ?? task?.thinking ?? true : false;
+  const effectiveThinking = activeAgentModel?.thinking?.supported
+    ? activeAgentModel.thinking.required || (thinking ?? task?.thinking ?? true)
+    : false;
   const selectedEffort = thinkingEffort(activeAgentModel?.thinking, effort || task?.thinking_effort);
 
   const scope = taskId || projectId || "new";

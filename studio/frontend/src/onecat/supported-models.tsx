@@ -214,6 +214,8 @@ export function DeleteModelModal({
 
 const CANONICAL_MODEL_PATTERNS: [RegExp, string][] = [
   [/Qwen4-35B-A3B/i, "Qwen4-35B-A3B"],
+  [/Muse-Glimmer-1\.5-30B/i, "Muse-Glimmer-1.5-30B"],
+  [/Mistral-5-Nano-95B-A7B|NemoChonk-Nano-95B-A7B/i, "NemoChonk-Nano-95B-A7B"],
   [/Qwen3\.8-Flash-Next/i, "Qwen3.8-Flash-Next"],
   [/Qwen3\.8-27B/i, "Qwen3.8-27B"],
   [/Qwen3\.6-35B-A3B/i, "Qwen3.6-35B-A3B"],

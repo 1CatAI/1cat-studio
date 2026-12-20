@@ -1,5 +1,5 @@
 {
-  "total_verified": 47,
+  "total_verified": 48,
   "runnable_count": 43,
   "families": [
     "Qwen4",
@@ -478,7 +478,8 @@
       "repo_id": "Qwen/Qwen3.8-Flash-Next-FP8",
       "quant": "FP8",
       "accelerators": [
-        "mtp"
+        "mtp",
+        "dflash"
       ],
       "vision": false,
       "tools": true,
@@ -493,7 +494,8 @@
       "repo_id": "RadixArk/Qwen3.8-Flash-Next-NVFP4",
       "quant": "NVFP4",
       "accelerators": [
-        "mtp"
+        "mtp",
+        "dflash"
       ],
       "vision": false,
       "tools": true,
