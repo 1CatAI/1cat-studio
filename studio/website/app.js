@@ -1,14 +1,14 @@
 (() => {
   const FALLBACK_RELEASE = {
-    version: "1.0.0-191dfcca09",
-    deb_version: "1.0.0+1797777139.191dfcca09",
-    display_name: "1Cat Studio 1.0.0",
-    headline: "1CatRT 2.0.0 纯 Rust 原生引擎 · 旗舰模型库扩充 · 三协议 API 网关 · 磁盘统一管理 · 浏览器远程 GPU 授权",
-    url: "/releases/onecat-studio_1.0.0+1797777139.191dfcca09_amd64.deb",
-    mirrors: ["http://156.226.174.161:8089/onecat/studio/onecat-studio_1.0.0+1797777139.191dfcca09_amd64.deb"],
-    sha256: "16f615b60f5215a8569fed5c2409dd8e3db529e02405d106036bdffdfdcfe84e",
-    size: 163695488,
-    release_date: "2026-12-20T14:45:00Z",
+    version: "1.0.1-add0c2d9c9",
+    deb_version: "1.0.1+1797782083.add0c2d9c9",
+    display_name: "1Cat Studio 1.0.1",
+    headline: "修复 1.0.0 启动模型 NameError 漏导入 · 修复异常挂载盘扫描报错 · 完整支持 1CatRT 2.0.0 纯 Rust 引擎",
+    url: "/releases/onecat-studio_1.0.1+1797782083.add0c2d9c9_amd64.deb",
+    mirrors: ["http://156.226.174.161:8089/onecat/studio/onecat-studio_1.0.1+1797782083.add0c2d9c9_amd64.deb"],
+    sha256: "561b9694dbfb090226cd27b9d89a8bcf418d32c9ba676442780e56d157aa5f10",
+    size: 163631612,
+    release_date: "2026-12-20T16:00:00Z",
     runtime: {
       name: "1CatRT 2.0.0",
       version: "2.0.0",
@@ -173,7 +173,7 @@
   };
 
   let activeRelease = FALLBACK_RELEASE;
-  let activeDebFilename = "onecat-studio_1.0.0+1797777139.191dfcca09_amd64.deb";
+  let activeDebFilename = "onecat-studio_1.0.1+1797782083.add0c2d9c9_amd64.deb";
   let activeDebHref = "/releases/" + activeDebFilename;
   let activeShowcase = SHOWCASE_ITEMS[0];
   let showcaseDark = true;
@@ -202,7 +202,7 @@
   }
 
   function shortVersion(ver) {
-    if (!ver) return "v1.0.0";
+    if (!ver) return "v1.0.1";
     const core = String(ver).split("-")[0].split("+")[0];
     return core.startsWith("v") ? core : "v" + core;
   }
