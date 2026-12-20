@@ -4207,13 +4207,28 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   background-clip: text;
   color: transparent;
 }
+.oc-ota-chapter[data-accent="mint"] .oc-ota-chapter-cat {
+  background: linear-gradient(120deg, #5eead4, #34d399);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
 .oc-ota-chapter[data-accent="violet"] .oc-ota-chapter-cat {
   background: linear-gradient(120deg, #8b7bff, #c084fc);
   -webkit-background-clip: text;
   background-clip: text;
 }
+.oc-ota-chapter[data-accent="purple"] .oc-ota-chapter-cat {
+  background: linear-gradient(120deg, #a855f7, #ec4899);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
 .oc-ota-chapter[data-accent="cyan"] .oc-ota-chapter-cat {
   background: linear-gradient(120deg, #38bdf8, #60a5fa);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+.oc-ota-chapter[data-accent="sky"] .oc-ota-chapter-cat {
+  background: linear-gradient(120deg, #22d3ee, #2dd4bf);
   -webkit-background-clip: text;
   background-clip: text;
 }
@@ -4226,6 +4241,54 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   background: linear-gradient(120deg, #fb7185, #fb923c);
   -webkit-background-clip: text;
   background-clip: text;
+}
+.oc-ota-chapter-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.oc-ota-chapter-stats > div {
+  padding: 12px 10px;
+  border-radius: 14px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.oc-ota-chapter-stats strong {
+  font-family: var(--font-heading);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--foreground);
+}
+.oc-ota-chapter-stats span {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.oc-ota-chapter-bullets {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 7px;
+}
+.oc-ota-chapter-bullets li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+.oc-ota-chapter-bullets svg {
+  flex: none;
+  color: #34d399;
+}
+@media (max-width: 640px) {
+  .oc-ota-chapter-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .oc-ota-chapter-head h3 {
   margin: 2px 0 0;

@@ -655,62 +655,133 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
             ? "installed"
             : "current";
 
-  const spotlightChapters = [
+  const spotlightChapters: {
+    id: string;
+    accent: string;
+    category: string;
+    title: string;
+    body: string;
+    highlights?: string[];
+    stats?: { value: string; label: string }[];
+    image: string;
+    alt: string;
+  }[] = [
     {
-      id: "v2-engine",
-      accent: "orange",
-      category: t("1CatRT V2 引擎", "1CatRT V2 Engine"),
+      id: "1catrt-v2",
+      accent: "mint",
+      category: t("1CatRT V2 原生引擎", "1CatRT V2 Native Engine"),
       title: t(
-        "纯 Rust 原生推理引擎，告别繁琐 Python 环境",
-        "Pure-Rust native inference engine, zero Python overhead",
+        "26.3 万行纯 Rust + 14.2 万行 SM70 CUDA，彻底重构本地推理底座",
+        "263K lines of Pure Rust + 142K lines of SM70 CUDA 12.8",
       ),
       body: t(
-        "全面升级至原生 1CatRT 2.0.0，内置 SM70 AOT 原生算子；首次加载自动预打包 .1cw 持久化分片，二次启动秒级就绪；支持 FP16 / INT8 / FP8 / TQ4-NC 4-bit 多精度 KV Cache、主机内存 HiCache 与显存一键休眠 / 秒级唤醒。",
-        "Upgraded to native 1CatRT 2.0.0 with built-in SM70 AOT kernels, persistent .1cw auto-packing for fast reloads, FP16/INT8/FP8/TQ4-NC KV codecs, host HiCache, and instant GPU Sleep/Wake.",
+        "1Cat Studio 1.0.0 正式迈入纯 Rust 推理时代。1CatRT 2.0.0 彻底脱离 Python、PyTorch 与复杂虚拟环境，以单可执行文件 + lib1cat_sm70.so 交付，原生支持 Ubuntu 22.04 / 24.04。全部 SM70（Tesla V100）算子采用 AOT 预编译与 PTX 零寄存器溢出审计，免除漫长的 torch.compile 等待，显著降低 CPU 调度延迟与主机内存开销。",
+        "1Cat Studio 1.0.0 enters the pure-Rust era. 1CatRT 2.0.0 eliminates Python, PyTorch, and venv conflicts with a single native binary + lib1cat_sm70.so for Ubuntu 22.04 & 24.04. Hand-tuned AOT SM70 CUDA 12.8 kernels eliminate JIT compilation waits while slashing CPU overhead.",
       ),
+      stats: [
+        { value: "26.3 万行", label: t("Pure Rust 2024", "Pure Rust 2024") },
+        { value: "14.2 万行", label: t("SM70 CUDA 12.8", "SM70 CUDA 12.8") },
+        { value: "0 依赖", label: t("无 Python / PyTorch", "No Python / PyTorch") },
+        { value: "AOT", label: t("免 JIT 原生算子", "Zero-JIT Kernels") },
+      ],
+      image: "/release-notes/1.0.0/1catrt-hero.jpg",
+      alt: t("1CatRT 官方主视觉：26.3 万行 Pure Rust 2024 与 14.2 万行 SM70 CUDA 12.8", "1CatRT official banner"),
+    },
+    {
+      id: "v2-runtime-ops",
+      accent: "orange",
+      category: t("极速冷启 · 显存休眠 · 智能调度", "Fast Reload · Sleep/Wake · LPM"),
+      title: t(
+        ".1cw 持久化预打包秒级启动，显存一键休眠 3 秒唤醒",
+        "Persistent .1cw fast reload, instant GPU Sleep/Wake & LPM caching",
+      ),
+      body: t(
+        "首次加载 Safetensors / GGUF 自动并行预打包为按卡切分的 .1cw 持久化分片（支持实时 GB 进度显示），二次加载直接 mmap 秒级就绪；内置显存休眠（Sleep / Wake）能力，临时腾卡后数秒即可原地唤醒；默认开启最长前缀匹配（LPM）与 FlashStates 混合状态检查点，多轮对话与 Agent 场景显著降低首字延迟。",
+        "First launch auto-packs raw checkpoints into persistent per-rank .1cw shards with live GB progress so subsequent starts mmap in seconds. One-click GPU Sleep/Wake frees VRAM on demand, while LPM + FlashStates prefix caching slashes TTFT in multi-turn and Agent workloads.",
+      ),
+      highlights: [
+        t("透明 .1cw 本地持久化缓存，按分片数自动匹配 TP 并行宽度", "Transparent .1cw local cache with automatic TP width matching"),
+        t("显存一键休眠释放，数秒原地唤醒无需重启引擎", "One-click VRAM Sleep/Wake without restarting the server"),
+        t("支持双开模型独立用卡与外部 V2 进程一键接管", "Concurrent dual-model serving & external V2 process adoption"),
+      ],
       image: "/release-notes/1.0.0/v2-engine.png",
-      alt: t("1CatRT V2 引擎运行状态与显存休眠界面", "1CatRT V2 live engine card with Sleep/Wake and AOT SM70 status"),
+      alt: t("1CatRT V2 引擎运行状态卡片：显存休眠、AOT SM70、MTP·3 与前缀缓存", "1CatRT V2 live service hero card"),
+    },
+    {
+      id: "v2-kv-spec",
+      accent: "violet",
+      category: t("多精度 KV · HiCache · 投机加速", "KV Codecs · HiCache · Speculation"),
+      title: t(
+        "FP16 到 4-bit 全谱 KV 编码 + 原生动态 MTP / DFlash2 / DSpark",
+        "Full FP16-to-4-bit KV codecs + native dynamic speculative decoding",
+      ),
+      body: t(
+        "面向超长上下文与高并发全面开放 1CatRT V2 调优能力：支持 FP16（无损）、INT8（2× 容量）、FP8 E4M3、TQ4-NC（4-bit 极致容量）与 NVFP4 五档 KV Cache 编码，可叠加 L2 主机内存 HiCache 与最高 64 路并发；原生集成动态投机解码（MTP·3 / DFlash2 / DSpark7），单卡/多卡吞吐实现跨越式提升。",
+        "Unlocks full 1CatRT V2 tuning: FP16, INT8, FP8 E4M3, TQ4-NC (4-bit), and NVFP4 KV codecs, optional L2 pinned-RAM HiCache, up to 64 concurrent sequences, and native dynamic speculative decoding (MTP-3, DFlash2, DSpark7).",
+      ),
+      highlights: [
+        t("自动调优（AUTO）按显存自动分配最优上下文与并发", "Auto-tune automatically resolves VRAM-optimal context & concurrency"),
+        t("支持 .1cw 内置 DFlash2 草稿识别与同精度本地草稿自动关联", "Built-in .1cw DFlash2 detection & precision-matched draft auto-linking"),
+        t("支持 256K / 512K / 1M 上下文预设与多模态视觉塔按需省显存开关", "256K/512K/1M context presets & on-demand multimodal vision toggle"),
+      ],
+      image: "/release-notes/1.0.0/v2-profile-tuning.png",
+      alt: t("1CatRT V2 模型运行预设面板：自动调优、1M 上下文、64 并发与 MTP 加速", "1CatRT V2 profile tuning modal"),
     },
     {
       id: "flagship-models",
-      accent: "violet",
+      accent: "purple",
       category: t("旗舰新模型库", "Flagship Model Library"),
       title: t(
         "Mistral 5 · NemoChonk 与 Muse-Glimmer 1.5 原生入库",
-        "NemoChonk (Mistral 5) & Muse-Glimmer 1.5 built-in",
+        "Mistral 5 NemoChonk & Muse-Glimmer 1.5 built-in",
       ),
       body: t(
-        "新增 NemoChonk-Nano-95B-A7B-Preview (MXFP4)，支持 1M 上下文、Pixtral 图像理解、MTP·3 加速及三档思考强度控制；新增 Muse-Glimmer-1.5-30B (BF16 / NVFP4) 与配套 DFlash2 草稿，2×V100 解码突破 140+ tok/s，同步加入 Flash-Next DFlash2 草稿。",
-        "Added NemoChonk-Nano-95B-A7B-Preview (MXFP4, 1M context, vision, MTP-3, 3-tier reasoning effort) and Muse-Glimmer-1.5-30B (BF16/NVFP4) with DFlash2 reaching 140+ tok/s on 2×V100, plus Flash-Next DFlash2 draft.",
+        "模型库新增两大重磅 1CatRT 原生旗舰家族：Mistral 5 架构的 NemoChonk-Nano-95B-A7B-Preview（MXFP4，支持 1M 上下文、Pixtral 图像理解、工具调用、MTP·3 与 low/high/max 三档推理思考强度）；以及 Muse-Glimmer-1.5-30B（BF16 / NVFP4，支持强制思考控制与 DFlash2 140+ tok/s 极速解码）。同步收录 Flash-Next DFlash2 草稿。",
+        "Adds two flagship 1CatRT-native families: NemoChonk-Nano-95B-A7B-Preview (MXFP4, 1M context, Pixtral vision, tool calling, MTP-3, 3-tier reasoning effort) and Muse-Glimmer-1.5-30B (BF16/NVFP4, required thinking controls, 140+ tok/s DFlash2), plus Flash-Next DFlash2 draft.",
       ),
       image: "/release-notes/1.0.0/flagship-models.png",
-      alt: t("模型库 Mistral 5 与 Muse-Glimmer 卡片展示", "Model library Mistral 5 and Muse-Glimmer showcase"),
+      alt: t("模型库 12 分类与 Mistral 5 NemoChonk 卡片展示", "Model library with Mistral 5 and Muse-Glimmer categories"),
     },
     {
-      id: "multi-protocol",
+      id: "api-gateway",
       accent: "cyan",
-      category: t("多协议统一接入", "Multi-Protocol Gateway"),
+      category: t("多协议统一网关 · LoRA 热加载", "Multi-Protocol Gateway & LoRA"),
       title: t(
-        "一套端点直通 OpenAI、Responses 与 Anthropic",
-        "One endpoint for OpenAI, Responses & Anthropic",
+        "一套端点原生兼容 OpenAI、Responses 与 Anthropic",
+        "One endpoint for OpenAI, Responses & Anthropic (Claude Code ready)",
       ),
       body: t(
-        "原生代理 /v1/chat/completions、/v1/responses、/v1/messages（支持 x-api-key 直连 Claude Code）与 /v1/embeddings；统一采集三协议前缀缓存命中率与实时输出吞吐（tok/s），并支持 LoRA 热加载与按名路由。",
-        "Natively proxies Chat, Responses, Anthropic Messages (Claude Code ready with x-api-key), and Embeddings with unified prompt-cache & tok/s telemetry plus live LoRA hot-loading.",
+        "无需额外中转层，Studio 同一地址同时提供 /v1/chat/completions、/v1/responses、/v1/messages（原生支持 x-api-key 直连 Claude Code / Cursor / Codex）与 /v1/embeddings；内置一键客户端配置复制、运行时 LoRA 适配器热加载与按名路由，并新增 3000s 长思考请求超时保护。",
+        "Zero external proxies needed: serves Chat, Responses, Anthropic Messages (x-api-key ready for Claude Code, Cursor & Codex), and Embeddings from one URL, with copy-ready snippets, live LoRA hot-loading/routing, and 3000s long-reasoning timeouts.",
+      ),
+      image: "/release-notes/1.0.0/api-gateway.png",
+      alt: t("服务页多端一键接入配置（Claude Code / dsh / Cursor / Python / cURL）", "Multi-protocol client quick-connect panel"),
+    },
+    {
+      id: "telemetry-insights",
+      accent: "sky",
+      category: t("全协议吞吐与缓存洞察", "Unified Telemetry & Cache Insights"),
+      title: t(
+        "三协议实时计量，真实解码速度与前缀缓存命中一目了然",
+        "Unified throughput & prompt-cache analytics across all protocols",
+      ),
+      body: t(
+        "无论通过内置聊天、Agent、OpenAI API 还是 Anthropic Claude Code 发起请求，均实时统计总吞吐量、平均解码速度（tok/s）、前缀缓存命中率与请求成功率，并以分时段柱状图直观呈现，方便对比不同模型、KV 精度与投机加速策略的实际收益。",
+        "Tracks tokens, live decode tok/s, prompt-cache hit ratios, and success rates uniformly across Chat, Agent, OpenAI, Responses, and Anthropic traffic with time-bucketed breakdowns.",
       ),
       image: "/release-notes/1.0.0/multi-protocol.png",
-      alt: t("Token 吞吐与前缀缓存命中洞察界面", "Token throughput and prefix cache hit insights"),
+      alt: t("Token 吞吐与前缀缓存命中洞察看板", "Token throughput and prefix cache hit dashboard"),
     },
     {
       id: "storage-disks",
       accent: "emerald",
       category: t("存储盘智能管理", "Unified Storage Manager"),
       title: t(
-        "自动识别系统硬盘，模型与缓存一盘搞定",
-        "Auto-detect disks, keep models & cache on one drive",
+        "自动识别本机硬盘，模型下载与 .1cw 缓存一盘搞定",
+        "Auto-detect disks, keep models & .1cw cache on one drive",
       ),
       body: t(
-        "设置页自动扫描本机 NVMe、数据盘、系统盘与 NFS 网络存储，实时展示容量并推荐最大可用本地盘；一键将模型下载目录、1CatRT .1cw 预打包缓存及 ModelScope 临时缓存统一切换到大容量盘，彻底告别系统盘空间不足。",
+        "设置页自动扫描系统已挂载的 NVMe、本地数据盘、系统盘与 NFS 网络存储，实时展示容量使用率与读写权限并智能推荐最大本地盘；一键即可将模型下载目录、1CatRT .1cw 预打包缓存与 ModelScope 下载临时缓存统一切换到大容量盘，彻底告别系统盘爆满。",
         "Automatically detects mounted NVMe, data disks, system root, and NFS shares, recommends the largest writable local drive, and unifies model downloads, .1cw pack cache, and ModelScope temp cache in one click.",
       ),
       image: "/release-notes/1.0.0/storage-disks.png",
@@ -721,12 +792,12 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
       accent: "coral",
       category: t("远程一键授权", "Remote Browser Authorization"),
       title: t(
-        "浏览器内直接完成 GPU 控制授权，无需 SSH",
-        "Authorize GPU power controls right in the browser",
+        "浏览器内直接完成 GPU 控制授权，无需 SSH 登录服务器",
+        "Authorize GPU power controls directly inside the browser",
       ),
       body: t(
-        "远程通过浏览器访问服务器时，点击「授权并启用」直接弹出安全 sudo 密码窗口即可一次性完成 GPU 功耗/锁频授权（支持切换管理员账号，密码仅通过内存管道直传本机 sudo，绝不存盘、不落日志）。",
-        "Remote browser operators can authorize GPU power/clock controls via an in-browser sudo dialog without SSH; credentials pass strictly over a one-shot stdin pipe and are never stored or logged.",
+        "面向远程浏览器运维场景，点击「授权并启用」直接弹出安全 sudo 密码窗口即可一次性完成受限 GPU 控制助手安装，解锁省电 / 均衡 / 性能三档功耗策略；自动识别当前服务账号并支持切换管理员用户名，密码仅走内存管道直传本机 sudo，绝不落盘、不写日志。",
+        "Remote operators can authorize bounded GPU power/clock controls via an in-browser sudo dialog without SSH; credentials pass strictly over a one-shot stdin pipe and are never stored or logged.",
       ),
       image: "/release-notes/1.0.0/browser-sudo-auth.png",
       alt: t("浏览器内服务器管理员 sudo 授权弹窗", "In-browser sudo authorization modal for GPU controls"),
@@ -738,59 +809,51 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
     items: { badge: "new" | "opt" | "fix"; label: string; text: string }[];
   }[] = [
     {
-      heading: t("推理引擎与模型库", "Inference Engine & Model Library"),
+      heading: t("1CatRT V2 深度适配与内核特性", "1CatRT V2 Engine Integration"),
       items: [
         {
           badge: "new",
           label: t("新增", "NEW"),
           text: t(
-            "自动扫描导入本机 onecat 二进制并支持接管外部已运行 V2 进程；自动按 .1cw 分片数匹配 TP 宽度。",
-            "Auto-discovers local onecat binaries, adopts running V2 processes, and auto-matches TP width to .1cw shard count.",
+            "自动发现本机 onecat 二进制、执行 `onecat doctor --json` 与 `onecat plan --json` 预检，并支持接管外部运行中的 V2 进程。",
+            "Auto-discovers local onecat binaries, runs doctor/plan preflight checks, and adopts external running V2 processes.",
           ),
         },
         {
           badge: "new",
           label: t("新增", "NEW"),
           text: t(
-            "支持 3000s 长思考超时保护、Compact Prefill Lane 与 LPM 调度策略透传，首次 .1cw 打包实时显示写入进度并避免卡顿误报。",
-            "Adds 3000s long-reasoning timeouts, Compact Prefill Lane, LPM scheduling, and live .1cw pack byte progress without false stall warnings.",
+            "完整透传 Compact Prefill Lane、LPM 调度、FlashStates 混合状态检查点与思考 Token 预算（thinking_token_budget）。",
+            "Exposes Compact Prefill Lane, LPM scheduling, FlashStates checkpoints, and thinking_token_budget controls.",
+          ),
+        },
+        {
+          badge: "new",
+          label: t("新增", "NEW"),
+          text: t(
+            "首次 .1cw 预打包期间实时监控分片写入字节数并展示真实 GB 进度，避免大权重打包触发卡顿误报或超时中止。",
+            "Monitors live .1cw shard write bytes during first-load auto-packing to display real GB progress and prevent false stall aborts.",
           ),
         },
         {
           badge: "opt",
           label: t("优化", "OPT"),
           text: t(
-            "V2 自动配置默认显存上限提升至 90%，本地导入的 Muse-Glimmer 按精度自动关联 -assistant 草稿。",
-            "V2 auto-profiles now default to 0.90 GPU memory utilization and auto-link precision-matched local Muse-Glimmer drafts.",
-          ),
-        },
-        {
-          badge: "fix",
-          label: t("修复", "FIX"),
-          text: t(
-            "修复 .1cw 内置 DFlash2 锁定保存按钮、运行时统计污染配置库、BF16/ModelOpt 量化误标及草稿与 .1cw 撞名问题。",
-            "Fixed bundled .1cw DFlash2 locking Save/Reload, telemetry polluting speculative_config, BF16/ModelOpt quantization labels, and draft/.1cw naming collisions.",
-          ),
-        },
-        {
-          badge: "fix",
-          label: t("修复", "FIX"),
-          text: t(
-            "修复未下载或 V1 专属模型误选 V2 环境、本地模型展示无效加速项，以及 V2 非 2 的幂显卡数未即时拦截的问题。",
-            "Fixed runtime compatibility checks for V1-only models, tightened local V2 accelerators, and added instant validation for non-power-of-two GPU counts.",
+            "V2 自动配置默认显存上限提升至 90%；兼容旧版 Python 1Cat-vLLM (1.x) 并存与按模型架构自动校验运行环境兼容性。",
+            "Raises V2 auto-profile VRAM utilization default to 90% while preserving side-by-side Python 1Cat-vLLM (1.x) compatibility checks.",
           ),
         },
       ],
     },
     {
-      heading: t("下载、日志与界面体验", "Downloads, Logs & UI Polish"),
+      heading: t("模型库与下载链路加固", "Model Library & Download Resilience"),
       items: [
         {
           badge: "new",
           label: t("新增", "NEW"),
           text: t(
-            "运行环境下载升级为 64KB 细粒度分块与 25s 停滞/龟速自动熔断，断流无缝切换香港 / 德国 / 镜像节点断点续传。",
-            "Upgraded runtime downloads with 64KB chunks and 25s stall/slow-speed circuit breaking across multi-mirror fallbacks.",
+            "运行环境下载升级为 64KB 细粒度分块与 25s 停滞/龟速自动熔断，断流自动切换香港 / 德国 / 镜像节点断点续传。",
+            "Upgrades runtime downloads with 64KB chunks and 25s stall/slow-speed circuit breaking across multi-mirror fallbacks.",
           ),
         },
         {
@@ -798,15 +861,44 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
           label: t("修复", "FIX"),
           text: t(
             "修复运行环境下载卡死时点「取消安装」无响应的问题（补齐 install_runtime 强杀白名单）。",
-            "Fixed unresponsive runtime install cancellation by adding install_runtime to the worker SIGKILL grace list.",
+            "Fixes unresponsive runtime install cancellation by adding install_runtime to the worker SIGKILL grace list.",
           ),
         },
         {
           badge: "fix",
           label: t("修复", "FIX"),
           text: t(
-            "修复 V2 引擎日志弹窗残留 ANSI 颜色乱码、服务页已停止状态按钮与「重试启动」图标错位、缓存盘满引导及弹窗重复标题等 14 项实机体验细节。",
-            "Fixed raw ANSI escape codes in engine logs, stopped-state Service actions, Retry icon layout, disk-full guidance, and duplicate modal titles.",
+            "修复 BF16 / ModelOpt 权重误标 UNKNOWN / MODELOPT、.1cw 打包目录与 -assistant 草稿撞名，以及本地导入 Muse-Glimmer 未自动关联草稿的问题。",
+            "Fixes BF16/ModelOpt quantization detection, .1cw pack & -assistant draft naming collisions, and local Muse-Glimmer draft auto-linking.",
+          ),
+        },
+      ],
+    },
+    {
+      heading: t("稳定性与 14 项实机体验打磨", "Stability & 14 Live-Audited Polish Fixes"),
+      items: [
+        {
+          badge: "fix",
+          label: t("修复", "FIX"),
+          text: t(
+            "修复 .1cw 内置 DFlash2 锁定保存按钮、运行时统计字段（rounds_by_k 等）污染配置库、V2 非 2 的幂显卡数未即时拦截的问题。",
+            "Fixes bundled .1cw DFlash2 locking Save/Reload, telemetry polluting speculative_config, and non-power-of-two V2 GPU count validation.",
+          ),
+        },
+        {
+          badge: "fix",
+          label: t("修复", "FIX"),
+          text: t(
+            "修复 V2 引擎日志弹窗残留 ANSI 颜色转义乱码、缓存盘空间不足缺少一键跳转引导、服务页已停止状态与「重试启动」按钮图标错位。",
+            "Fixes raw ANSI codes in engine logs, adds one-click disk-full Settings guidance, and fixes stopped-state & Retry button icon alignment.",
+          ),
+        },
+        {
+          badge: "opt",
+          label: t("优化", "OPT"),
+          text: t(
+            "全站统一 1CatRT 品牌标识与 DFlash2 / AOT SM70 文案，移除卡片重复体积显示与弹窗重复无障碍标题，补齐操作按钮胶囊徽章样式。",
+            "Unifies 1CatRT branding, DFlash2/AOT SM70 badges, removes duplicate card sizes and modal titles, and refines pill badge styling.",
           ),
         },
       ],
@@ -1361,6 +1453,26 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                       loading={idx === 0 ? "eager" : "lazy"}
                     />
                   </div>
+                  {chapter.stats && (
+                    <div className="oc-ota-chapter-stats">
+                      {chapter.stats.map((s) => (
+                        <div key={s.label}>
+                          <strong>{s.value}</strong>
+                          <span>{s.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {chapter.highlights && (
+                    <ul className="oc-ota-chapter-bullets">
+                      {chapter.highlights.map((line) => (
+                        <li key={line}>
+                          <Check size={13} aria-hidden="true" />
+                          <span>{line}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </motion.article>
               ))}
 
