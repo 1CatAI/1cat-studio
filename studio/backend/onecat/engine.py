@@ -13,13 +13,14 @@ import shlex
 import signal
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import httpx
 import psutil
 
-from . import db
+from . import db, native_rt
 from .config import state_root
 from .jobs import Cancelled, Job, same_process
 from .runtime_environment import runtime_environment
@@ -55,10 +56,9 @@ def identity(profile: dict) -> str:
         for p in sorted(path.glob("*"))
         if p.is_file() and p.suffix in {".json", ".safetensors", ".bin"}
     ]
-    if (path / "config.json").is_file():
-        values["model_config_sha256"] = hashlib.sha256(
-            (path / "config.json").read_bytes()
-        ).hexdigest()
+    config = native_rt.config_path(path)
+    if config.is_file():
+        values["model_config_sha256"] = hashlib.sha256(config.read_bytes()).hexdigest()
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
@@ -1105,6 +1105,8 @@ def _runtime_supports_ple_offload(runtime: dict, flags) -> bool:
 
 def build_argv(profile: dict, runtime: dict, port: int, api_key: str | None) -> list[str]:
     p = Profile.model_validate(profile)
+    if native_rt.is_native(runtime):
+        return native_rt.serve_args(p, runtime, port, api_key)
     capabilities = runtime.get("capabilities", {})
     bridge = capabilities.get("studio_bridge") or {}
     flags = capabilities.get("serve_flags")
@@ -1401,9 +1403,12 @@ def validate_profile(profile: dict) -> tuple[dict, dict]:
     if not runtime or not runtime.get("validated"):
         raise ValueError("Import or install a validated runtime first")
     path = Path(p["model_path"]).expanduser().resolve()
-    if not (path / "config.json").is_file():
-        raise ValueError("Model directory must contain config.json")
-    json.loads((path / "config.json").read_text())
+    config = native_rt.config_path(path)
+    if not config.is_file():
+        raise ValueError("Model directory must contain config.json or Mistral 5 params.json + tekken.json")
+    metadata = native_rt.read_config(config)
+    if (metadata.get("model_type") in native_rt.MODEL_TYPES) != native_rt.is_native(runtime):
+        raise ValueError("Choose a compatible runtime. NemoChonk and Muse-Glimmer require 1CatRT.")
     if not (list(path.glob("*.safetensors")) or list(path.glob("*.bin"))):
         raise ValueError("Model weights are not present; finish the download first")
     if not p["gpu_uuids"]:
@@ -1412,6 +1417,9 @@ def validate_profile(profile: dict) -> tuple[dict, dict]:
 
     validate_features(p)
     p["model_path"] = str(path)
+    if native_rt.is_native(runtime):
+        # Reject incompatible options before stopping another model on the same GPUs.
+        build_argv(p, runtime, 8000, None)
     return p, runtime
 
 
@@ -1463,7 +1471,7 @@ def launch(command: list[str], runtime: dict, profile: dict, logfile: Path) -> d
                 "--property=KillSignal=SIGINT",
                 "--property=StandardOutput=append:" + str(logfile),
                 "--property=StandardError=append:" + str(logfile),
-                runtime["python_path"],
+                sys.executable if native_rt.is_native(runtime) else runtime["python_path"],
                 str(script),
             ],
             check=True,

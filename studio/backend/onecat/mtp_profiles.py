@@ -7,7 +7,7 @@ from pathlib import Path
 
 from packaging.version import Version
 
-from . import db
+from . import db, native_rt
 from .activation import _runtime_version
 
 
@@ -24,12 +24,30 @@ def _weight_layout(path, size, mtime_ns):
             if not 0 < length <= min(size - 8, 32 * 1024 * 1024):
                 return (), False
             weights = {name: path.name for name in json.loads(stream.read(length))}
+    if path.name == "consolidated.safetensors.index.json":
+        heads = {shard for name, shard in weights.items() if name.startswith("mtp_layers.")}
+        return tuple(heads), any(name.startswith("layers.0.") for name in weights)
     heads = {shard for name, shard in weights.items() if name.startswith(("mtp.", "model.mtp."))}
     body = any(".layers.0." in name and "mtp." not in name for name in weights)
     return tuple(heads), body
 
 
 def family_mtp(runtime, path, repo=None):
+    if native_rt.is_native(runtime):
+        folder = Path(path).expanduser()
+        try:
+            if not runtime.get("validated") or native_rt.config_path(folder).name != "params.json":
+                return None
+            config = native_rt.read_config(folder / "params.json")
+            index = folder / "consolidated.safetensors.index.json"
+            stat = index.stat()
+            shards, body = _weight_layout(index, stat.st_size, stat.st_mtime_ns)
+            if (body and shards and config.get("mtp", {}).get("depth") == 3
+                    and all(Path(s).name == s and (folder / s).is_file() for s in shards)):
+                return {"method": "mtp", "num_speculative_tokens": 3}
+        except (OSError, KeyError, TypeError, ValueError, AttributeError):
+            pass
+        return None
     distributions = (runtime.get("capabilities") or {}).get("distributions") or {}
     if distributions and "1cat-vllm" not in distributions:
         return None

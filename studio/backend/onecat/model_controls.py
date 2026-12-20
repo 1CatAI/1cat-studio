@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import db
+from . import db, native_rt
 
 
 @lru_cache(maxsize=64)
@@ -157,6 +157,11 @@ _QWEN_SAMPLING_MODEL_TYPES = {
 
 def recommended_sampling(profile: dict) -> dict | None:
     """The model card's sampling per thinking mode, or None when it is unknown."""
+    from .catalog import entry
+
+    sampling = (entry(profile.get("catalog_id")) or {}).get("sampling")
+    if sampling:
+        return {"thinking": dict(sampling), "instruct": dict(sampling)}
     args = [str(a) for a in profile.get("extra_args") or []]
     parser = next((v.split("=", 1)[1] for v in args if v.startswith("--reasoning-parser=")), None)
     if parser is None and "--reasoning-parser" in args[:-1]:
@@ -292,7 +297,7 @@ def choices(agent: bool = False) -> dict:
         )
         reason = None
         can_default = False
-        if not path.is_dir() or not (path / "config.json").is_file():
+        if not path.is_dir() or not native_rt.config_path(path).is_file():
             reason = "模型文件已移动或不完整 / Model files are missing or incomplete"
             matching = []
         elif not matching:
@@ -320,7 +325,14 @@ def choices(agent: bool = False) -> dict:
                     )
                     for r in db.all_records("runtimes")
                 )
-                if not agent and has_zero_env and gpu.snapshot().get("gpus"):
+                native_model = model.get("model_type") in native_rt.MODEL_TYPES
+                if native_model:
+                    can_default = any(
+                        r.get("validated") and native_rt.is_native(r) for r in db.all_records("runtimes")
+                    ) and bool(gpu.snapshot().get("gpus"))
+                    if not can_default:
+                        reason = "需要 1CatRT 和可用显卡 / Requires 1CatRT and available GPUs"
+                elif not agent and has_zero_env and gpu.snapshot().get("gpus"):
                     can_default = True
                 else:
                     reason = "缺少适配此模型的启动配置 / No compatible launch recipe for this model"

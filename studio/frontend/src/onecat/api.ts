@@ -537,6 +537,7 @@ export type Runtime = {
   validated: boolean;
   managed?: boolean;
   capabilities?: {
+    distribution_version?: string;
     python_version: string;
     vllm_version: string;
     torch_version: string;

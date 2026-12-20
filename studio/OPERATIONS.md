@@ -27,6 +27,20 @@ journalctl --user -u onecat-studio.service -n 100
 
 ## 推理环境与模型
 
+### NemoChonk 和 Muse-Glimmer
+
+在「运行环境 → 已有环境」中填写已安装的 1CatRT `onecat` 可执行文件的绝对路径。
+使用含 [NemoChonk 工具调用修复](https://github.com/1CatAI/1CatRT/pull/1967) 和
+[Muse-Glimmer 支持](https://github.com/1CatAI/1CatRT/pull/1954) 的构建。
+导入时 Studio 检查版本和 `serve` 参数，具体模型能否启动取决于该构建和显存。
+旧版 Python 环境仍可下载这些权重。首次启动还需为 1CatRT 的权重缓存预留磁盘空间。
+
+- NemoChonk Nano 95B-A7B Preview 使用官方 MXFP4 权重、`params.json` 和 `tekken.json`，支持图片和内置 MTP3。
+- Muse-Glimmer 1.5 30B 的 NVFP4 和 BF16 版使用文本推理。需要 DFlash2 时，在模型配置中下载对应精度的 assistant 并启用加速。
+- 推荐预设采用 128K 上下文。模型的 1M 上限不代表当前机器的可用容量。
+
+### 其他运行环境
+
 安装引导支持四条路径：
 
 1. 选择安装 1Cat-vLLM 1.5.0 或 1.3.0 SM70 wheel，校验 SHA256；使用独立 Python 3.12、Torch 2.10 / CUDA 12.8 环境。首次至少预留 20 GiB，不包含模型。
