@@ -175,6 +175,7 @@ def test_resuming_wrong_range_does_not_destroy_valid_partial(state, monkeypatch)
 
 
 def test_conflicting_digest_and_checksum_file_blocks_only_that_release(monkeypatch):
+    monkeypatch.setenv("ONECAT_RUNTIME_CATALOG_URL", "")
     bad = published("1.6.0", companion=True)
     bad["assets"][1]["digest"] = None
     good = published("1.5.0")
@@ -198,6 +199,7 @@ def test_conflicting_digest_and_checksum_file_blocks_only_that_release(monkeypat
 
 
 def test_one_unreadable_checksum_file_does_not_hide_other_releases(monkeypatch):
+    monkeypatch.setenv("ONECAT_RUNTIME_CATALOG_URL", "")
     bad, good = published("1.6.0"), published("1.5.0")
     monkeypatch.setattr(releases, "github_page", lambda page: [bad, good])
 

@@ -33,26 +33,33 @@ def _weight_layout(path, size, mtime_ns):
 
 
 def family_mtp(runtime, path, repo=None):
-    if native_rt.is_native(runtime):
+    is_native = native_rt.is_native(runtime)
+    if is_native:
         folder = Path(path).expanduser()
         try:
-            if not runtime.get("validated") or native_rt.config_path(folder).name != "params.json":
+            if not runtime.get("validated"):
                 return None
-            config = native_rt.read_config(folder / "params.json")
-            index = folder / "consolidated.safetensors.index.json"
-            stat = index.stat()
-            shards, body = _weight_layout(index, stat.st_size, stat.st_mtime_ns)
-            if (body and shards and config.get("mtp", {}).get("depth") == 3
-                    and all(Path(s).name == s and (folder / s).is_file() for s in shards)):
-                return {"method": "mtp", "num_speculative_tokens": 3}
+            if native_rt.config_path(folder).name == "params.json":
+                config = native_rt.read_config(folder / "params.json")
+                index = folder / "consolidated.safetensors.index.json"
+                stat = index.stat()
+                shards, body = _weight_layout(index, stat.st_size, stat.st_mtime_ns)
+                if (
+                    body
+                    and shards
+                    and config.get("mtp", {}).get("depth") == 3
+                    and all(Path(s).name == s and (folder / s).is_file() for s in shards)
+                ):
+                    return {"method": "mtp", "num_speculative_tokens": 3}
+                return None
         except (OSError, KeyError, TypeError, ValueError, AttributeError):
-            pass
-        return None
-    distributions = (runtime.get("capabilities") or {}).get("distributions") or {}
-    if distributions and "1cat-vllm" not in distributions:
-        return None
-    if not runtime.get("validated") or _runtime_version(runtime) < Version("1.5.4"):
-        return None
+            return None
+    else:
+        distributions = (runtime.get("capabilities") or {}).get("distributions") or {}
+        if distributions and "1cat-vllm" not in distributions:
+            return None
+        if not runtime.get("validated") or _runtime_version(runtime) < Version("1.5.4"):
+            return None
     folder = Path(path).expanduser()
     try:
         config = json.loads((folder / "config.json").read_bytes())
@@ -101,6 +108,8 @@ def family_mtp(runtime, path, repo=None):
             return None
     except (OSError, KeyError, TypeError, ValueError, AttributeError):
         return None
+    if is_native:
+        return {"method": "mtp", "num_speculative_tokens": 5 if flash else 4, "dynamic": True}
     if flash:
         return {"method": "mtp", "num_speculative_tokens": 5, "draft_sample_method": "greedy",
                 "sampling_policy": {"adaptive_mtp": "on", "adaptive_mtp_min_k": 2}}

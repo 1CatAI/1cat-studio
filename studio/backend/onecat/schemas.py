@@ -14,6 +14,7 @@ class StrictModel(BaseModel):
 
 class StudioSettings(StrictModel):
     model_directory: str = Field(min_length=1)
+    pack_cache_directory: str = ""
     modelscope_endpoint: str
     idle_unload_minutes: int = Field(ge=0, le=1440, strict=True)
     restore_model_on_boot: bool = Field(default=False, strict=True)
@@ -32,6 +33,13 @@ class StudioSettings(StrictModel):
         if not value.strip() or "\x00" in value:
             raise ValueError("Enter a model directory")
         return value
+
+    @field_validator("pack_cache_directory")
+    @classmethod
+    def valid_pack_cache_directory(cls, value):
+        if "\x00" in value:
+            raise ValueError("Invalid pack cache directory")
+        return value.strip()
 
     @field_validator("modelscope_endpoint")
     @classmethod
@@ -83,14 +91,31 @@ class Profile(StrictModel):
     dtype: Literal["half", "bfloat16", "auto"] = "half"
     quantization: str | None = None
     kv_cache_dtype: str = "auto"
-    max_model_len: int = Field(default=32768, ge=512, le=2097152)
+    max_model_len: int | None = Field(default=32768, ge=512, le=2097152)
     max_num_batched_tokens: int = Field(default=4096, ge=256, le=2097152)
-    max_num_seqs: int = Field(default=DEFAULT_MAX_NUM_SEQS, ge=1, le=4096)
+    max_num_seqs: int | None = Field(default=DEFAULT_MAX_NUM_SEQS, ge=1, le=4096)
     gpu_memory_utilization: float = Field(default=0.8, ge=0.1, le=0.98)
     attention_backend: str | None = None
     enforce_eager: bool = False
     enable_prefix_caching: bool = True
     ple_offload: Literal["auto", "ram", "disk"] = "auto"
+    hicache_gb: float = Field(default=0.0, ge=0.0, le=1024.0)
+    default_greedy: bool = False
+    default_chat_template_kwargs: dict | None = None
+    default_max_tokens: int | None = Field(default=None, ge=1, le=2097152)
+    request_timeout_s: int | None = Field(default=None, ge=10, le=7200)
+    max_queue_depth: int | None = Field(default=None, ge=1, le=4096)
+    max_body_mb: int | None = Field(default=None, ge=1, le=1024)
+    pack_dir: str | None = None
+    embed_from: str | None = None
+    lora_adapters: list[str] = Field(default_factory=list)
+    compact_prefill_lane: bool = False
+    schedule_policy: Literal["lpm", "fcfs"] | None = None
+    radix_eviction_policy: Literal["state_cost", "lru"] | None = None
+    hybrid_checkpoints_level: Literal["minimal", "fork_endpoint", "chunked"] | None = None
+    prefix_state_vram_ratio: float | None = Field(default=None, ge=0.05, le=0.55)
+    allowed_local_media_path: list[str] = Field(default_factory=list)
+    allow_private_media_urls: bool = False
     speculative_config: dict | None = None
     auto_profile: bool = False
     extra_args: list[str] = Field(default_factory=list)
@@ -159,6 +184,37 @@ class Profile(StrictModel):
             "--mm-processor-kwargs",
             "--ssl-keyfile",
             "--ssl-certfile",
+            # Native 1Cat-vLLM / 1CatRT V2 managed flags
+            "--served-name",
+            "--tp",
+            "--kv-codec",
+            "--max-context",
+            "--max-concurrency",
+            "--prefill-chunk",
+            "--gpu-memory-util",
+            "--dflash2-dir",
+            "--dspark-dir",
+            "--embed-from",
+            "--mtp-steps",
+            "--no-spec-dynamic",
+            "--no-cudagraph",
+            "--hicache-gb",
+            "--pack-dir",
+            "--cache-dir",
+            "--default-greedy",
+            "--default-chat-template-kwargs",
+            "--default-max-tokens",
+            "--request-timeout-s",
+            "--max-queue-depth",
+            "--max-body-mb",
+            "--lora",
+            "--compact-prefill-lane",
+            "--schedule-policy",
+            "--radix-eviction-policy",
+            "--hybrid-checkpoints-level",
+            "--prefix-state-vram-ratio",
+            "--allowed-local-media-path",
+            "--allow-private-media-urls",
         }
         if any("\x00" in v or v.split("=", 1)[0] in owned for v in values):
             raise ValueError("Extra arguments cannot override managed fields")
@@ -185,7 +241,7 @@ class Profile(StrictModel):
             isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
         ):
             raise ValueError("Output token limit must be automatic (null) or a positive integer")
-        if self.tool_calling and not self.tool_parser:
+        if self.tool_calling and self.tool_parser not in (None, "", "auto") and not str(self.tool_parser).strip():
             raise ValueError("Choose a verified tool parser")
         return self
 

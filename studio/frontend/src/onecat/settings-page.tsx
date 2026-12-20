@@ -4,9 +4,11 @@ import { Link } from "@tanstack/react-router";
 import {
   Check,
   Download,
+  HardDrive,
   Monitor,
   Moon,
   PackageOpen,
+  RefreshCw,
   FileDown,
   Sparkles,
   Sun,
@@ -15,6 +17,7 @@ import {
 import { Segments } from "./motion";
 import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
+import { Progress } from "@/onecat/ui";
 import { Switch } from "@/onecat/ui";
 import { GPUControls } from "./gpu-controls";
 import { DiagnosticModeSection } from "./diagnostic-mode";
@@ -30,6 +33,7 @@ import {
   type Runtime,
   type Engine,
   type GPU,
+  type StorageOverview,
 } from "./api";
 import {
   Page,
@@ -78,6 +82,21 @@ export function SettingsPage() {
   const t = useText();
   const { data, error, refresh } = useQuery<Settings>("/api/settings");
   const { data: runtimes, refresh: refreshRuntimes } = useQuery<{ items: Runtime[] }>("/api/runtimes");
+  const { data: storage, refresh: refreshStorage } = useQuery<StorageOverview>("/api/storage/disks");
+  const { data: packCache, refresh: refreshPackCache } = useQuery<{
+    cache_dir: string;
+    total_bytes: number;
+    items: {
+      id: string;
+      path: string;
+      rank_files: number;
+      bytes: number;
+      model_path?: string | null;
+      architecture?: string | null;
+      tp?: number;
+      modified_at?: number;
+    }[];
+  }>("/api/cache/packs");
   const { data: engine } = useQuery<Engine>("/api/inference/status");
   const [deleteTarget, setDeleteTarget] = useState<Runtime | null>(null);
   const { data: updateInfo } = useQuery<{
@@ -281,8 +300,9 @@ export function SettingsPage() {
                   )}
                 </strong>
                 <p className="oc-muted">
-                  vLLM {r.capabilities?.vllm_version} · Torch{" "}
-                  {r.capabilities?.torch_version}
+                  {r.kind === "native_v2" || r.capabilities?.runtime_kind === "native_v2"
+                    ? `1CatRT · ${r.capabilities?.engine_version || r.capabilities?.vllm_version || "native"}`
+                    : `vLLM ${r.capabilities?.vllm_version} · Torch ${r.capabilities?.torch_version}`}
                 </p>
               </div>
               <div className="oc-actions">
@@ -395,6 +415,232 @@ export function SettingsPage() {
       )}
       <GPUControls showWhen="incomplete" />
       <div className="oc-panel" id="settings-data">
+        <div className="oc-row oc-spaced" style={{ alignItems: "center", justifyContent: "space-between", marginTop: 0 }}>
+          <div>
+            <h2>{t("模型与缓存存储盘", "Model & Cache Storage Disk")}</h2>
+            <p className="oc-muted">
+              {t(
+                "自动识别系统已挂载磁盘，推荐将模型下载目录与 1CatRT 预打包缓存 (.1cw) 统一放在同一块大容量本地盘上。",
+                "Automatically detects mounted disks. Keep model downloads and 1CatRT .1cw pack cache together on one large local disk.",
+              )}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              refreshStorage();
+              refreshPackCache();
+            }}
+          >
+            <RefreshCw size={14} />
+            {t("刷新磁盘", "Refresh disks")}
+          </Button>
+        </div>
+        {storage && (
+          <div className="oc-spaced">
+            {storage.disks.map((disk) => {
+              const isBoth = disk.selected_models && disk.selected_cache;
+              const kindLabel =
+                disk.kind === "nvme"
+                  ? t("本地 NVMe", "Local NVMe")
+                  : disk.kind === "system"
+                    ? t("系统盘", "System")
+                    : disk.kind === "network"
+                      ? t("网络存储", "Network")
+                      : t("本地磁盘", "Local disk");
+              return (
+                <div className="oc-list-row" key={disk.id}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <HardDrive size={15} aria-hidden="true" />
+                      <strong>{disk.mount_point}</strong>
+                      <span className="oc-badge">{kindLabel}</span>
+                      {disk.recommended && (
+                        <span className="oc-badge oc-badge-ready">{t("推荐", "Recommended")}</span>
+                      )}
+                      {isBoth ? (
+                        <span className="oc-badge oc-badge-ready">
+                          {t("当前模型与缓存盘", "Active models + cache")}
+                        </span>
+                      ) : (
+                        <>
+                          {disk.selected_models && (
+                            <span className="oc-badge">{t("当前模型盘", "Models")}</span>
+                          )}
+                          {disk.selected_cache && (
+                            <span className="oc-badge">{t("当前缓存盘", "Cache")}</span>
+                          )}
+                        </>
+                      )}
+                      {!disk.writable && (
+                        <span className="oc-badge">{t("无写权限", "Read-only")}</span>
+                      )}
+                    </div>
+                    <p className="oc-muted" style={{ marginTop: 4 }}>
+                      {t(
+                        `可用 ${bytes(disk.free_bytes)} / 总计 ${bytes(disk.total_bytes)}（已用 ${disk.used_percent}%）`,
+                        `${bytes(disk.free_bytes)} free / ${bytes(disk.total_bytes)} total (${disk.used_percent}% used)`,
+                      )}
+                      {" · "}
+                      <code>{disk.device}</code> ({disk.fstype})
+                    </p>
+                    <div style={{ maxWidth: 360, marginTop: 6 }}>
+                      <Progress value={Math.min(100, Math.max(0, disk.used_percent))} />
+                    </div>
+                  </div>
+                  <div className="oc-actions">
+                    {isBoth ? (
+                      <Button type="button" variant="outline" size="sm" disabled>
+                        <Check size={14} />
+                        {t("当前使用中", "Active")}
+                      </Button>
+                    ) : (
+                      <Action
+                        variant={disk.recommended ? "default" : "outline"}
+                        size="sm"
+                        disabled={!disk.writable}
+                        run={async () => {
+                          await mutation<StorageOverview>(
+                            "/api/storage",
+                            { storage_root: disk.recommended_root },
+                            "PUT",
+                          );
+                          refresh();
+                          refreshStorage();
+                          refreshPackCache();
+                          refreshData();
+                        }}
+                        success={t(
+                          `已将模型与缓存盘切换到 ${disk.mount_point}`,
+                          `Switched model & cache storage to ${disk.mount_point}`,
+                        )}
+                      >
+                        <HardDrive size={14} />
+                        {t("设为模型与缓存盘", "Use for models & cache")}
+                      </Action>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            <details className="oc-spaced">
+              <summary className="oc-muted" style={{ cursor: "pointer", fontSize: 13 }}>
+                {t("查看或自定义具体目录路径", "View or customize exact directories")}
+              </summary>
+              <div className="oc-form-grid oc-spaced">
+                <Field label={t("模型下载目录", "Model download directory")}>
+                  <SettingInput
+                    value={settings?.model_directory || storage.model_directory}
+                    onCommit={async (raw) => {
+                      try {
+                        await mutation("/api/storage", { model_directory: raw }, "PUT");
+                        toast.success(t("已更新模型下载目录", "Updated model directory"));
+                        refresh();
+                        refreshStorage();
+                      } catch (err) {
+                        toast.error(String((err as Error).message || err));
+                      }
+                    }}
+                  />
+                </Field>
+                <Field label={t("1CatRT 预打包缓存目录 (.1cw)", "1CatRT pack cache directory (.1cw)")}>
+                  <SettingInput
+                    value={storage.pack_cache_directory}
+                    onCommit={async (raw) => {
+                      try {
+                        await mutation("/api/storage", { pack_cache_directory: raw }, "PUT");
+                        toast.success(t("已更新预打包缓存目录", "Updated pack cache directory"));
+                        refresh();
+                        refreshStorage();
+                        refreshPackCache();
+                      } catch (err) {
+                        toast.error(String((err as Error).message || err));
+                      }
+                    }}
+                  />
+                </Field>
+              </div>
+            </details>
+          </div>
+        )}
+      </div>
+      <div className="oc-panel">
+        <h2>{t("1CatRT 本地预打包缓存 (.1cw)", "1CatRT Local Pre-Pack Cache (.1cw)")}</h2>
+        <p className="oc-muted">
+          {t(
+            "1CatRT 首次加载原始模型时会自动预打包 .1cw 分片到此持久化目录，二次加载可跳过打包步骤直接秒级就绪。",
+            "1CatRT auto-packs raw checkpoints into .1cw shards here on first load so subsequent launches skip packing and start in seconds.",
+          )}
+        </p>
+        {packCache && (
+          <div className="oc-spaced">
+            <div className="oc-list-row">
+              <div>
+                <strong>
+                  {t(
+                    `${packCache.items.length} 个已缓存模型包 · 共 ${bytes(packCache.total_bytes)}`,
+                    `${packCache.items.length} cached pack(s) · ${bytes(packCache.total_bytes)} total`,
+                  )}
+                </strong>
+                <p className="oc-muted">
+                  <code>{packCache.cache_dir}</code>
+                </p>
+              </div>
+              <div className="oc-actions">
+                <Action
+                  variant="outline"
+                  disabled={!packCache.items.length}
+                  run={async () => {
+                    const res = await mutation<{ freed_bytes?: number }>(
+                      "/api/cache/packs",
+                      undefined,
+                      "DELETE",
+                    );
+                    toast.success(
+                      t(
+                        `已清空 .1cw 预打包缓存（释放 ${bytes(res?.freed_bytes || 0)}）`,
+                        `Cleared .1cw pack cache (${bytes(res?.freed_bytes || 0)} freed)`,
+                      ),
+                    );
+                    refreshPackCache();
+                  }}
+                >
+                  <Trash2 size={14} />
+                  {t("清空全部缓存", "Clear all packs")}
+                </Action>
+              </div>
+            </div>
+            {packCache.items.map((item) => (
+              <div className="oc-list-row" key={item.id}>
+                <div>
+                  <strong>{item.model_path ? item.model_path.split("/").pop() : item.id}</strong>
+                  <p className="oc-muted">
+                    {item.architecture ? `${item.architecture} · ` : ""}
+                    TP{item.tp || item.rank_files || 1} · {bytes(item.bytes)} · <code>{item.id.slice(0, 16)}</code>
+                  </p>
+                </div>
+                <Action
+                  variant="ghost"
+                  run={async () => {
+                    await mutation(
+                      `/api/cache/packs?pack_id=${encodeURIComponent(item.id)}`,
+                      undefined,
+                      "DELETE",
+                    );
+                    refreshPackCache();
+                  }}
+                >
+                  <Trash2 size={14} />
+                  {t("移除", "Remove")}
+                </Action>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="oc-panel">
         <h2>{t("备份与诊断", "Backup and diagnostics")}</h2>
         <p className="oc-muted">
           {t(

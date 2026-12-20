@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import __version__, auth, db, diagnostic_mode, engine, gpu, log_diagnostics, models, proxy, runtimes, telemetry, updates
+from . import __version__, auth, db, diagnostic_mode, engine, gpu, log_diagnostics, models, native_rt, proxy, runtimes, telemetry, updates
 from .config import automatic_gpu_actions, frontend_dist, initialize_paths, state_root
 from .jobs import TERMINAL, create_job, list_jobs, request_cancel
 from .network import lan_api_urls, permits_api_listener
@@ -125,6 +125,7 @@ async def lifecycle_monitor():
     while updates.activating():
         await asyncio.sleep(2)
     await asyncio.to_thread(runtimes.register_staged_ota_runtime)
+    await asyncio.to_thread(runtimes.auto_register_native_v2_if_absent)
     await asyncio.to_thread(runtimes.refresh_incomplete_metadata)
     from .catalog import backfill_default_profiles
 
@@ -681,6 +682,17 @@ def create_app() -> FastAPI:
             raise ValueError("GPU 控制组件或 NVIDIA GPU 不可用 / GPU component or NVIDIA GPUs unavailable")
         return scheduled_job("configure_gpu_helper", binding_request(payload or {}))
 
+    @admin.post("/gpu/control/authorize")
+    def authorize_gpu_control(payload: dict | None = None):
+        from .gpu_setup import authorize_with_sudo, status
+
+        current = status()
+        if current["available"] and not (payload or {}).get("rebind"):
+            return current
+        if not current["bundled"] or not current["gpu_count"]:
+            raise ValueError("GPU 控制组件或 NVIDIA GPU 不可用 / GPU component or NVIDIA GPUs unavailable")
+        return authorize_with_sudo(payload or {})
+
     @admin.get("/settings")
     def get_settings():
         return {
@@ -692,6 +704,7 @@ def create_app() -> FastAPI:
     def set_settings(request: Request, payload: dict):
         allowed = {
             "model_directory",
+            "pack_cache_directory",
             "modelscope_endpoint",
             "idle_unload_minutes",
             "autostart_profile",
@@ -720,6 +733,13 @@ def create_app() -> FastAPI:
         except OSError as error:
             raise ValueError("Model directory is not available: " + str(error)) from error
         values["model_directory"] = str(directory)
+        if values.get("pack_cache_directory"):
+            cache_dir = Path(values["pack_cache_directory"]).expanduser().resolve()
+            try:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as error:
+                raise ValueError("Pack cache directory is not available: " + str(error)) from error
+            values["pack_cache_directory"] = str(cache_dir)
         db.put("settings", "main", values)
         # In auto-bind mode (default systemd/CLI launch), uvicorn already listens on 0.0.0.0;
         # toggle lan_api_only live so switching between 0.0.0.0 and 127.0.0.1 takes effect immediately.
@@ -778,6 +798,15 @@ def create_app() -> FastAPI:
     @admin.post("/runtimes/import")
     def runtime_import(payload: RuntimeImport):
         return scheduled_job("import_runtime", payload.model_dump())
+
+    @admin.post("/runtimes/discover-v2")
+    async def runtime_discover_v2():
+        registered = await asyncio.to_thread(runtimes.auto_register_native_v2)
+        return {
+            "discovered": [public_runtime(r) for r in registered],
+            "count": len(registered),
+            "items": [public_runtime(r) for r in db.all_records("runtimes")],
+        }
 
     @admin.get("/runtimes/releases")
     def runtime_releases(refresh: bool = False):
@@ -1078,7 +1107,11 @@ def create_app() -> FastAPI:
     def profile_capabilities(payload: dict):
         from .catalog import capabilities
 
-        return capabilities(str(payload.get("model_path", "")), str(payload.get("runtime_id", "")))
+        return capabilities(
+            str(payload.get("model_path", "")),
+            str(payload.get("runtime_id", "")),
+            catalog_id=payload.get("catalog_id") or None,
+        )
 
     @admin.post("/profiles/estimate-vram")
     def profile_estimate_vram(payload: dict):
@@ -1089,9 +1122,11 @@ def create_app() -> FastAPI:
         raw_uuids = payload.get("gpu_uuids")
         gpu_uuids = [str(u) for u in raw_uuids if u] if isinstance(raw_uuids, list) else None
         spec = payload.get("speculative_config")
-        return estimate_vram(
-            model_path=str(payload.get("model_path") or "") or None,
-            catalog_id=str(payload.get("catalog_id") or "") or None,
+        model_path_str = str(payload.get("model_path") or "") or None
+        catalog_id_str = str(payload.get("catalog_id") or "") or None
+        result = estimate_vram(
+            model_path=model_path_str,
+            catalog_id=catalog_id_str,
             devices=devices,
             gpu_uuids=gpu_uuids,
             tensor_parallel_size=int(payload["tensor_parallel_size"]) if payload.get("tensor_parallel_size") else None,
@@ -1105,6 +1140,50 @@ def create_app() -> FastAPI:
             ple_offload=str(payload.get("ple_offload") or "auto"),
             auto_profile=bool(payload.get("auto_profile")),
         )
+        runtime_id_str = str(payload.get("runtime_id") or "").strip()
+        if runtime_id_str and model_path_str:
+            rt = db.get("runtimes", runtime_id_str)
+            if rt and rt.get("validated") and native_rt.is_native(rt):
+                model_p = Path(model_path_str).expanduser()
+                if model_p.exists():
+                    try:
+                        pf = engine.preflight_profile(
+                            model_path_str,
+                            rt,
+                            tensor_parallel_size=int(payload.get("tensor_parallel_size") or len(gpu_uuids or []) or 1),
+                            gpu_uuids=gpu_uuids,
+                            kv_cache_dtype=str(payload.get("kv_cache_dtype") or "auto"),
+                            max_model_len=int(payload["max_model_len"]) if payload.get("max_model_len") else None,
+                            max_num_seqs=int(payload["max_num_seqs"]) if payload.get("max_num_seqs") else None,
+                            gpu_memory_utilization=float(payload.get("gpu_memory_utilization") or 0.90),
+                            prefill_chunk=int(payload["max_num_batched_tokens"]) if payload.get("max_num_batched_tokens") else None,
+                            hicache_gb=float(payload.get("hicache_gb") or 0.0),
+                            speculative_config=spec if isinstance(spec, dict) else None,
+                            auto_profile=bool(payload.get("auto_profile")),
+                            pack_dir=payload.get("pack_dir"),
+                            catalog_id=catalog_id_str,
+                            compact_prefill_lane=bool(payload.get("compact_prefill_lane")),
+                            schedule_policy=payload.get("schedule_policy"),
+                            radix_eviction_policy=payload.get("radix_eviction_policy"),
+                            hybrid_checkpoints_level=payload.get("hybrid_checkpoints_level"),
+                            prefix_state_vram_ratio=(
+                                float(payload["prefix_state_vram_ratio"])
+                                if payload.get("prefix_state_vram_ratio") is not None
+                                else None
+                            ),
+                            embed_from=payload.get("embed_from"),
+                        )
+                        if pf.get("supported"):
+                            result["v2_plan"] = pf
+                            if isinstance(pf.get("kv_capacity_tokens"), int) and pf["kv_capacity_tokens"] > 0:
+                                result["max_kv_tokens_total"] = pf["kv_capacity_tokens"]
+                                result["v2_max_context"] = pf.get("max_model_len")
+                                result["v2_max_concurrency"] = pf.get("max_concurrency")
+                                result["v2_dcp_size"] = pf.get("dcp_size")
+                                result["v2_kv_codec"] = pf.get("kv_cache_dtype")
+                    except Exception:
+                        pass
+        return result
 
     @admin.post("/profiles/preflight")
     def profile_preflight(payload: dict):
@@ -1125,6 +1204,22 @@ def create_app() -> FastAPI:
                 draft_model_path=spec.get("model") if isinstance(spec, dict) else None,
                 enforce_eager=bool(profile.get("enforce_eager", False)),
                 gpu_uuids=profile.get("gpu_uuids") or None,
+                kv_cache_dtype=profile.get("kv_cache_dtype"),
+                max_model_len=profile.get("max_model_len"),
+                max_num_seqs=profile.get("max_num_seqs"),
+                gpu_memory_utilization=profile.get("gpu_memory_utilization"),
+                prefill_chunk=profile.get("max_num_batched_tokens"),
+                hicache_gb=float(profile.get("hicache_gb") or 0.0),
+                speculative_config=spec if isinstance(spec, dict) else None,
+                auto_profile=bool(profile.get("auto_profile", False)),
+                pack_dir=profile.get("pack_dir"),
+                catalog_id=profile.get("catalog_id"),
+                compact_prefill_lane=bool(profile.get("compact_prefill_lane", False)),
+                schedule_policy=profile.get("schedule_policy"),
+                radix_eviction_policy=profile.get("radix_eviction_policy"),
+                hybrid_checkpoints_level=profile.get("hybrid_checkpoints_level"),
+                prefix_state_vram_ratio=profile.get("prefix_state_vram_ratio"),
+                embed_from=profile.get("embed_from"),
             )
         runtime = db.get("runtimes", str(payload.get("runtime_id", "")))
         if not runtime:
@@ -1139,6 +1234,38 @@ def create_app() -> FastAPI:
             draft_model_path=payload.get("draft_model_path") or None,
             enforce_eager=bool(payload.get("enforce_eager", False)),
             gpu_uuids=gpu_uuids,
+            kv_cache_dtype=payload.get("kv_cache_dtype"),
+            max_model_len=int(payload["max_model_len"]) if payload.get("max_model_len") else None,
+            max_num_seqs=int(payload["max_num_seqs"]) if payload.get("max_num_seqs") else None,
+            gpu_memory_utilization=(
+                float(payload["gpu_memory_utilization"])
+                if payload.get("gpu_memory_utilization") is not None
+                else None
+            ),
+            prefill_chunk=(
+                int(payload["max_num_batched_tokens"])
+                if payload.get("max_num_batched_tokens")
+                else None
+            ),
+            hicache_gb=float(payload.get("hicache_gb") or 0.0),
+            speculative_config=(
+                payload.get("speculative_config")
+                if isinstance(payload.get("speculative_config"), dict)
+                else None
+            ),
+            auto_profile=bool(payload.get("auto_profile", False)),
+            pack_dir=payload.get("pack_dir"),
+            catalog_id=payload.get("catalog_id"),
+            compact_prefill_lane=bool(payload.get("compact_prefill_lane", False)),
+            schedule_policy=payload.get("schedule_policy"),
+            radix_eviction_policy=payload.get("radix_eviction_policy"),
+            hybrid_checkpoints_level=payload.get("hybrid_checkpoints_level"),
+            prefix_state_vram_ratio=(
+                float(payload["prefix_state_vram_ratio"])
+                if payload.get("prefix_state_vram_ratio") is not None
+                else None
+            ),
+            embed_from=payload.get("embed_from"),
         )
 
     @admin.post("/profiles/quick-launch")
@@ -1242,6 +1369,91 @@ def create_app() -> FastAPI:
             return {"available": True, "status": live}
         cached = data.get("onecat_status")
         return {"available": cached is not None, "status": cached}
+
+    @admin.get("/storage/disks")
+    def get_storage_disks():
+        from . import storage
+
+        return storage.list_storage_disks()
+
+    @admin.put("/storage")
+    def update_storage(payload: dict):
+        from . import storage
+
+        return storage.select_storage(
+            storage_root=payload.get("storage_root"),
+            model_directory=payload.get("model_directory"),
+            pack_cache_directory=payload.get("pack_cache_directory"),
+        )
+
+    @admin.get("/cache/packs")
+    def get_pack_cache():
+        return engine.list_pack_cache()
+
+    @admin.delete("/cache/packs")
+    def delete_pack_cache(pack_id: str | None = None):
+        return engine.clear_pack_cache(pack_id=pack_id)
+
+    @admin.post("/inference/sleep")
+    def inference_sleep(payload: dict | None = None):
+        import httpx
+
+        body = payload or {}
+        data = engine.find_instance(
+            instance_id=body.get("instance_id"), model=body.get("model"), ready_only=True
+        )
+        if not data or not data.get("port"):
+            raise HTTPException(409, "No active inference instance")
+        headers = {"Authorization": "Bearer " + data["api_key"]} if data.get("api_key") else {}
+        with httpx.Client(timeout=30, trust_env=False) as client:
+            resp = client.post(
+                f"http://127.0.0.1:{data['port']}/v1/sleep",
+                headers=headers,
+                json={"level": int(body.get("level") or 1)},
+            )
+        if not resp.is_success:
+            raise HTTPException(resp.status_code, resp.text[-500:])
+        return resp.json() if resp.content else {"ok": True}
+
+    @admin.post("/inference/wake")
+    def inference_wake(payload: dict | None = None):
+        import httpx
+
+        body = payload or {}
+        data = engine.find_instance(
+            instance_id=body.get("instance_id"), model=body.get("model")
+        )
+        if not data or not data.get("port"):
+            raise HTTPException(409, "No active inference instance")
+        headers = {"Authorization": "Bearer " + data["api_key"]} if data.get("api_key") else {}
+        with httpx.Client(timeout=60, trust_env=False) as client:
+            resp = client.post(
+                f"http://127.0.0.1:{data['port']}/v1/wake",
+                headers=headers,
+                json={},
+            )
+        if not resp.is_success:
+            raise HTTPException(resp.status_code, resp.text[-500:])
+        return resp.json() if resp.content else {"ok": True}
+
+    @admin.get("/inference/sleep-status")
+    def inference_sleep_status(instance_id: str | None = None, model: str | None = None):
+        import httpx
+
+        data = engine.find_instance(instance_id=instance_id, model=model)
+        if not data or not data.get("port"):
+            return {"available": False, "sleeping": False}
+        headers = {"Authorization": "Bearer " + data["api_key"]} if data.get("api_key") else {}
+        try:
+            with httpx.Client(timeout=3, trust_env=False) as client:
+                resp = client.get(
+                    f"http://127.0.0.1:{data['port']}/v1/sleep_status", headers=headers
+                )
+            if resp.is_success:
+                return {"available": True, **resp.json()}
+        except (httpx.HTTPError, ValueError):
+            pass
+        return {"available": False, "sleeping": False}
 
     @admin.post("/inference/load")
     def load(payload: dict):
@@ -1867,8 +2079,10 @@ def create_app() -> FastAPI:
 
     @admin.post("/inference/adopt")
     def adopt(payload: dict):
+        from .adopt import ADOPT_UNIT_RE
+
         unit = str(payload.get("unit", ""))
-        if not re.fullmatch(r"(?:1cat-vllm|onecat-studio)-[a-zA-Z0-9_.@-]+\.service", unit):
+        if not ADOPT_UNIT_RE.fullmatch(unit):
             raise ValueError("Enter a 1Cat systemd user service name")
         return scheduled_job("adopt_service", {"unit": unit})
 
@@ -1939,15 +2153,42 @@ def create_app() -> FastAPI:
         await internal_pi_context(request)
         return await proxy.forward(request, "/v1/completions", "agent")
 
+    @app.post("/internal/agent/v1/messages")
+    async def internal_pi_messages(request: Request):
+        await internal_pi_context(request)
+        return await proxy.forward_passthrough(request, "/v1/messages", "agent")
+
+    @app.post("/internal/agent/v1/responses")
+    async def internal_pi_responses(request: Request):
+        await internal_pi_context(request)
+        return await proxy.forward_passthrough(request, "/v1/responses", "agent")
+
     @app.get("/v1/models", dependencies=[Depends(auth.require_inference)])
     async def api_models():
         seen: set[str] = set()
         data = []
         for inst in engine.ready_instances():
-            mid = (inst.get("profile") or {}).get("served_model_name")
+            prof = inst.get("profile") or {}
+            mid = prof.get("served_model_name")
             if mid and mid not in seen:
                 seen.add(mid)
-                data.append({"id": mid, "object": "model", "owned_by": "1cat"})
+                status_model = (inst.get("onecat_status") or {}).get("model") or {}
+                max_len = status_model.get("max_model_len") or prof.get("max_model_len")
+                entry: dict[str, Any] = {"id": mid, "object": "model", "owned_by": "1cat"}
+                if isinstance(max_len, int) and max_len > 0:
+                    entry["max_model_len"] = max_len
+                data.append(entry)
+            for lora_name in proxy._instance_model_names(inst):
+                if lora_name and lora_name != mid and lora_name not in seen:
+                    seen.add(lora_name)
+                    data.append(
+                        {
+                            "id": lora_name,
+                            "object": "model",
+                            "owned_by": "1cat",
+                            **({"parent": mid} if mid else {}),
+                        }
+                    )
         return {"object": "list", "data": data}
 
     @app.post("/v1/chat/completions", dependencies=[Depends(auth.require_inference)])
@@ -1957,6 +2198,30 @@ def create_app() -> FastAPI:
     @app.post("/v1/completions", dependencies=[Depends(auth.require_inference)])
     async def api_completion(request: Request):
         return await proxy.forward(request, "/v1/completions")
+
+    @app.post("/v1/messages", dependencies=[Depends(auth.require_inference)])
+    async def api_anthropic_messages(request: Request):
+        return await proxy.forward_passthrough(request, "/v1/messages")
+
+    @app.post("/v1/messages/count_tokens", dependencies=[Depends(auth.require_inference)])
+    async def api_anthropic_count_tokens(request: Request):
+        return await proxy.forward_passthrough(request, "/v1/messages/count_tokens")
+
+    @app.post("/v1/responses", dependencies=[Depends(auth.require_inference)])
+    async def api_responses(request: Request):
+        return await proxy.forward_passthrough(request, "/v1/responses")
+
+    @app.post("/v1/embeddings", dependencies=[Depends(auth.require_inference)])
+    async def api_embeddings(request: Request):
+        return await proxy.forward_passthrough(request, "/v1/embeddings")
+
+    @app.post("/v1/load_lora_adapter", dependencies=[Depends(auth.require_inference)])
+    async def api_load_lora(request: Request):
+        return await proxy.forward_lora_control(request, "/v1/load_lora_adapter")
+
+    @app.post("/v1/unload_lora_adapter", dependencies=[Depends(auth.require_inference)])
+    async def api_unload_lora(request: Request):
+        return await proxy.forward_lora_control(request, "/v1/unload_lora_adapter")
 
     @app.get("/{path:path}")
     def frontend(path: str, request: Request):

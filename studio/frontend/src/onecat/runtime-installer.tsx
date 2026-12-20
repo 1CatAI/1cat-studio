@@ -22,6 +22,8 @@ type Release = {
 	version: string;
 	title: string;
 	tag: string;
+	runtime_kind?: string;
+	variant?: "bundle" | "thin" | string;
 	python: string | null;
 	cuda: string | null;
 	torch: string | null;
@@ -96,12 +98,12 @@ export function RuntimeInstaller() {
 			<div className="oc-row">
 				<div>
 					<h2>
-						{t("在线安装 1Cat-vLLM 推理引擎", "Install 1Cat-vLLM Runtime")}
+						{t("在线安装 1CatRT / 1Cat-vLLM 推理引擎", "Install 1CatRT / 1Cat-vLLM Runtime")}
 					</h2>
 					<p className="oc-muted">
 						{t(
-							"1CatAI / 1Cat-vLLM · 自动优选国内镜像加速",
-							"1CatAI / 1Cat-vLLM · Automatic mirror acceleration",
+							"1CatAI / 1CatRT · 支持 V2 纯 Rust 原生引擎与 V1 兼容版，自动优选镜像加速",
+							"1CatAI / 1CatRT · Supports V2 native Rust engine & V1 runtimes with mirror acceleration",
 						)}
 					</p>
 				</div>
@@ -156,15 +158,24 @@ export function RuntimeInstaller() {
 										{t("没有可用的发行包", "No release wheels available")}
 									</option>
 								)}
-								{items.map((r) => (
-									<option key={r.id} value={r.id}>
-										{r.tag} · Python {r.python || "—"}
-										{r.prerelease ? t(" · 实验版", " · Experimental") : ""}
-										{r.installed_runtime_id
-											? t(" · 已安装", " · Installed")
-											: ""}
-									</option>
-								))}
+								{items.map((r) => {
+									const isV2 = r.runtime_kind === "native_v2";
+									return (
+										<option key={r.id} value={r.id}>
+											{isV2
+												? `1CatRT ${r.tag} · ${
+														r.variant === "thin"
+															? t("原生引擎 (Thin · 需本机 CUDA 12)", "Native (Thin · Host CUDA 12)")
+															: t("原生引擎 (推荐 · 内置 CUDA 12)", "Native (Recommended · Bundled CUDA 12)")
+													}`
+												: `${r.tag} · Python ${r.python || "—"}`}
+											{r.prerelease ? t(" · 实验版", " · Experimental") : ""}
+											{r.installed_runtime_id
+												? t(" · 已安装", " · Installed")
+												: ""}
+										</option>
+									);
+								})}
 							</select>
 						</Field>
 						<label className="oc-toggle-row">
@@ -191,25 +202,62 @@ export function RuntimeInstaller() {
 					{release && (
 						<>
 							<div className="oc-runtime-summary">
-								<strong>1Cat-vLLM {release.version}</strong>
+								<strong>
+									{release.runtime_kind === "native_v2"
+										? `1CatRT ${release.version}`
+										: `1Cat-vLLM ${release.version}`}
+								</strong>
+								{release.runtime_kind === "native_v2" && (
+									<span className="oc-status-good" style={{ marginLeft: 8 }}>
+										{release.variant === "thin"
+											? t("V2 原生 · Thin", "V2 Native · Thin")
+											: t("V2 原生 · 推荐", "V2 Native · Recommended")}
+									</span>
+								)}
 								{release.prerelease && (
 									<span className="oc-status-warn">
 										{t("实验版", "Experimental")}
 									</span>
 								)}
-								<p className="oc-muted">
-									Python {release.python || "—"} ·{" "}
-									{release.torch ? `PyTorch ${release.torch} · ` : ""}CUDA{" "}
-									{release.cuda || "—"} · {release.platform}
-								</p>
-								<p className="oc-muted">
-									{t(
-										"V100 / SM70 · 独立环境",
-										"V100 / SM70 · Isolated runtime",
-									)}{" "}
-									· {release.assets.length} wheel
-									{release.bytes > 0 ? ` · ${bytes(release.bytes)}` : ""}
-								</p>
+								{release.runtime_kind === "native_v2" ? (
+									<>
+										<p className="oc-muted">
+											{t(
+												"纯 Rust + AOT CUDA SM70 · 无需 Python / PyTorch",
+												"Pure Rust + AOT CUDA SM70 · No Python / PyTorch required",
+											)}{" "}
+											· CUDA {release.cuda || "12.8"} · {release.platform}
+										</p>
+										<p className="oc-muted">
+											{release.variant === "thin"
+												? t(
+														"V100 / SM70 · 精简包（需系统已装 CUDA 12 运行库）",
+														"V100 / SM70 · Thin archive (requires host CUDA 12 runtime)",
+													)
+												: t(
+														"V100 / SM70 · 完整原生包（内置 CUDA 12 运行库，开箱即用）",
+														"V100 / SM70 · Full native archive (bundled CUDA 12 runtime)",
+													)}
+											{release.bytes > 0 ? ` · ${bytes(release.bytes)}` : ""}
+										</p>
+									</>
+								) : (
+									<>
+										<p className="oc-muted">
+											Python {release.python || "—"} ·{" "}
+											{release.torch ? `PyTorch ${release.torch} · ` : ""}CUDA{" "}
+											{release.cuda || "—"} · {release.platform}
+										</p>
+										<p className="oc-muted">
+											{t(
+												"V100 / SM70 · 独立环境",
+												"V100 / SM70 · Isolated runtime",
+											)}{" "}
+											· {release.assets.length} wheel
+											{release.bytes > 0 ? ` · ${bytes(release.bytes)}` : ""}
+										</p>
+									</>
+								)}
 							</div>
 							<div className="oc-runtime-install-stage" aria-live="polite">
 								{job && (
@@ -340,10 +388,15 @@ export function RuntimeInstaller() {
 									{t("安装文件与校验", "Files & verification")}
 								</summary>
 								<p className="oc-muted">
-									{t(
-										"需要至少 20 GiB 可用空间。安装器会按发行包要求安装配套 wheel 和 PyTorch。",
-										"Allow at least 20 GiB of free space. Studio installs the companion wheels and the PyTorch version required by the release.",
-									)}
+									{release.runtime_kind === "native_v2"
+										? t(
+												"需要至少 4 GiB 可用空间。1CatRT 原生引擎直接解压即用，无需下载 Python 或 PyTorch。",
+												"Allow at least 4 GiB of free space. 1CatRT extracts directly without downloading Python or PyTorch.",
+											)
+										: t(
+												"需要至少 20 GiB 可用空间。安装器会按发行包要求安装配套 wheel 和 PyTorch。",
+												"Allow at least 20 GiB of free space. Studio installs the companion wheels and the PyTorch version required by the release.",
+											)}
 								</p>
 								{release.assets.map((a) => (
 									<div key={a.name}>

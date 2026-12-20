@@ -78,6 +78,27 @@ def _cuda_compat_lib_dirs(python_path: str | None) -> list[str]:
     return dirs
 
 
+def _native_v2_lib_dirs(record: dict) -> list[str]:
+    """Resolve lib1cat_sm70.so and CUDA runtime directories for native Rust V2 runtimes."""
+    dirs: list[str] = []
+    lib_dir = record.get("lib_dir")
+    if lib_dir and Path(str(lib_dir)).is_dir():
+        dirs.append(str(Path(str(lib_dir)).resolve()))
+    binary_raw = record.get("binary_path") or record.get("python_path")
+    if binary_raw:
+        try:
+            parent = Path(str(binary_raw)).expanduser().resolve().parent
+            for candidate in (parent, parent.parent / "lib"):
+                if (candidate / "lib1cat_sm70.so").is_file() and str(candidate) not in dirs:
+                    dirs.append(str(candidate))
+        except OSError:
+            pass
+    for cuda_dir in ("/usr/local/cuda/lib64", "/usr/local/cuda-12.8/lib64"):
+        if Path(cuda_dir).is_dir() and cuda_dir not in dirs:
+            dirs.append(cuda_dir)
+    return dirs
+
+
 def runtime_environment(record: dict) -> dict[str, str]:
     inherited = {
         key: value
@@ -91,7 +112,11 @@ def runtime_environment(record: dict) -> dict[str, str]:
         }
     }
     env = {**inherited, **record.get("environment", {})}
-    compat_dirs = _cuda_compat_lib_dirs(record.get("python_path"))
+    is_native_v2 = (
+        record.get("kind") == "native_v2"
+        or (record.get("capabilities") or {}).get("runtime_kind") in {"native_v2", "1catrt"}
+    )
+    compat_dirs = _native_v2_lib_dirs(record) if is_native_v2 else _cuda_compat_lib_dirs(record.get("python_path"))
     if compat_dirs:
         existing = [p for p in env.get("LD_LIBRARY_PATH", "").split(":") if p]
         merged: list[str] = []

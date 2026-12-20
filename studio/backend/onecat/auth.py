@@ -61,15 +61,17 @@ def issue(name: str, scope: str = "inference", expires: float | None = None) -> 
 def resolve(request: Request, admin: bool = False) -> dict:
     header = request.headers.get("authorization", "")
     bearer = header[7:] if header.lower().startswith("bearer ") else ""
-    token = bearer or request.cookies.get(COOKIE, "")
+    api_key_header = "" if admin else request.headers.get("x-api-key", "").strip()
+    header_token = bearer or api_key_header
+    token = header_token or request.cookies.get(COOKIE, "")
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM credentials WHERE digest=?", (digest(token),)).fetchone()
     if not row or (row["expires"] is not None and row["expires"] < time.time()):
         raise HTTPException(401, "Sign in required")
     if admin and row["scope"] != "admin":
         raise HTTPException(403, "A browser administrator session is required")
-    # Cookies authenticate management from the same origin only. Inference keys use Bearer.
-    if not bearer and request.method not in {"GET", "HEAD", "OPTIONS"}:
+    # Cookies authenticate management from the same origin only. Inference keys use Bearer or x-api-key.
+    if not header_token and request.method not in {"GET", "HEAD", "OPTIONS"}:
         origin = request.headers.get("origin")
         if origin and origin.rstrip("/") != str(request.base_url).rstrip("/"):
             raise HTTPException(403, "Cross-origin management request rejected")

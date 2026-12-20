@@ -232,12 +232,18 @@ def _inspect_local_model_cached(path_str: str, dir_mtime_ns: int, cfg_mtime_ns: 
     """Read weight bytes and attention/Mamba KV dimensions from a local model folder."""
     folder = Path(path_str)
     weight_bytes = 0
-    try:
-        for child in folder.iterdir():
-            if child.is_file() and child.suffix in {".safetensors", ".bin"}:
-                weight_bytes += child.stat().st_size
-    except OSError:
-        pass
+    if folder.is_file():
+        try:
+            weight_bytes = folder.stat().st_size
+        except OSError:
+            weight_bytes = 0
+    else:
+        try:
+            for child in folder.iterdir():
+                if child.is_file() and child.suffix in {".safetensors", ".bin", ".1cw", ".gguf"}:
+                    weight_bytes += child.stat().st_size
+        except OSError:
+            pass
 
     spec = {
         "weight_bytes": weight_bytes,
@@ -347,6 +353,12 @@ def _local_model_spec(model_path: str | None) -> dict | None:
     if not model_path:
         return None
     folder = Path(model_path).expanduser()
+    if folder.is_file() and folder.suffix.lower() == ".gguf":
+        try:
+            mtime = folder.stat().st_mtime_ns
+        except OSError:
+            return None
+        return _inspect_local_model_cached(str(folder.resolve()), mtime, 0)
     if not folder.is_dir():
         return None
     try:
@@ -387,6 +399,8 @@ def _catalog_model_spec(catalog_id: str | None) -> dict | None:
 
 def _kv_elem_bytes(kv_cache_dtype: str | None) -> tuple[str, float]:
     norm = str(kv_cache_dtype or "auto").strip().lower()
+    if norm in {"tq4", "tq4_nc", "nvfp4", "nvfp4_planar"}:
+        return norm, 0.5625
     if "int8" in norm:
         return norm, 1.05
     if "fp8" in norm:

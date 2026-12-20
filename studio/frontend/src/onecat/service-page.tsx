@@ -28,6 +28,8 @@ import {
   CheckCircle2,
   Activity,
   Server,
+  Moon,
+  Sun,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { Segments, SPRING, SpringNumber } from "./motion";
@@ -122,7 +124,7 @@ export function ServicePage() {
     [keyName, setKeyName] = useState(""),
     [secret, setSecret] = useState(""),
     [logName, setLogName] = useState<string | null>(null),
-    [clientTab, setClientTab] = useState<"claude" | "cursor" | "python" | "curl">("claude"),
+    [clientTab, setClientTab] = useState<"claude" | "dsh" | "cursor" | "python" | "curl">("claude"),
     [benchBusy, setBenchBusy] = useState(false),
     [benchError, setBenchError] = useState(""),
     [benchResult, setBenchResult] = useState<{
@@ -147,6 +149,44 @@ export function ServicePage() {
 
   const isReady = !error && engine?.state === "ready";
   const isLoading = !error && engine?.state === "loading";
+  const { data: v2Telemetry, refresh: refreshV2Telemetry } = useQuery<{
+    available: boolean;
+    status?: {
+      runtime?: string;
+      engine_version?: string;
+      sleeping?: boolean;
+      ready_secs?: number;
+      model?: {
+        kv_cache_dtype?: string;
+        dcp_size?: number;
+        speculative?: {
+          method?: string;
+          num_speculative_tokens?: number;
+          dynamic?: boolean;
+          draft_accept_rate?: number | null;
+          avg_accept_len?: number;
+        } | null;
+      };
+      kv?: {
+        capacity_tokens?: number;
+        utilization?: number;
+        effective_max_context?: number;
+        configured_max_concurrency?: number;
+        prefix_gdn_slots?: number;
+        hicache_l2_blocks?: number;
+      };
+      startup?: {
+        total_ready_s?: number;
+        ple_warmup_pending?: boolean;
+        ple_warmup_progress_pct?: number;
+      };
+    } | null;
+  }>(isReady ? "/api/inference/onecat-status" : null, 3000);
+  const v2Status =
+    v2Telemetry?.available && v2Telemetry.status?.runtime === "1cat-vllm-v2"
+      ? v2Telemetry.status
+      : null;
+  const v2Sleeping = Boolean(v2Status?.sleeping);
   const statusKind = error
     ? "error"
     : isReady
@@ -223,6 +263,50 @@ export function ServicePage() {
                       {t("加速路径", "Accel")} {engine.acceleration.enabled}/{engine.acceleration.total}
                     </span>
                   )}
+                  {v2Status && (
+                    <>
+                      <span className="oc-spec-chip oc-spec-chip-accent">
+                        V2 {v2Status.engine_version || "2.0"}
+                      </span>
+                      {v2Status.kv?.capacity_tokens ? (
+                        <span className="oc-spec-chip">
+                          KV {formatContextLen(v2Status.kv.capacity_tokens)}
+                          {v2Status.model?.kv_cache_dtype
+                            ? ` · ${v2Status.model.kv_cache_dtype.toUpperCase()}`
+                            : ""}
+                          {typeof v2Status.kv.utilization === "number"
+                            ? ` (${Math.round(v2Status.kv.utilization * 100)}%)`
+                            : ""}
+                        </span>
+                      ) : null}
+                      {v2Status.kv?.configured_max_concurrency ? (
+                        <span className="oc-spec-chip">
+                          {t(`并发 ${v2Status.kv.configured_max_concurrency}`, `C${v2Status.kv.configured_max_concurrency}`)}
+                          {v2Status.kv.prefix_gdn_slots
+                            ? ` · GDN ${v2Status.kv.prefix_gdn_slots}`
+                            : ""}
+                        </span>
+                      ) : null}
+                      {typeof v2Status.model?.speculative?.draft_accept_rate === "number" && (
+                        <span className="oc-spec-chip">
+                          {t("草稿接受率", "Accept")}{" "}
+                          {(v2Status.model.speculative.draft_accept_rate * 100).toFixed(1)}%
+                        </span>
+                      )}
+                      {v2Status.startup?.ple_warmup_pending && (
+                        <span className="oc-spec-chip">
+                          {t("PLE 预热", "PLE warm-up")}{" "}
+                          {Math.round(v2Status.startup.ple_warmup_progress_pct || 0)}%
+                        </span>
+                      )}
+                      {v2Sleeping && (
+                        <span className="oc-spec-chip">
+                          <Moon size={12} aria-hidden="true" />
+                          {t("显存休眠中", "Sleeping")}
+                        </span>
+                      )}
+                    </>
+                  )}
                 </>
               ) : (
                 <span className="oc-muted">
@@ -249,8 +333,10 @@ export function ServicePage() {
                   )
                 }
               >
-                <RotateCcw size={15} />
-                {t("重试启动", "Retry startup")}
+                {engine.state === "stopped" && !engine.error ? <Play size={15} /> : <RotateCcw size={15} />}
+                {engine.state === "stopped" && !engine.error
+                  ? t("启动模型", "Start model")
+                  : t("重试启动", "Retry startup")}
               </Action>
             )}
             {isReady && (
@@ -272,6 +358,21 @@ export function ServicePage() {
                 </Link>
               </Button>
             )}
+            {isReady && v2Status && (
+              <Action
+                variant="outline"
+                run={async () => {
+                  await mutation(
+                    v2Sleeping ? "/api/inference/wake" : "/api/inference/sleep",
+                    v2Sleeping ? {} : { level: 1 },
+                  );
+                  refreshV2Telemetry();
+                }}
+              >
+                {v2Sleeping ? <Sun size={14} /> : <Moon size={14} />}
+                {v2Sleeping ? t("唤醒显存", "Wake GPU") : t("显存休眠", "Sleep GPU")}
+              </Action>
+            )}
             <Button variant="outline" onClick={() => setLogName(engine?.log_name || "engine")}>
               <FileText size={14} />
               {t("日志", "Logs")}
@@ -291,10 +392,9 @@ export function ServicePage() {
                   ? t("强制停止全部", "Force stop all")
                   : t("强制停止", "Force stop")}
               </Action>
-            ) : (
+            ) : engine?.actions?.stop || allInstances.length > 0 ? (
               <Action
                 variant="outline"
-                disabled={!engine?.actions?.stop && allInstances.length === 0}
                 run={() =>
                   mutation("/api/inference/unload", {
                     ...(allInstances.length > 1 ? { stop_all: true } : {}),
@@ -306,7 +406,7 @@ export function ServicePage() {
                   ? t("停止全部", "Stop all")
                   : t("停止模型", "Stop model")}
               </Action>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -326,7 +426,12 @@ export function ServicePage() {
         {engine?.error && (
           <div className="oc-service-failure" role="status">
             <p>
-              {engine.crashed_at
+              {/insufficient disk space/i.test(engine.error)
+                ? t(
+                    "模型预打包缓存所在磁盘空间不足。请前往「设置 → 模型与缓存存储盘」切换到大容量本地磁盘，或清理旧缓存后重试。",
+                    "Insufficient disk space in the pack cache directory. Switch to a larger local disk in Settings → Storage or clear old packs, then retry.",
+                  )
+                : engine.crashed_at
                 ? engine.crash_kind === "oom"
                   ? t(
                       "推理引擎运行中因显存耗尽（OOM）异常退出。请降低显存利用率或迁走同卡进程后重试。",
@@ -341,7 +446,16 @@ export function ServicePage() {
                     "The model failed to start. Check the startup log before retrying, or adjust the profile in the model library.",
                   )}
             </p>
-            <details open={Boolean(engine.crashed_at)}>
+            {/insufficient disk space/i.test(engine.error) && (
+              <div className="oc-actions" style={{ marginTop: 8 }}>
+                <Button variant="outline" size="sm" asChild>
+                  <Link to="/settings" hash="settings-data">
+                    {t("前往设置切换存储盘", "Switch storage disk in Settings")}
+                  </Link>
+                </Button>
+              </div>
+            )}
+            <details open={Boolean(engine.crashed_at) || /insufficient disk space/i.test(engine.error)}>
               <summary>{t("错误与诊断详情", "Error & diagnostic details")}</summary>
               <pre className="oc-log">{engine.error}</pre>
             </details>
@@ -368,9 +482,11 @@ export function ServicePage() {
                 <span>{t("本次启动阶段与硬件加速明细", "Startup stages & acceleration details")}</span>
                 {engine.acceleration?.compile_cache && (
                   <span className="oc-launch-drawer-tag">
-                    {engine.acceleration.compile_cache.enabled
-                      ? t("编译缓存已启用", "Compile cache on")
-                      : t("编译缓存未启用", "Compile cache off")}
+                    {engine.acceleration.compile_cache.reason === "native_aot_sm70_binary" || v2Status
+                      ? t("AOT SM70 原生算子已就绪", "AOT SM70 native kernels ready")
+                      : engine.acceleration.compile_cache.enabled
+                        ? t("编译缓存已启用", "Compile cache on")
+                        : t("编译缓存未启用", "Compile cache off")}
                   </span>
                 )}
               </span>
@@ -620,7 +736,8 @@ export function ServicePage() {
                 <h3><Terminal size={15} aria-hidden="true" /> {t("一键接入客户端", "Quick-connect snippets")}</h3>
                 <Segments role="radiogroup" aria-label={t("客户端类型", "Client snippet")}>
                   {([
-                    ["claude", "OpenAI CLI"],
+                    ["claude", "Claude Code"],
+                    ["dsh", "dsh"],
                     ["cursor", "Cursor"],
                     ["python", "Python"],
                     ["curl", "cURL"],
@@ -665,6 +782,7 @@ export function ServicePage() {
                   !["127.0.0.1", "localhost", "::1"].includes(window.location.hostname) &&
                   currentEndpoint !== endpoint;
                 const activeUrl = isRemoteOrigin ? currentEndpoint : endpoint;
+                const activeOrigin = activeUrl.replace(/\/v1\/?$/, "");
                 const apiKeyVal = secret || "<YOUR_API_KEY>";
                 const keyNote = secret
                   ? ""
@@ -673,7 +791,8 @@ export function ServicePage() {
                       "# Create an API key below and replace <YOUR_API_KEY>\n",
                     );
                 const snippets = {
-                  claude: `${keyNote}export OPENAI_BASE_URL="${activeUrl}"\nexport OPENAI_API_KEY="${apiKeyVal}"\nexport OPENAI_MODEL="${served}"`,
+                  claude: `${keyNote}export ANTHROPIC_BASE_URL="${activeOrigin}"\nexport ANTHROPIC_AUTH_TOKEN="${apiKeyVal}"\nexport ANTHROPIC_MODEL="${served}"\nexport ANTHROPIC_DEFAULT_SONNET_MODEL="${served}"\nexport ANTHROPIC_DEFAULT_HAIKU_MODEL="${served}"\nclaude`,
+                  dsh: `${keyNote}# ~/.dsh/profiles/headless/cordis.patch.yml\n- id: llm-pi-ai\n  name: '@deepseek-ai/dsh-llm-pi-ai'\n  config:\n    providers:\n      onecat-studio:\n        displayName: 1Cat Studio\n        apiKeyEnv: ONECAT_API_KEY\n        api: openai-completions\n        baseURL: ${activeUrl}\n        models:\n          - id: ${served}\n            name: ${served}\n            input: [text, image]\n# export ONECAT_API_KEY="${apiKeyVal}"`,
                   cursor: `// Cursor Settings -> Models -> OpenAI API Key\n// Override OpenAI Base URL: ${activeUrl}\n// Model Name: ${served}\n// API Key: ${apiKeyVal}`,
                   python: `${keyNote}from openai import OpenAI\n\nclient = OpenAI(base_url="${activeUrl}", api_key="${apiKeyVal}")\nresp = client.chat.completions.create(\n    model="${served}",\n    messages=[{"role": "user", "content": "Hello!"}],\n    stream=True,\n)\nfor chunk in resp:\n    print(chunk.choices[0].delta.content or "", end="", flush=True)`,
                   curl: `${keyNote}curl ${activeUrl}/chat/completions \\\n  -H 'Authorization: Bearer ${apiKeyVal}' \\\n  -H 'Content-Type: application/json' \\\n  -d '${JSON.stringify({ model: served, messages: [{ role: "user", content: "Hello" }], stream: true })}'`,

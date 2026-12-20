@@ -3,13 +3,16 @@ import { useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  KeyRound,
   LoaderCircle,
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
 } from "lucide-react";
-import { Action, ErrorNotice, useText } from "./common";
-import { mutation, useQuery } from "./api";
+import { toast } from "sonner";
+import { Button, Input } from "@/onecat/ui";
+import { Action, ErrorNotice, Field, Modal, useText } from "./common";
+import { mutation, refreshData, useQuery } from "./api";
 
 type Board = {
   uuid: string;
@@ -44,6 +47,9 @@ type Control = {
   missing_gpu_count: number;
   hardware_changed: boolean;
   can_authorize: boolean;
+  service_user?: string;
+  user_in_sudo?: boolean;
+  passwordless_sudo?: boolean;
   cli_authorize_command?: string;
   desktop_authorization: boolean;
   stage: Stage;
@@ -94,10 +100,16 @@ export function GPUControls({
   showWhen?: "always" | "ready" | "incomplete";
 }) {
   const t = useText();
-  const { data, error } = useQuery<Control>("/api/gpu/control", 2000);
+  const { data, error, refresh } = useQuery<Control>("/api/gpu/control", 2000);
   const [choice, setChoice] = useState<Choice | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
-  const busy = !!data?.job;
+  const [authOpen, setAuthOpen] = useState(false);
+  const [sudoUser, setSudoUser] = useState("");
+  const [customUserOpen, setCustomUserOpen] = useState(false);
+  const [sudoPassword, setSudoPassword] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const busy = !!data?.job || authBusy;
   const stage = data?.stage;
   const choosing = data ? BINDING_STAGES.includes(data.stage) : false;
   const mode: Choice = choice ?? (data?.binding_mode === "uuids" ? "class" : (data?.binding_mode as Choice)) ?? "class";
@@ -163,6 +175,125 @@ export function GPUControls({
       )}
       {renderBody()}
       <ErrorNotice error={error || (stage !== "no_gpus" ? data?.error : undefined) || undefined} />
+      <Modal
+        open={authOpen}
+        onOpenChange={(open) => {
+          if (authBusy) return;
+          setAuthOpen(open);
+          if (!open) {
+            setSudoPassword("");
+            setAuthError("");
+          }
+        }}
+        title={t("服务器管理员 (sudo) 授权", "Server Administrator (sudo) Authorization")}
+        description={t(
+          "输入服务器管理员密码以一次性安装受限 GPU 控制助手（无需登录 SSH 终端）。密码仅用于本次授权，不会被保存或写入日志。",
+          "Enter the server administrator password to install the bounded GPU helper once (no SSH needed). The password is never stored or logged.",
+        )}
+        footer={
+          <div className="oc-actions">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={authBusy}
+              onClick={() => {
+                setAuthOpen(false);
+                setSudoPassword("");
+                setAuthError("");
+              }}
+            >
+              {t("取消", "Cancel")}
+            </Button>
+            <Button
+              type="submit"
+              form="oc-gpu-sudo-form"
+              disabled={
+                authBusy ||
+                !sudoPassword ||
+                (data?.user_in_sudo === false && !sudoUser.trim())
+              }
+            >
+              {authBusy ? <LoaderCircle className="animate-spin" size={14} /> : <KeyRound size={14} />}
+              {authBusy ? t("授权中…", "Authorizing…") : t("确认授权", "Authorize")}
+            </Button>
+          </div>
+        }
+      >
+        <form
+          id="oc-gpu-sudo-form"
+          className="oc-spaced"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (authBusy || !sudoPassword) return;
+            setAuthBusy(true);
+            setAuthError("");
+            try {
+              await mutation("/api/gpu/control/authorize", {
+                mode,
+                uuids: mode === "uuids" ? picked : [],
+                rebind: Boolean(data?.hardware_changed),
+                sudo_password: sudoPassword,
+                ...(sudoUser.trim() ? { sudo_user: sudoUser.trim() } : {}),
+              });
+              setSudoPassword("");
+              setAuthOpen(false);
+              refresh();
+              refreshData();
+              toast.success(t("GPU 控制已授权并启用", "GPU controls authorized and enabled"));
+            } catch (err) {
+              setAuthError(String((err as Error).message || err));
+            } finally {
+              setAuthBusy(false);
+            }
+          }}
+        >
+          {data?.user_in_sudo !== false && !customUserOpen ? (
+            <div className="oc-row" style={{ alignItems: "center", justifyContent: "space-between" }}>
+              <span className="oc-muted" style={{ fontSize: 13 }}>
+                {t("当前服务账号：", "Service user: ")}{" "}
+                <strong>{data?.service_user || "current user"}</strong>
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setCustomUserOpen(true)}
+              >
+                {t("使用其他管理员账号", "Use another admin user")}
+              </Button>
+            </div>
+          ) : (
+            <Field
+              label={t("管理员用户名", "Administrator username")}
+              hint={t(
+                "填写服务器上拥有 sudo 权限的用户名（如 ubuntu、ymzx 或 root）。",
+                "Enter a user with sudo privileges on this server (e.g. ubuntu or root).",
+              )}
+            >
+              <Input
+                type="text"
+                autoComplete="username"
+                placeholder={t("例如 ubuntu 或 root", "e.g. ubuntu or root")}
+                value={sudoUser}
+                onChange={(e) => setSudoUser(e.target.value)}
+                disabled={authBusy}
+              />
+            </Field>
+          )}
+          <Field label={t("管理员 (sudo) 密码", "Administrator (sudo) password")}>
+            <Input
+              type="password"
+              autoFocus
+              autoComplete="current-password"
+              placeholder={t("输入服务器 sudo 密码", "Enter server sudo password")}
+              value={sudoPassword}
+              onChange={(e) => setSudoPassword(e.target.value)}
+              disabled={authBusy}
+            />
+          </Field>
+          <ErrorNotice error={authError} />
+        </form>
+      </Modal>
     </section>
   );
 
@@ -319,21 +450,42 @@ export function GPUControls({
           </>
         )}
         <div className="oc-spaced">
-          <Action
-            disabled={busy || !data.bundled || !data.can_authorize || (mode === "uuids" && !picked.length)}
-            run={() =>
-              mutation("/api/gpu/control/setup", {
-                mode,
-                uuids: mode === "uuids" ? picked : [],
-                rebind: data.hardware_changed,
-              })
-            }
-          >
-            {data.upgrade_required ? <RefreshCw /> : <ShieldCheck />}
-            {data.upgrade_required
-              ? t("更新 GPU 控制", "Update GPU controls")
-              : t("授权并启用", "Authorize and enable")}
-          </Action>
+          {data.passwordless_sudo ? (
+            <Action
+              disabled={busy || !data.bundled || !data.can_authorize || (mode === "uuids" && !picked.length)}
+              run={async () => {
+                await mutation("/api/gpu/control/authorize", {
+                  mode,
+                  uuids: mode === "uuids" ? picked : [],
+                  rebind: data.hardware_changed,
+                });
+                refresh();
+                refreshData();
+              }}
+              success={t("GPU 控制已授权并启用", "GPU controls authorized and enabled")}
+            >
+              {data.upgrade_required ? <RefreshCw /> : <ShieldCheck />}
+              {data.upgrade_required
+                ? t("更新 GPU 控制", "Update GPU controls")
+                : t("授权并启用", "Authorize and enable")}
+            </Action>
+          ) : (
+            <Button
+              type="button"
+              disabled={busy || !data.bundled || !data.can_authorize || (mode === "uuids" && !picked.length)}
+              onClick={() => {
+                setAuthError("");
+                setSudoPassword("");
+                setCustomUserOpen(data.user_in_sudo === false);
+                setAuthOpen(true);
+              }}
+            >
+              {data.upgrade_required ? <RefreshCw /> : <ShieldCheck />}
+              {data.upgrade_required
+                ? t("更新 GPU 控制", "Update GPU controls")
+                : t("授权并启用", "Authorize and enable")}
+            </Button>
+          )}
           <p className="oc-muted">{authorizationHint()}</p>
         </div>
       </div>
@@ -422,18 +574,12 @@ export function GPUControls({
   }
 
   function authorizationHint() {
-    if (data?.desktop_authorization) {
-      return t(
-        "请在服务器桌面的系统授权窗口输入密码。",
-        "Enter your password in the system authorization dialog on the server desktop.",
-      );
-    }
     const cmd = data?.cli_authorize_command || "sudo onecat-studio authorize-gpu";
     return (
       <span>
         {t(
-          "无桌面服务器请在终端执行一次性授权命令：",
-          "On a headless server, run this one-time command in SSH:",
+          "点击上方按钮可直接在浏览器中输入服务器 sudo 密码完成授权；也可在终端执行：",
+          "Click above to enter your server sudo password in the browser, or run in SSH:",
         )}{" "}
         <code
           style={{

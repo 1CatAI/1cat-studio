@@ -384,7 +384,7 @@ export function App() {
               {t("登录", "Sign in")}
             </Button>
             <small>
-              1Cat-vLLM · {t("本地 AI 工作台", "Local AI workspace")}
+              1CatRT · {t("本地 AI 工作台", "Local AI workspace")}
             </small>
           </motion.form>
         </div>

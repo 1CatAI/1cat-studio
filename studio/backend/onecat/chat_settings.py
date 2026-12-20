@@ -4,8 +4,13 @@
 
 def normalize(settings):
     result = dict(settings or {})
-    if result.get("thinking_effort") not in {None, "low", "medium", "high", "xhigh"}:
+    if result.get("thinking_effort") not in {None, "low", "medium", "high", "xhigh", "max"}:
         raise ValueError("Unknown thinking strength")
+    budget = result.get("thinking_token_budget")
+    if budget is not None:
+        if isinstance(budget, bool) or not isinstance(budget, int) or budget < 1:
+            raise ValueError("Thinking token budget must be a positive integer")
+        result["thinking_token_budget"] = budget
     if result.get("sampling_mode") not in {None, "auto", "custom"}:
         raise ValueError("Unknown sampling mode")
     limit = result.get("max_tokens")

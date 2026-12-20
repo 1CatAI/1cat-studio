@@ -13,8 +13,13 @@ from .schemas import Profile
 MODEL_TYPES = ("mistral5", "muse_glimmer")
 
 
-def is_native(runtime: dict) -> bool:
-    return (runtime.get("capabilities") or {}).get("runtime_kind") == "1catrt"
+def is_native(runtime: dict | None) -> bool:
+    if not isinstance(runtime, dict):
+        return False
+    if runtime.get("kind") == "native_v2":
+        return True
+    caps = runtime.get("capabilities")
+    return isinstance(caps, dict) and caps.get("runtime_kind") in {"1catrt", "native_v2"}
 
 
 def inspect_cli(binary: Path, cwd: str | None, env: dict) -> dict:
@@ -31,34 +36,45 @@ def inspect_cli(binary: Path, cwd: str | None, env: dict) -> dict:
             check=False,
         )
         if result.returncode:
-            raise ValueError("Cannot run 1CatRT: " + result.stderr[-600:])
+            raise ValueError("Cannot run 1CatRT: " + (result.stderr or result.stdout)[-600:])
         return result.stdout
 
     version = re.fullmatch(r"onecat (2\.\S+)", run("--version").strip())
-    flags = set(re.findall(r"--[a-z][a-z0-9-]*", run("serve", "--help")))
+    flags = set(re.findall(r"(?<![\w-])--[a-zA-Z0-9][\w.-]*", run("serve", "--help")))
     required = {
         "--model",
-        "--served-name",
         "--host",
         "--port",
         "--tp",
         "--kv-codec",
         "--max-context",
-        "--max-concurrency",
-        "--prefill-chunk",
-        "--gpu-memory-util",
         "--api-key",
-        "--mtp-steps",
-        "--dflash2-dir",
         "--no-cudagraph",
     }
-    if not version or not required <= flags:
+    has_served_name = "--served-name" in flags or "--served-model-name" in flags
+    if not version or not required <= flags or not has_served_name:
         raise ValueError("Requires a 1CatRT v2 onecat executable with native serve support")
     return {
-        "runtime_kind": "1catrt",
+        "runtime_kind": "native_v2",
+        "engine_version": version[1],
         "distribution_version": version[1],
+        "vllm_version": f"1CatRT {version[1]}",
         "serve_flags": sorted(flags),
-        "studio_bridge": {"preflight_admission": False},
+        "studio_bridge": {
+            "schema_version": "1cat-studio-bridge/v1",
+            "native_v2": True,
+            "zero_env_auto_profile": True,
+            "preflight_admission": True,
+            "status_endpoint": "/v1/1cat/status",
+            "acceleration_endpoint": "/v1/sm70/acceleration",
+            "protocols": [
+                "openai_chat",
+                "openai_completions",
+                "openai_responses",
+                "anthropic_messages",
+                "embeddings",
+            ],
+        },
     }
 
 
@@ -93,52 +109,7 @@ def read_config(path: Path) -> dict:
 
 
 def serve_args(p: Profile, runtime: dict, port: int, api_key: str | None) -> list[str]:
-    # 1CatRT handles the catalog's parsers, tokenizer, vision and quantization itself.
-    codecs = {
-        "auto": "fp8_e4m3",
-        "float16": "fp16",
-        "fp16": "fp16",
-        "fp8": "fp8_e4m3",
-        "fp8_e4m3": "fp8_e4m3",
-        "int8_per_token_head": "int8",
-    }
-    if p.kv_cache_dtype not in codecs:
-        raise ValueError("Unsupported 1CatRT KV codec")
-    if p.extra_args:
-        raise ValueError("1CatRT catalog presets do not accept vLLM extra arguments")
-    if p.tensor_parallel_size not in (1, 2, 4, 8):
-        raise ValueError("1CatRT requires TP 1, 2, 4 or 8")
-    spec = p.speculative_config or {}
-    command = [
-        runtime["python_path"],
-        "serve",
-        "--model",
-        p.model_path,
-        "--served-name",
-        p.served_model_name,
-        "--host",
-        "127.0.0.1",
-        "--port",
-        str(port),
-        "--tp",
-        str(p.tensor_parallel_size),
-        "--kv-codec",
-        codecs[p.kv_cache_dtype],
-        "--max-context",
-        str(p.max_model_len),
-        "--max-concurrency",
-        str(p.max_num_seqs),
-        "--prefill-chunk",
-        str(p.max_num_batched_tokens),
-        "--gpu-memory-util",
-        str(p.gpu_memory_utilization),
-        "--mtp-steps",
-        str(spec.get("num_speculative_tokens", 0)),
-    ]
-    if spec.get("method") == "dflash":
-        command += ["--dflash2-dir", spec["model"]]
-    if p.enforce_eager:
-        command.append("--no-cudagraph")
-    if api_key:
-        command.append("--api-key=" + api_key)
-    return command
+    """Build native 1CatRT `onecat serve` argv via the unified V2 command builder."""
+    from .engine import _build_native_v2_argv
+
+    return _build_native_v2_argv(p, runtime, port, api_key)

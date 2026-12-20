@@ -2,9 +2,13 @@
 """Install the bundled, bounded GPU helper through system authorization."""
 
 import getpass
+import grp
 import json
 import os
+import pty
 import re
+import select
+import shlex
 import shutil
 import subprocess
 import sys
@@ -85,6 +89,33 @@ def binding_options(devices):
     }
 
 
+def _current_user_in_sudo() -> bool:
+    if os.geteuid() == 0:
+        return True
+    user = getpass.getuser()
+    gids = set(os.getgroups())
+    for group_name in ("sudo", "wheel", "admin"):
+        try:
+            gr = grp.getgrnam(group_name)
+        except KeyError:
+            continue
+        if gr.gr_gid in gids or user in gr.gr_mem:
+            return True
+    return False
+
+
+def _has_passwordless_sudo() -> bool:
+    if os.geteuid() == 0:
+        return True
+    sudo = shutil.which("sudo")
+    if not sudo:
+        return False
+    try:
+        return subprocess.run([sudo, "-n", "true"], capture_output=True, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def status():
     helper = helper_check()
     devices = [device for device in gpu.snapshot().get("gpus", []) if device.get("uuid")]
@@ -98,6 +129,8 @@ def status():
     upgrade_required = bool(helper.get("available")) and helper.get("protocol", 0) < HELPER_PROTOCOL
     bundled = installer().is_file()
     can_authorize = bool(shutil.which("sudo") or shutil.which("pkexec"))
+    user_in_sudo = _current_user_in_sudo()
+    passwordless_sudo = _has_passwordless_sudo()
     diag = diagnose() if not available else None
     cli_command = (
         "sudo onecat-studio authorize-gpu"
@@ -119,6 +152,9 @@ def status():
         "missing_gpu_count": len(absent),
         "hardware_changed": bool(absent),
         "can_authorize": can_authorize,
+        "service_user": getpass.getuser(),
+        "user_in_sudo": user_in_sudo,
+        "passwordless_sudo": passwordless_sudo,
         "cli_authorize_command": cli_command,
         "desktop_authorization": bool(
             shutil.which("pkexec")
@@ -264,3 +300,184 @@ def configure(job: Job):
             process.stdout.close()
         if process.stderr:
             process.stderr.close()
+
+
+_SUDO_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+
+
+def _run_su_pty(sudo_user: str, command: list[str], password: str, timeout: int = 45) -> tuple[int, str]:
+    """Run an elevated command via `su` over a PTY when Studio runs as a non-sudo service user."""
+    su_bin = shutil.which("su")
+    if not su_bin:
+        raise ValueError("系统未安装 su 工具，请在服务器终端完成授权 / `su` is unavailable on this host")
+    quoted_cmd = " ".join(shlex.quote(arg) for arg in command)
+    if sudo_user == "root":
+        shell_cmd = quoted_cmd
+    else:
+        sudo_bin = shutil.which("sudo")
+        if not sudo_bin:
+            raise ValueError("系统未安装 sudo / `sudo` is unavailable on this host")
+        shell_cmd = f"{shlex.quote(sudo_bin)} -S -k -p '' {quoted_cmd}"
+
+    master_fd, slave_fd = pty.openpty()
+    output_chunks: list[bytes] = []
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            [su_bin, "-s", "/bin/sh", sudo_user, "-c", shell_cmd],
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            close_fds=True,
+            start_new_session=True,
+        )
+        os.close(slave_fd)
+        slave_fd = -1
+
+        deadline = time.monotonic() + timeout
+        sent_su_pw = False
+        sent_sudo_pw = False
+        pw_bytes = (password + "\n").encode("utf-8")
+
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([master_fd], [], [], 0.2)
+            if ready:
+                try:
+                    chunk = os.read(master_fd, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output_chunks.append(chunk)
+                lower = b"".join(output_chunks[-4:]).lower()
+                if not sent_su_pw and (b"password" in lower or b"\xe5\xaf\x86\xe7\xa0\x81" in lower):
+                    os.write(master_fd, pw_bytes)
+                    sent_su_pw = True
+                    time.sleep(0.15)
+                elif sudo_user != "root" and sent_su_pw and not sent_sudo_pw:
+                    # Wait briefly after su accepts password, then feed sudo -S stdin
+                    os.write(master_fd, pw_bytes)
+                    sent_sudo_pw = True
+            elif proc.poll() is not None:
+                break
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+            return 124, "Authorization timed out"
+        return proc.returncode, b"".join(output_chunks).decode(errors="replace")
+    finally:
+        if slave_fd >= 0:
+            try:
+                os.close(slave_fd)
+            except OSError:
+                pass
+        try:
+            os.close(master_fd)
+        except OSError:
+            pass
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def authorize_with_sudo(payload: dict) -> dict:
+    """One-shot synchronous GPU helper installation using a user-supplied sudo password.
+
+    Security invariant: the password is only passed directly to local `sudo` (or `su`)
+    via stdin/PTY for this single command and is never stored, logged, or placed in argv.
+    """
+    script = installer()
+    if not script.is_file():
+        raise ValueError(
+            "安装包缺少 GPU 控制组件，请更新 Studio / GPU component missing; update Studio"
+        )
+    unknown = set(payload.keys()) - {"mode", "uuids", "rebind", "sudo_password", "sudo_user"}
+    if unknown:
+        raise ValueError("Unknown GPU authorization field: " + ", ".join(sorted(unknown)))
+
+    binding = binding_request(
+        {k: v for k, v in payload.items() if k in {"mode", "uuids", "rebind"}}
+    )
+    sudo_password = str(payload.get("sudo_password") or "")
+    sudo_user = str(payload.get("sudo_user") or "").strip()
+    target_user = getpass.getuser()
+
+    if sudo_user and not _SUDO_USER_RE.fullmatch(sudo_user):
+        raise ValueError("无效的管理员用户名 / Invalid administrator username")
+
+    options = ["--mode", binding["mode"]]
+    if binding.get("rebind"):
+        options.append("--rebind")
+    uuids = [str(u) for u in binding.get("uuids") or []]
+    py_bin = "/usr/bin/python3" if Path("/usr/bin/python3").is_file() else sys.executable
+    install_cmd = [py_bin, "-I", str(script.resolve()), "--user", target_user, *options, *uuids]
+
+    if os.geteuid() == 0:
+        res = subprocess.run(install_cmd, capture_output=True, text=True, timeout=60)
+        rc, detail = res.returncode, (res.stderr or res.stdout or "").strip()
+    elif not sudo_user or sudo_user == target_user:
+        sudo_bin = shutil.which("sudo")
+        if not sudo_bin:
+            raise ValueError("系统未安装 sudo / `sudo` is unavailable on this host")
+        if not sudo_password and _has_passwordless_sudo():
+            res = subprocess.run(
+                [sudo_bin, "-n", *install_cmd],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        else:
+            if not sudo_password:
+                raise ValueError("请输入 sudo 密码 / Enter sudo password")
+            res = subprocess.run(
+                [sudo_bin, "-S", "-k", "-p", "", *install_cmd],
+                input=sudo_password + "\n",
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        rc, detail = res.returncode, (res.stderr or res.stdout or "").strip()
+    else:
+        if not sudo_password:
+            raise ValueError("请输入管理员密码 / Enter administrator password")
+        rc, detail = _run_su_pty(sudo_user, install_cmd, sudo_password, timeout=60)
+
+    if sudo_password:
+        detail = detail.replace(sudo_password, "***")
+    if rc != 0:
+        low = detail.lower()
+        if any(
+            marker in low
+            for marker in (
+                "sorry, try again",
+                "incorrect password",
+                "authentication failure",
+                "密码错误",
+                "认证失败",
+                "鉴定故障",
+            )
+        ):
+            raise ValueError(
+                "管理员密码错误，请重新输入 / Incorrect administrator password, please try again"
+            )
+        if "not in the sudoers" in low or "不在 sudoers" in low:
+            raise ValueError(
+                f"账号「{sudo_user or target_user}」没有 sudo 权限，请改填具有管理员权限的用户名（如 ubuntu / root）后重试 / "
+                f"User '{sudo_user or target_user}' is not in sudoers; enter an administrator username and retry"
+            )
+        raise ValueError(
+            "GPU 控制授权失败 / GPU control authorization failed: " + (detail[-600:] or f"exit {rc}")
+        )
+
+    checked = helper_check()
+    if not checked.get("available"):
+        raise ValueError(
+            checked.get("reason")
+            or "管理员策略尚未允许当前用户控制 GPU / GPU access is restricted by the administrator policy"
+        )
+    if checked.get("protocol", 0) < HELPER_PROTOCOL:
+        raise ValueError("GPU 控制组件更新未完成，请重试 / GPU component update did not complete; retry")
+    from .gpu_control import reconcile_saved
+
+    reconcile_saved()
+    return status()

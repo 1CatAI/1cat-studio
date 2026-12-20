@@ -27,7 +27,7 @@ export function accelerationLabel(profile?: Pick<Profile, "speculative_config">)
   if (adaptiveMtp(config)) return `EntMTP · ${config.num_speculative_tokens}`;
   if (config.method === "mtp") return `MTP · ${config.num_speculative_tokens || 4}`;
   if (config.method === "dspark") return `DSpark · ${config.num_speculative_tokens || 7}`;
-  if (config.method === "dflash") return "DFlash2";
+  if (config.method === "dflash" || config.method === "dflash2") return "DFlash2";
   return String(config.method || "");
 }
 
@@ -37,17 +37,22 @@ export function modelLabel(
 ) {
   if (!model) return "—";
   const raw = typeof model === "string" ? model : model.name;
-  const displayedQuant = raw.match(
+  const packMatch = raw.match(/\s*\((\.1cw[^)]*)\)\s*$/i);
+  const packTag = packMatch ? packMatch[1].trim() : null;
+  const withoutPack = packMatch ? raw.slice(0, packMatch.index).trim() : raw;
+  const displayedQuant = withoutPack.match(
     /·\s*(NVFP4|MXFP4|AWQ|GPTQ|FP8|FP16|BF16|INT8|INT4)(?:\s|$)/i,
   )?.[1];
-  const name = raw
+  const rawLeaf = withoutPack
     .split("/")
     .at(-1)!
-    .split(/\s+·\s+/)[0]
-    .replace(
-      /[-_](?:e[45]m[23]|unit[-_]kv|fp8[-_]kv|kv[-_]cache|bf16[-_]lmhead|lmhead)(?:[-_].*)?$/i,
-      "",
-    );
+    .split(/\s+·\s+/)[0];
+  const isAssistant = /[-_]assistant$/i.test(rawLeaf);
+  const cleanedLeaf = isAssistant ? rawLeaf.replace(/[-_]assistant$/i, "") : rawLeaf;
+  const name = cleanedLeaf.replace(
+    /[-_](?:e[45]m[23]|unit[-_]kv|fp8[-_]kv|kv[-_]cache|bf16[-_]lmhead|lmhead)(?:[-_].*)?$/i,
+    "",
+  );
   const match = name.match(
     /(?:[-_])(NVFP4|MXFP4|AWQ|GPTQ|FP8|FP16|BF16|INT8|INT4)(?:[-_].*)?$/i,
   );
@@ -60,5 +65,9 @@ export function modelLabel(
       ? explicit
       : null);
   const base = match ? name.slice(0, match.index) : name;
-  return quant && quant !== "auto" ? `${base} · ${quant.toUpperCase()}` : base;
+  const parts = [base];
+  if (quant && quant !== "auto") parts.push(quant.toUpperCase());
+  if (isAssistant) parts.push("Draft");
+  if (packTag) parts.push(packTag);
+  return parts.join(" · ");
 }

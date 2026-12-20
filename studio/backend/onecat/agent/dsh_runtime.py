@@ -167,7 +167,10 @@ def prepare(project: dict, task: dict) -> tuple[list[str], dict[str, str], str, 
                 )
                 or engine.private_state()
             )
-            raw_ctx = (inst.get("profile") or {}).get("max_model_len")
+            raw_ctx = (
+                ((inst.get("onecat_status") or {}).get("model") or {}).get("max_model_len")
+                or (inst.get("profile") or {}).get("max_model_len")
+            )
         context_window = int(raw_ctx or 32768)
         base_url = _studio_internal_base_url()
 

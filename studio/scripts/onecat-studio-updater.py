@@ -385,8 +385,8 @@ def _query_installed_runtimes(state: Path) -> list[dict]:
         items = []
         for (raw,) in rows:
             rec = json.loads(raw)
-            py = Path(str(rec.get("python_path") or ""))
-            if rec.get("validated") and py.is_file():
+            exe = Path(str(rec.get("binary_path") or rec.get("python_path") or ""))
+            if rec.get("validated") and exe.is_file():
                 items.append(rec)
         return items
     except Exception:
@@ -1010,13 +1010,143 @@ def _stage_archive_runtime(
     }
 
 
+def _find_native_v2_binary(root: Path) -> Path | None:
+    for rel in ("bin/onecat", "onecat"):
+        candidate = root / rel
+        if candidate.is_file():
+            return candidate
+    for match in sorted(root.glob("*/bin/onecat")):
+        if match.is_file():
+            return match
+    for match in sorted(root.glob("*/onecat")):
+        if match.is_file():
+            return match
+    return None
+
+
+def _smoke_test_native_v2_runtime(binary: Path, state: Path) -> str:
+    root = binary.parent.parent if binary.parent.name == "bin" else binary.parent
+    lib_dirs = [str(p) for p in (root / "lib", root / "lib64", binary.parent) if p.is_dir()]
+    extra_env = {"LD_LIBRARY_PATH": ":".join(lib_dirs)} if lib_dirs else None
+    proc = _run_as_service_user(
+        [str(binary), "--version"],
+        state=state,
+        extra_env=extra_env,
+        timeout=30,
+    )
+    out = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not re.match(r"onecat\s+2\.\S+", out):
+        detail = (proc.stderr or proc.stdout).strip()[-400:]
+        raise RuntimeError(f"1CatRT V2 自检失败 / Native V2 runtime smoke test failed: {detail}")
+    return out
+
+
+def _stage_native_v2_archive_runtime(
+    rt: dict,
+    state: Path,
+    op: str,
+    rt_ver: str,
+    rt_root: Path,
+    set_status,
+) -> dict:
+    rt_archive = state / "updates" / f"1catrt-{rt_ver}-{op[:8]}.tar.gz"
+    rt_manifest = {
+        "url": rt["url"],
+        "mirrors": rt.get("mirrors") or [],
+        "size": int(rt["size"]),
+        "sha256": rt["sha256"],
+    }
+
+    def on_rt_progress(done: int, total: int, bps: float, eta: int | None, source_host: str) -> None:
+        pct = round((done / total) * 100.0, 1) if total > 0 else 0.0
+        set_status(
+            "downloading_runtime",
+            ok=None,
+            detail=f"正在下载 1CatRT 原生推理引擎 {rt.get('name') or rt_ver}",
+            downloaded_bytes=done,
+            total_bytes=total,
+            bytes_per_second=round(bps, 1),
+            eta_seconds=eta,
+            percent=pct,
+            source_host=source_host,
+        )
+
+    source_host = download_with_mirrors(rt_manifest, rt_archive, on_rt_progress)
+    set_status("verifying", ok=None, detail=f"正在校验 1CatRT {rt_ver}", source_host=source_host, percent=100.0)
+    if rt_archive.stat().st_size != int(rt["size"]) or sha256_file(rt_archive) != rt["sha256"]:
+        rt_archive.unlink(missing_ok=True)
+        raise ValueError("Bundled 1CatRT native V2 runtime checksum mismatch")
+
+    set_status("installing_runtime", ok=None, detail=f"正在解压部署 1CatRT {rt_ver}", source_host=source_host, percent=100.0)
+    staging = state / "runtimes" / f".staging-v2-{rt_ver}-{op[:8]}"
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        with tarfile.open(rt_archive, mode="r:*") as tf:
+            staging_resolved = staging.resolve()
+            for member in tf.getmembers():
+                dest = (staging / member.name).resolve()
+                if not dest.is_relative_to(staging_resolved):
+                    raise ValueError("Unsafe path in bundled 1CatRT archive")
+                if member.isdev() or member.isfifo():
+                    raise ValueError("Special file in bundled 1CatRT archive")
+                if member.issym() or member.islnk():
+                    link_target = (dest.parent / member.linkname).resolve() if not os.path.isabs(member.linkname) else Path(member.linkname).resolve()
+                    if not link_target.is_relative_to(staging_resolved):
+                        raise ValueError("Unsafe symlink in bundled 1CatRT archive")
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(staging, filter="data")
+            else:
+                tf.extractall(staging)
+        # Flatten single top-level directory wrapper from `1catrt-2.0.0-...tar.gz`
+        entries = [p for p in staging.iterdir() if not p.name.startswith(".")]
+        if len(entries) == 1 and entries[0].is_dir():
+            inner = entries[0]
+            for child in list(inner.iterdir()):
+                child.rename(staging / child.name)
+            inner.rmdir()
+        binary = _find_native_v2_binary(staging)
+        if binary is None:
+            raise RuntimeError("1CatRT archive does not contain a `onecat` executable")
+        os.chmod(binary, 0o755)
+        _chown_tree(staging)
+        _smoke_test_native_v2_runtime(binary, state)
+        rel_bin = binary.relative_to(staging)
+        _commit_staged_runtime(staging, rt_root)
+        _write_pending_runtime_marker(
+            state,
+            rt={**rt, "name": rt.get("name") or f"1CatRT {rt_ver}", "python": None, "torch": None},
+            rt_ver=rt_ver,
+            rt_root=rt_root,
+            package_format="native-v2-tar.gz",
+        )
+        # Enrich pending-runtime.json with exact binary_path and runtime_kind for startup registration.
+        marker = state / "updates" / "pending-runtime.json"
+        meta = json.loads(marker.read_text(encoding="utf-8"))
+        meta["runtime_kind"] = "native_v2"
+        meta["binary_path"] = str(rt_root / rel_bin)
+        atomic_json(marker, meta, owner_service=True, mode=0o644)
+    finally:
+        rt_archive.unlink(missing_ok=True)
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+    return {
+        "version": str(rt["version"]),
+        "name": rt.get("name") or f"1CatRT {rt_ver}",
+        "path": str(rt_root),
+        "package_format": "native-v2-tar.gz",
+        "skipped": False,
+    }
+
+
 def stage_bundled_runtime(
     manifest: dict,
     state: Path,
     op: str,
     set_status,
 ) -> dict | None:
-    """Download, verify, and deploy a signed 1Cat-vLLM runtime alongside Studio OTA."""
+    """Download, verify, and deploy a signed 1Cat-vLLM / 1CatRT runtime alongside Studio OTA."""
     rt = manifest.get("runtime_wheel") or manifest.get("runtime")
     if not isinstance(rt, dict) or not rt.get("url") or not rt.get("sha256"):
         return None
@@ -1028,9 +1158,39 @@ def stage_bundled_runtime(
         return {
             "version": str(rt["version"]),
             "name": rt.get("name") or existing.get("name") or f"1Cat-vLLM {rt_ver}",
-            "path": str(existing.get("install_directory") or existing.get("python_path") or ""),
+            "path": str(existing.get("install_directory") or existing.get("binary_path") or existing.get("python_path") or ""),
             "skipped": True,
         }
+
+    pkg_fmt = str(rt.get("package_format") or "runtime-tar.gz")
+    if pkg_fmt == "native-v2-tar.gz":
+        rt_root = state / "runtimes" / f"onecat-v2-{rt_ver}"
+        existing_bin = _find_native_v2_binary(rt_root) if rt_root.is_dir() else None
+        if existing_bin is not None:
+            try:
+                _smoke_test_native_v2_runtime(existing_bin, state)
+                _write_pending_runtime_marker(
+                    state,
+                    rt={**rt, "name": rt.get("name") or f"1CatRT {rt_ver}", "python": None, "torch": None},
+                    rt_ver=rt_ver,
+                    rt_root=rt_root,
+                    package_format="native-v2-tar.gz",
+                )
+                marker = state / "updates" / "pending-runtime.json"
+                meta = json.loads(marker.read_text(encoding="utf-8"))
+                meta["runtime_kind"] = "native_v2"
+                meta["binary_path"] = str(existing_bin)
+                atomic_json(marker, meta, owner_service=True, mode=0o644)
+                return {
+                    "version": str(rt["version"]),
+                    "name": rt.get("name") or f"1CatRT {rt_ver}",
+                    "path": str(rt_root),
+                    "package_format": "native-v2-tar.gz",
+                    "skipped": False,
+                }
+            except Exception:
+                pass
+        return _stage_native_v2_archive_runtime(rt, state, op, rt_ver, rt_root, set_status)
 
     rt_root = state / "runtimes" / f"onecat-vllm-{rt_ver}"
     existing_py = rt_root / "env" / "bin" / "python"
@@ -1042,7 +1202,7 @@ def stage_bundled_runtime(
                 rt=rt,
                 rt_ver=rt_ver,
                 rt_root=rt_root,
-                package_format=str(rt.get("package_format") or "runtime-tar.gz"),
+                package_format=pkg_fmt,
             )
             return {
                 "version": str(rt["version"]),
@@ -1053,7 +1213,6 @@ def stage_bundled_runtime(
         except Exception:
             pass
 
-    pkg_fmt = str(rt.get("package_format") or "runtime-tar.gz")
     if pkg_fmt == "wheel":
         return _stage_wheel_runtime(rt, state, op, rt_ver, rt_root, set_status)
     return _stage_archive_runtime(rt, state, op, rt_ver, rt_root, set_status)

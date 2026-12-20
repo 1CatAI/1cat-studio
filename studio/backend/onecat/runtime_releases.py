@@ -22,7 +22,8 @@ from packaging.version import Version
 
 from . import db
 
-REPOSITORY = "1CatAI/1Cat-vLLM"
+REPOSITORY = "1CatAI/1CatRT"
+ALLOWED_REPOSITORIES = ("1CatAI/1CatRT", "1CatAI/1Cat-vLLM")
 RELEASES_URL = f"https://github.com/{REPOSITORY}/releases"
 API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases"
 DEFAULT_RELEASE_PROXY = "https://ghfast.top"
@@ -45,7 +46,7 @@ def asset_url(url: str, name: str) -> bool:
         and not parsed.fragment
         and "/" not in name
         and "\\" not in name
-        and parsed.path.startswith(f"/{REPOSITORY}/releases/download/")
+        and any(parsed.path.startswith(f"/{repo}/releases/download/") for repo in ALLOWED_REPOSITORIES)
         and unquote(parsed.path.rsplit("/", 1)[-1]) == name
     )
 
@@ -144,6 +145,56 @@ def wheel_info(name: str) -> dict | None:
     }
 
 
+def native_v2_archive_info(name: str) -> dict | None:
+    """Parse a native 1CatRT V2 release tarball such as:
+    - `1catrt-2.0.0-linux-x86_64-sm70.tar.gz` (bundled CUDA 12 runtime)
+    - `1catrt-2.0.0-linux-x86_64-sm70-thin.tar.gz` (requires host CUDA 12)
+    - `onecat-v2-2.0.0-linux-x86_64-sm70.tar.gz`
+    - `onecat-v2-2.3.0-cu128-linux-x86_64.tar.gz`
+    """
+    if not name.endswith(".tar.gz"):
+        return None
+    if name.startswith("1catrt-"):
+        package = "1catrt"
+        stem = name[len("1catrt-") : -len(".tar.gz")]
+    elif name.startswith("onecat-v2-"):
+        package = "onecat-v2"
+        stem = name[len("onecat-v2-") : -len(".tar.gz")]
+    else:
+        return None
+    if not stem:
+        return None
+    is_thin = bool(re.search(r"[-_]thin(?:[-_]|$)", stem, re.IGNORECASE))
+    # Strip trailing variant/arch qualifiers from package_release.sh (-thin, -bundled, -sm70, etc.)
+    stem = re.sub(r"(?:[-_](?:thin|bundled|portable|sm\d+))+$", "", stem, flags=re.IGNORECASE)
+    plat = "linux_x86_64"
+    plat_match = re.search(
+        r"[-_]((?:linux|manylinux[0-9_]*|darwin|win)[_-](?:x86_64|aarch64|arm64|amd64))$",
+        stem,
+        re.IGNORECASE,
+    )
+    if plat_match:
+        plat = plat_match.group(1).lower().replace("-", "_")
+        stem = stem[: plat_match.start()]
+    ver_match = re.match(r"^(\d+\.\d+(?:\.\d+)?(?:(?:a|b|rc|post|dev)\d+)?)", stem)
+    if not ver_match:
+        return None
+    pkg_version = ver_match.group(1)
+    cuda = None
+    cuda_match = re.search(r"(?:^|[.+-])cu(\d{2})(\d)(?:\b|$)", stem, re.IGNORECASE)
+    if cuda_match:
+        cuda = f"{int(cuda_match.group(1))}.{cuda_match.group(2)}"
+    return {
+        "package": package,
+        "package_version": pkg_version,
+        "runtime_kind": "native_v2",
+        "variant": "thin" if is_thin else "bundle",
+        "python": None,
+        "cuda": cuda or "12.8",
+        "platforms": [plat],
+    }
+
+
 def _sha(asset: dict) -> str | None:
     digest = asset.get("digest") or ""
     return digest[7:].lower() if re.fullmatch(r"sha256:[a-fA-F0-9]{64}", digest) else None
@@ -151,8 +202,12 @@ def _sha(asset: dict) -> str | None:
 
 def _checksums(release: dict) -> dict:
     sums = {}
-    wheels = [a for a in release.get("assets", []) if a.get("name", "").endswith(".whl")]
-    if all(_sha(a) for a in wheels):
+    installable = [
+        a
+        for a in release.get("assets", [])
+        if a.get("name", "").endswith(".whl") or native_v2_archive_info(a.get("name", ""))
+    ]
+    if all(_sha(a) for a in installable):
         return sums
     for asset in release.get("assets", []):
         name = asset.get("name", "")
@@ -160,7 +215,7 @@ def _checksums(release: dict) -> dict:
             "sha256sums",
             "sha256sums.txt",
             "checksums.txt",
-        } and not name.endswith(".whl.sha256"):
+        } and not name.endswith((".whl.sha256", ".tar.gz.sha256")):
             continue
         if asset.get("size", 0) > 256 * 1024 or not asset_url(
             asset.get("browser_download_url", ""), name
@@ -193,7 +248,9 @@ def _checksums(release: dict) -> dict:
             match = re.fullmatch(r"([a-fA-F0-9]{64})[ \t]+\*?(.+)", line.strip())
             if match:
                 filename, digest = match[2].removeprefix("./"), match[1].lower()
-            elif name.endswith(".whl.sha256") and re.fullmatch(r"[a-fA-F0-9]{64}", line.strip()):
+            elif name.endswith((".whl.sha256", ".tar.gz.sha256")) and re.fullmatch(
+                r"[a-fA-F0-9]{64}", line.strip()
+            ):
                 filename, digest = name[:-7], line.strip().lower()
             else:
                 continue
@@ -208,20 +265,34 @@ def parse_release(release: dict, sums: dict | None = None) -> list[dict]:
         return []
     sums = sums or {}
     assets = []
+    native_assets = []
     for asset in release.get("assets", []):
-        info = wheel_info(asset.get("name", ""))
-        if not info:
+        name = asset.get("name", "")
+        info = wheel_info(name)
+        if info:
+            assets.append(
+                {
+                    **info,
+                    "asset_id": asset["id"],
+                    "name": name,
+                    "url": asset["browser_download_url"],
+                    "bytes": asset.get("size", 0),
+                    "sha256": _sha(asset) or sums.get(name),
+                }
+            )
             continue
-        assets.append(
-            {
-                **info,
-                "asset_id": asset["id"],
-                "name": asset["name"],
-                "url": asset["browser_download_url"],
-                "bytes": asset.get("size", 0),
-                "sha256": _sha(asset) or sums.get(asset["name"]),
-            }
-        )
+        native_info = native_v2_archive_info(name)
+        if native_info:
+            native_assets.append(
+                {
+                    **native_info,
+                    "asset_id": asset["id"],
+                    "name": name,
+                    "url": asset["browser_download_url"],
+                    "bytes": asset.get("size", 0),
+                    "sha256": _sha(asset) or sums.get(name),
+                }
+            )
     notes = release.get("body") or ""
     title = release.get("name") or release["tag_name"]
     cuda_targets = set(re.findall(r"\bCUDA\s*[:：]?\s*`?(\d+\.\d+)\b", notes, re.IGNORECASE))
@@ -295,6 +366,55 @@ def parse_release(release: dict, sums: dict | None = None) -> list[dict]:
                 "url": main["url"],
                 "sha256": main["sha256"],
                 "bytes": sum(a["bytes"] for a in selected),
+                "problems": problems,
+                "source": "github",
+            }
+        )
+    for native in native_assets:
+        problems = []
+        if native["sha256"] and sums.get(native["name"]) and native["sha256"] != sums[native["name"]]:
+            problems.append("官方 SHA256 校验信息冲突 / Conflicting official SHA256 checksums")
+        if not native["sha256"]:
+            problems.append("缺少官方 SHA256 校验信息 / Official SHA256 is missing")
+        if not asset_url(native["url"], native["name"]):
+            problems.append("发行附件地址无效 / Invalid release asset URL")
+        cuda = native.get("cuda") or (next(iter(cuda_targets)) if len(cuda_targets) == 1 else None)
+        if not cuda and len(cuda_targets) > 1:
+            problems.append("发布说明未明确单一 CUDA 构建目标 / No unambiguous CUDA build target")
+        if not re.search(r"\bV100\b|\bSM[_ -]?70\b", notes + " " + title, re.IGNORECASE):
+            problems.append("发布说明未声明 V100/SM70 支持 / V100/SM70 support is not declared")
+        identity = hashlib.sha256(
+            json.dumps(
+                [(native["asset_id"], native["sha256"])], separators=(",", ":")
+            ).encode()
+        ).hexdigest()[:12]
+        variant = native.get("variant") or "bundle"
+        display_title = title
+        if variant == "thin" and "thin" not in display_title.lower():
+            display_title = f"{title} (Thin)"
+        result.append(
+            {
+                "id": f"github-{native['asset_id']}-{identity}",
+                "version": release["tag_name"].removeprefix("v"),
+                "tag": release["tag_name"],
+                "title": display_title,
+                "release_id": release["id"],
+                "evidence": f"{RELEASES_URL}/tag/{release['tag_name']}",
+                "published_at": release.get("published_at"),
+                "prerelease": experimental,
+                "runtime_kind": "native_v2",
+                "variant": variant,
+                "min_glibc": "2.34",
+                "python": None,
+                "platform": native["platforms"][0],
+                "platforms": native["platforms"],
+                "cuda": cuda,
+                "torch": None,
+                "compute_capabilities": [[7, 0]],
+                "assets": [native],
+                "url": native["url"],
+                "sha256": native["sha256"],
+                "bytes": native["bytes"],
                 "problems": problems,
                 "source": "github",
             }
@@ -382,7 +502,9 @@ def verify_mirror_catalog(payload: dict, keys: dict | None = None) -> list[dict]
             if not isinstance(asset, dict):
                 valid = False
                 break
-            info = wheel_info(str(asset.get("name") or ""))
+            info = wheel_info(str(asset.get("name") or "")) or native_v2_archive_info(
+                str(asset.get("name") or "")
+            )
             sha = str(asset.get("sha256") or "").lower()
             if (
                 not info
@@ -406,8 +528,16 @@ def verify_mirror_catalog(payload: dict, keys: dict | None = None) -> list[dict]
         if not valid or not clean_assets:
             continue
         main = clean_assets[0]
+        if main.get("runtime_kind") == "native_v2":
+            row.setdefault("runtime_kind", "native_v2")
+            row.setdefault("variant", main.get("variant") or "bundle")
+            row.setdefault("min_glibc", "2.34")
         row.setdefault("tag", "v" + str(row["version"]))
-        row.setdefault("title", "1Cat-vLLM " + str(row["version"]))
+        row.setdefault(
+            "title",
+            ("1CatRT " if row.get("runtime_kind") == "native_v2" else "1Cat-vLLM ")
+            + str(row["version"]),
+        )
         row.setdefault("evidence", f"{RELEASES_URL}/tag/{row['tag']}")
         row.setdefault("prerelease", False)
         row["python"] = row.get("python") or main["python"]
@@ -489,6 +619,24 @@ def fetch_releases() -> list[dict]:
             if mirror_error is not None:
                 raise
             raise
+    elif not any(r.get("runtime_kind") == "native_v2" for r in rows):
+        # Supplement V1-only domestic mirrors with native 1CatRT V2 releases from GitHub
+        # when reachable, without ever failing mirror catalog discovery if offline.
+        try:
+            seen_shas = {str(r.get("sha256") or "").lower() for r in rows if r.get("sha256")}
+            seen_ids = {r.get("id") for r in rows}
+            for gh_row in fetch_github_releases():
+                if gh_row.get("runtime_kind") != "native_v2":
+                    continue
+                gh_sha = str(gh_row.get("sha256") or "").lower()
+                if gh_row.get("id") in seen_ids or (gh_sha and gh_sha in seen_shas):
+                    continue
+                rows.append(gh_row)
+                seen_ids.add(gh_row.get("id"))
+                if gh_sha:
+                    seen_shas.add(gh_sha)
+        except Exception:
+            pass
 
     # Release publication time alone is not version order (older tags can be republished).
     def ordering(row):
@@ -496,7 +644,8 @@ def fetch_releases() -> list[dict]:
             version = Version(row["version"])
         except ValueError:
             version = Version("0")
-        return version, row.get("published_at") or "", row["id"]
+        is_bundle = 0 if row.get("variant") == "thin" else 1
+        return version, is_bundle, row.get("published_at") or "", row["id"]
 
     return sorted(rows, key=ordering, reverse=True)
 
@@ -639,6 +788,9 @@ def availability(release: dict, devices: list[dict]) -> list[str]:
         problems.append(
             "自动安装目前支持 Linux x86_64 / Automatic installation requires Linux x86_64"
         )
+    elif release.get("runtime_kind") == "native_v2":
+        if not any("x86_64" in p and "linux" in p for p in release.get("platforms", [])):
+            problems.append("此运行包与本机平台不兼容 / Runtime archive platform is incompatible")
     elif not set(release.get("platforms", [])) & set(platform_tags()):
         problems.append("此 wheel 与本机平台不兼容 / Wheel platform is incompatible")
     glibc_problem = glibc_incompatibility(release)

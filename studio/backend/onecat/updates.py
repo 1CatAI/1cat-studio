@@ -256,7 +256,7 @@ def _active_engine_runtime_mismatch(current_runtime: dict | None) -> dict | None
         return None
     try:
         active = db.get("engine", "active", {}) or {}
-        if active.get("state") not in {"running", "starting"} and not active.get("pid"):
+        if active.get("state") not in {"ready", "loading", "running", "starting"} and not active.get("pid"):
             return None
         profile = active.get("profile") or {}
         active_rt_id = profile.get("runtime_id")
@@ -332,11 +332,14 @@ def _build_runtime_update(
     if use_catalog_as_primary and chosen_catalog:
         target_rt_ver = str(chosen_catalog["version"])
         needs_rt_upgrade = _is_newer_runtime(target_rt_ver, cur_rt_ver)
+        is_v2 = chosen_catalog.get("runtime_kind") == "native_v2"
         return {
-            "name": chosen_catalog.get("title") or f"1Cat-vLLM {target_rt_ver}",
+            "name": chosen_catalog.get("title") or (f"1CatRT {target_rt_ver}" if is_v2 else f"1Cat-vLLM {target_rt_ver}"),
             "version": target_rt_ver,
             "current_version": _norm_rt_version(cur_rt_ver) or None,
-            "package_format": "wheel",
+            "package_format": "native-v2-tar.gz" if is_v2 else "wheel",
+            "runtime_kind": "native_v2" if is_v2 else "python_v1",
+            "variant": chosen_catalog.get("variant"),
             "size": int(chosen_catalog.get("bytes") or 0) or None,
             "downloadable": True,
             "can_direct_upgrade": True,
@@ -356,11 +359,14 @@ def _build_runtime_update(
         rt_total_size = (int(chosen_manifest["size"]) + comp_bytes) if chosen_manifest.get("size") else (
             int(chosen_catalog.get("bytes") or 0) or None if chosen_catalog else None
         )
+        pkg_fmt = chosen_manifest.get("package_format") or "wheel"
+        is_v2 = pkg_fmt == "native-v2-tar.gz" or chosen_manifest.get("runtime_kind") == "native_v2"
         return {
-            "name": chosen_manifest.get("name") or f"1Cat-vLLM {target_rt_ver}",
+            "name": chosen_manifest.get("name") or (f"1CatRT {target_rt_ver}" if is_v2 else f"1Cat-vLLM {target_rt_ver}"),
             "version": target_rt_ver,
             "current_version": _norm_rt_version(cur_rt_ver) or None,
-            "package_format": chosen_manifest.get("package_format") or "wheel",
+            "package_format": pkg_fmt,
+            "runtime_kind": "native_v2" if is_v2 else "python_v1",
             "size": rt_total_size,
             "downloadable": downloadable_rt or can_direct,
             "can_direct_upgrade": can_direct,

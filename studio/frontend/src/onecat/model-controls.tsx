@@ -15,13 +15,13 @@ import { readyInstancesOf, resolveActiveInstance, useSelectedModelAlias } from "
 import { useVramGuardedLaunch } from "./vram-clear";
 import "./styles/model-controls.css";
 
-export type ThinkingEffort = "low" | "medium" | "high" | "xhigh";
+export type ThinkingEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export type ThinkingSupport = { supported: boolean; required?: boolean; reason?: string | null; efforts?: ThinkingEffort[]; default_effort?: ThinkingEffort | null };
 export function thinkingEffort(support?: ThinkingSupport, wanted?: ThinkingEffort | null) {
   return wanted && support?.efforts?.includes(wanted) ? wanted : support?.default_effort || undefined;
 }
 // The facets fan out as the model's reasoning depth increases.
-const effortDepth = { low: 1, medium: 2, high: 3, xhigh: 4 };
+const effortDepth: Record<ThinkingEffort, number> = { low: 1, medium: 2, high: 3, xhigh: 4, max: 4 };
 
 function ThinkingMark({ depth }: { depth: number }) {
   const top = -depth * 1.35;
@@ -48,7 +48,13 @@ export function ThinkingToggle({ value, effort, onChange, support, disabled }: {
   const allowOff = !support?.required;
   const stops = allowOff ? [undefined, ...levels] : levels;
   const index = Math.max(0, stops.indexOf(value ? chosen : undefined));
-  const labels = { low: t("低", "Low"), medium: t("中", "Medium"), high: t("高", "High"), xhigh: t("极高", "Extra high") };
+  const labels: Record<ThinkingEffort, string> = {
+    low: t("低", "Low"),
+    medium: t("中", "Medium"),
+    high: t("高", "High"),
+    xhigh: t("极高", "Extra high"),
+    max: t("最大", "Max"),
+  };
   const names = stops.map(level => level ? labels[level] : t("关闭", "Off"));
   const label = names[index];
   const selected = stops[index];

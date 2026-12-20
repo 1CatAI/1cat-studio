@@ -99,15 +99,22 @@ def list_jobs() -> list[dict]:
             })
         if record["state"] not in TERMINAL and record.get("pid"):
             if (
-                record.get("kind") in {"download_model", "creative_download"}
+                (
+                    record.get("kind") in {"download_model", "creative_download"}
+                    or (
+                        record.get("kind") == "install_runtime"
+                        and record.get("stage")
+                        in {"downloading_runtime", "downloading", "waiting_for_runtime"}
+                    )
+                )
                 and record.get("cancel_requested")
                 and record.get("cancel_requested_at")
                 and time.time() - record["cancel_requested_at"] >= DOWNLOAD_CANCEL_GRACE
                 and same_process(record["pid"], record.get("process_created"))
             ):
-                # Hub thread pools can wait indefinitely after SIGTERM. Only a
-                # cancelled, owned file-transfer worker may be killed; inference
-                # and runtime-installation processes keep cooperative teardown.
+                # Hub thread pools and mirror installers can wait indefinitely after
+                # SIGTERM. Only a cancelled, owned file-transfer/runtime-install worker
+                # may be killed; GPU lifecycle teardown remains cooperative.
                 try:
                     process = psutil.Process(record["pid"])
                     latest = db.get("jobs", record["id"], {})
@@ -116,7 +123,10 @@ def list_jobs() -> list[dict]:
                         and latest.get("state") not in TERMINAL
                         and abs(process.create_time() - record["process_created"]) < 0.01
                     ):
-                        process.kill()
+                        try:
+                            os.killpg(record["pid"], signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError, OSError):
+                            process.kill()
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     pass
             if not same_process(record["pid"], record.get("process_created")):

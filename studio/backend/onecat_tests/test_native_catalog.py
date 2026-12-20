@@ -227,10 +227,17 @@ def test_muse_draft_is_optional_and_precision_specific(repo, native, monkeypatch
 
 
 def test_native_import_does_not_take_over_legacy_profiles(native, tmp_path):
-    assert activation.best_runtime("1.6") is None
+    # V1-only models (e.g. GLM) never pick 1CatRT V2; dual-engine models (Qwen4) can run on V2.
+    assert activation.best_runtime("1.6", "LibertAIDAI/GLM-5.3-Flash-NVFP4") is None
+    assert activation.best_runtime("1.6", "Qwen/Qwen4-35B-A3B-FP8") == native
     legacy = {"id": "py", "name": "vLLM", "validated": True}
     db.put("runtimes", "py", legacy)
-    assert activation.best_runtime("2.0", "Qwen/Qwen4-35B-A3B-FP8") == legacy
+    # Existing 1.6 legacy presets stay on V1 while a V1 runtime is still installed.
+    assert activation.best_runtime("1.6") == legacy
+    assert activation.best_runtime("1.6", "Qwen/Qwen4-35B-A3B-FP8") == legacy
+    assert activation.best_runtime("2.0", "LibertAIDAI/GLM-5.3-Flash-NVFP4") == legacy
+    # V2 presets and 1CatRT-only models pick 1CatRT V2.
+    assert activation.best_runtime("2.0", "Qwen/Qwen4-35B-A3B-FP8") == native
     assert activation.best_runtime("1.6", NEMO) == native
     binary = tmp_path / "onecat"
     binary.write_text("#!/bin/sh\necho 'onecat 2.0.0'\n")

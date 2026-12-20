@@ -500,6 +500,8 @@ export type RequestMetrics = {
   agent_task_id?: string | null;
   swarm_id?: string | null;
   queue_s?: number | null;
+  endpoint?: string | null;
+  protocol_endpoint?: string | null;
 };
 export type RequestRecord = {
   id: string;
@@ -532,21 +534,26 @@ export type DecodeAggregate = {
 export type Runtime = {
   id: string;
   name: string;
+  kind?: string;
+  binary_path?: string;
   python_path: string;
   working_directory?: string;
   validated: boolean;
   managed?: boolean;
   capabilities?: {
+    runtime_kind?: string;
+    engine_version?: string;
     distribution_version?: string;
-    python_version: string;
-    vllm_version: string;
-    torch_version: string;
-    cuda_version: string;
+    python_version?: string;
+    vllm_version?: string;
+    torch_version?: string;
+    cuda_version?: string;
     source_snapshot?: string;
     studio_bridge?: {
+      native_v2?: boolean;
       zero_env_auto_profile?: boolean;
       preflight_admission?: boolean;
-      status_endpoint?: boolean;
+      status_endpoint?: boolean | string;
     };
   };
 };
@@ -591,6 +598,23 @@ export type Profile = {
   enforce_eager: boolean;
   enable_prefix_caching: boolean;
   ple_offload?: "auto" | "ram" | "disk";
+  hicache_gb?: number;
+  default_greedy?: boolean;
+  default_chat_template_kwargs?: Record<string, unknown> | null;
+  default_max_tokens?: number | null;
+  request_timeout_s?: number | null;
+  max_queue_depth?: number | null;
+  max_body_mb?: number | null;
+  pack_dir?: string | null;
+  embed_from?: string | null;
+  lora_adapters?: string[];
+  compact_prefill_lane?: boolean;
+  schedule_policy?: "lpm" | "fcfs" | null;
+  radix_eviction_policy?: "state_cost" | "lru" | null;
+  hybrid_checkpoints_level?: "minimal" | "fork_endpoint" | "chunked" | null;
+  prefix_state_vram_ratio?: number | null;
+  allowed_local_media_path?: string[];
+  allow_private_media_urls?: boolean;
   speculative_config: Record<string, unknown> | null;
   extra_args: string[];
   default_sampling: Record<string, unknown>;
@@ -714,6 +738,7 @@ export type Message = {
 };
 export type Settings = {
   model_directory: string;
+  pack_cache_directory?: string;
   modelscope_endpoint: string;
   idle_unload_minutes: number;
   autostart_profile: string | null;
@@ -725,6 +750,37 @@ export type Settings = {
   locale: "zh-CN" | "en";
   theme: "light" | "dark" | "system";
   modelscope_token_set?: boolean;
+};
+
+export type StorageDisk = {
+  id: string;
+  device: string;
+  mount_point: string;
+  fstype: string;
+  kind: "system" | "nvme" | "local" | "network";
+  is_system: boolean;
+  is_network: boolean;
+  writable: boolean;
+  total_bytes: number;
+  used_bytes: number;
+  free_bytes: number;
+  used_percent: number;
+  recommended_root: string;
+  recommended_models_dir: string;
+  recommended_pack_cache_dir: string;
+  selected_models: boolean;
+  selected_cache: boolean;
+  recommended: boolean;
+};
+
+export type StorageOverview = {
+  model_directory: string;
+  pack_cache_directory: string;
+  default_model_directory: string;
+  default_pack_cache_directory: string;
+  unified: boolean;
+  storage_root: string | null;
+  disks: StorageDisk[];
 };
 
 export function newMessageId() {

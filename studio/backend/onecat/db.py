@@ -123,6 +123,7 @@ def settings() -> dict:
     stored.pop("hf_endpoint", None)
     return {
         "model_directory": str(state_root() / "models"),
+        "pack_cache_directory": "",
         "modelscope_endpoint": "https://modelscope.cn",
         "idle_unload_minutes": 0,
         "autostart_profile": None,

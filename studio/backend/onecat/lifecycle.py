@@ -43,12 +43,35 @@ def log_progress(text: str, previous: dict | None = None) -> dict:
             continue
         selected = None
         if any(
-            s in lower for s in ("loading safetensors", "loading checkpoint", "loading weights")
+            s in lower
+            for s in (
+                "loading safetensors",
+                "loading checkpoint",
+                "loading weights",
+                "loaded .1cw weight arena",
+                "mapped ram-resident ple",
+                "cache hit: reusing pre-packed .1cw",
+                "packing safetensors",
+                "packing qwen4",
+                "packing inkling2",
+                "packing ",
+                "[onecat auto-pack]",
+                "auto-pack",
+            )
         ):
             selected = "loading_weights"
         elif any(s in lower for s in ("torch.compile", "compiling", "compile time", "inductor")):
             selected = "compiling"
-        elif any(s in lower for s in ("capturing cuda", "graph capture", "capturing graphs")):
+        elif any(
+            s in lower
+            for s in (
+                "capturing cuda",
+                "graph capture",
+                "capturing graphs",
+                "measured resident capacity after eager graph capture",
+                "graph_s=",
+            )
+        ):
             selected = "capturing_graphs"
         elif any(
             s in lower
@@ -56,6 +79,10 @@ def log_progress(text: str, previous: dict | None = None) -> dict:
                 "application startup complete",
                 "uvicorn running",
                 "engine initialization complete",
+                "api server listening",
+                "listening on http://",
+                "ready in ",
+                "1cat-vllm 2.",
             )
         ):
             selected = "checking_service"
@@ -66,6 +93,40 @@ def log_progress(text: str, previous: dict | None = None) -> dict:
                 done, total = map(int, count.groups())
                 if total and 0 <= done <= total:
                     progress = {"done": done, "total": total, "percent": done / total * 100}
+            elif phase == "loading_weights" and ("auto-pack" in lower or "packing" in lower):
+                rank_match = re.search(
+                    r"\b(?:rank|shard|layer|tensor)s?\s*[=:]?\s*(\d+)\s*/\s*(\d+)\b",
+                    line,
+                    re.IGNORECASE,
+                )
+                pct_match = re.search(
+                    r"\bpct\s*[=:]\s*(\d+(?:\.\d+)?)\s*%?",
+                    line,
+                    re.IGNORECASE,
+                ) or re.search(r"(?<![\w.])(\d+(?:\.\d+)?)\s*%", line)
+                done: int | None = None
+                total: int | None = None
+                if rank_match:
+                    d_val, t_val = map(int, rank_match.groups())
+                    if t_val > 0 and 0 <= d_val <= t_val:
+                        done, total = d_val, t_val
+                pct: float | None = None
+                if pct_match:
+                    p_val = float(pct_match.group(1))
+                    if 0.0 <= p_val <= 100.0:
+                        pct = p_val
+                if done is not None and total is not None:
+                    progress = {
+                        "done": done,
+                        "total": total,
+                        "percent": pct if pct is not None else (done / total * 100.0),
+                    }
+                elif pct is not None:
+                    progress = {
+                        "done": int(round(pct)),
+                        "total": 100,
+                        "percent": pct,
+                    }
     return {"phase": phase, "detail": detail, "phase_progress": progress}
 
 
@@ -77,9 +138,11 @@ def healthy(data: dict, client=None) -> bool:
     base = f"http://127.0.0.1:{int(data['port'])}"
     headers = {"Authorization": "Bearer " + data.get("api_key", "")}
     try:
-        health = client.get(base + "/health", headers=headers)
-        if not health.is_success:
-            return False
+        ready = client.get(base + "/ready", headers=headers)
+        if not ready.is_success:
+            health = client.get(base + "/health", headers=headers)
+            if not health.is_success:
+                return False
         response = client.get(base + "/v1/models", headers=headers)
         return response.is_success and any(
             m.get("id") == data["profile"]["served_model_name"]

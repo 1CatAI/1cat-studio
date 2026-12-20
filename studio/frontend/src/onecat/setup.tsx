@@ -35,7 +35,7 @@ export function SetupPage() {
   const hasRuntime = !!runtimes?.items.some((r) => r.validated);
   const hasModel = !!models?.items.length;
   const isReady = engine?.state === "ready";
-  const [name, setName] = useState("1Cat-vLLM"),
+  const [name, setName] = useState("1CatRT"),
     [python, setPython] = useState(""),
     [cwd, setCwd] = useState(""),
     [environment, setEnvironment] = useState("{}"),
@@ -92,16 +92,25 @@ export function SetupPage() {
         <TabsContent value="install"><RuntimeInstaller /></TabsContent>
         <TabsContent value="import">
           <div className="oc-panel">
-            <h2>{t("导入已安装的 vLLM 或 1CatRT", "Import an existing vLLM or 1CatRT runtime")}</h2>
+            <h2>{t("导入已安装的 1CatRT 或 vLLM", "Import an existing 1CatRT or vLLM runtime")}</h2>
             <div className="oc-form-grid">
               <Field label={t("环境名称", "Runtime name")}>
                 <Input value={name} onChange={(e) => setName(e.target.value)} />
               </Field>
-              <Field label={t("Python 或 1CatRT 的 onecat 可执行文件", "Python or 1CatRT onecat executable")}>
+              <Field
+                label={t("可执行文件路径（1CatRT onecat 或 Python）", "Executable path (1CatRT onecat or Python)")}
+                hint={t(
+                  "可填写原生 1CatRT V2 的 onecat 二进制路径，或旧版 1Cat-vLLM V1 虚拟环境 Python 路径。",
+                  "Enter either a native 1CatRT V2 onecat binary path or a legacy 1Cat-vLLM V1 venv Python path.",
+                )}
+              >
                 <Input
                   value={python}
                   onChange={(e) => setPython(e.target.value)}
-                  placeholder="/path/to/environment/bin/python"
+                  placeholder={t(
+                    "/path/to/venv/bin/python 或 /usr/local/bin/onecat",
+                    "/path/to/venv/bin/python or /usr/local/bin/onecat",
+                  )}
                 />
               </Field>
               <Field

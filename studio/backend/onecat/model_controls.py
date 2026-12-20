@@ -41,21 +41,21 @@ def _template_support(files: tuple) -> tuple[bool, tuple[str, ...], bool, str, b
             if accepted:
                 values = ast.literal_eval(accepted[1])
                 if isinstance(values, (tuple, list)):
-                    efforts = tuple(v for v in ("low", "medium", "high", "xhigh") if v in values)
+                    efforts = tuple(v for v in ("low", "medium", "high", "xhigh", "max") if v in values)
             # Support Python chat encoders such as Qwen4 (encoding_qwen4.py).
             if not efforts:
                 py_efforts = re.search(r"\bSUPPORTED_REASONING_EFFORTS\s*=\s*(\([^)]*\))", text)
                 if py_efforts:
                     values = ast.literal_eval(py_efforts[1])
                     if isinstance(values, (tuple, list)):
-                        efforts = tuple(v for v in ("low", "medium", "high", "xhigh") if v in values)
+                        efforts = tuple(v for v in ("low", "medium", "high", "xhigh", "max") if v in values)
             # Muse declares reasoning_effort_map without an off level. Inkling includes "none".
             if not efforts:
                 effort_map = re.search(r"\b(?:reasoning_)?effort_map\s*=\s*(\{[^}]*\})", text)
                 if effort_map:
                     mapping = ast.literal_eval(effort_map[1])
                     if isinstance(mapping, dict):
-                        efforts = tuple(v for v in ("low", "medium", "high", "xhigh") if v in mapping)
+                        efforts = tuple(v for v in ("low", "medium", "high", "xhigh", "max") if v in mapping)
                         if efforts and not supported:
                             supported = True
                             mode = "reasoning_effort"
@@ -87,6 +87,21 @@ def thinking_support(profile: dict) -> dict:
             except OSError:
                 pass
     supported, efforts, preserve, mode, required, declared_default = _template_support(tuple(files))
+    if not supported and path:
+        folder = Path(path).expanduser()
+        if (folder / "tekken.json").is_file() and (folder / "params.json").is_file():
+            try:
+                cfg = native_rt.read_config(folder / "params.json")
+                if cfg.get("model_type") == "mistral5":
+                    # Mistral 5 Tekken v15 exposes reasoning_effort in {"none", "low", "high", "max"}.
+                    supported = True
+                    efforts = ("low", "high", "max")
+                    preserve = False
+                    mode = "reasoning_effort"
+                    required = False
+                    declared_default = "high"
+            except (OSError, ValueError):
+                pass
     default_effort = declared_default or (
         "high"
         if "high" in efforts and (mode == "reasoning_effort" or "medium" not in efforts)

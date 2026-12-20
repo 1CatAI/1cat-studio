@@ -81,7 +81,7 @@ function gpuSelectionLabel(uuids: string[] | undefined, devices?: GPU[], tp?: nu
     : `TP${count}`;
 }
 
-export function newProfile(model: Model, runtimeId: string): Profile {
+export function newProfile(model: Model, runtimeId: string, isV2 = false): Profile {
   return {
     name: modelLabel(model.name),
     catalog_id: model.catalog_id || null,
@@ -101,7 +101,7 @@ export function newProfile(model: Model, runtimeId: string): Profile {
     max_model_len: Math.min(model.max_context || 32768, 262144),
     max_num_batched_tokens: 4096,
     max_num_seqs: 4,
-    gpu_memory_utilization: 0.8,
+    gpu_memory_utilization: isV2 ? 0.9 : 0.8,
     attention_backend: null,
     enforce_eager: false,
     enable_prefix_caching: true,
@@ -183,7 +183,7 @@ export function ProfileEditor({
   agent?: boolean;
 }) {
   const t = useText();
-  const draftKey = (modelId ? "onecat:model-settings:" : "onecat:profile-draft:") + (initial.id || initial.model_path || "new");
+  const draftKey = (modelId ? "onecat:model-settings:" : "onecat:profile-draft:") + (initial.id || initial.model_path || initial.catalog_id || "new");
   const [p, setP] = useBrowserState<Profile>(draftKey + ":profile", initial),
     [extras, setExtras] = useBrowserState(draftKey + ":extras", JSON.stringify(initial.extra_args, null, 2)),
     [hardware, setHardware] = useBrowserState(draftKey + ":hardware", initial.hardware_profile ? JSON.stringify(initial.hardware_profile, null, 2) : ""),
@@ -197,6 +197,10 @@ export function ProfileEditor({
     "/api/models/list", 5000,
   );
   const [caps, setCaps] = useState<{
+    native_v2?: boolean;
+    runtime_compatible?: boolean;
+    runtime_mismatch_reason?: string;
+    bundled_dflash2?: boolean;
     verified: boolean;
     tool_parser?: string;
     vision: boolean;
@@ -236,6 +240,7 @@ export function ProfileEditor({
     mutation<typeof caps>("/api/profiles/capabilities", {
       model_path: p.model_path,
       runtime_id: p.runtime_id,
+      catalog_id: p.catalog_id || undefined,
     })
       .then((value) => {
         if (active) {
@@ -270,7 +275,13 @@ export function ProfileEditor({
     return () => {
       active = false;
     };
-  }, [p.model_path, p.runtime_id, capRevision]);
+  }, [p.model_path, p.runtime_id, p.catalog_id, capRevision]);
+  const selectedRuntime = runtimes?.items.find((r) => r.id === p.runtime_id);
+  const isNativeV2 =
+    selectedRuntime?.kind === "native_v2" ||
+    selectedRuntime?.capabilities?.runtime_kind === "native_v2" ||
+    selectedRuntime?.capabilities?.runtime_kind === "1catrt" ||
+    !!caps?.native_v2;
   const defaultMtp = caps?.default_speculative_config;
   const spec = specOverride ?? (defaultMtp ? JSON.stringify(defaultMtp, null, 2) : "");
   let specValue: Record<string, unknown> | null = null;
@@ -281,7 +292,8 @@ export function ProfileEditor({
   }
   const offersEntMtp = adaptiveMtp(defaultMtp);
   const dynamic = adaptiveMtp(specValue);
-  const depthOptions = (caps?.mtp_token_options || [1, 2, 3, 4]).filter(count => !dynamic || count >= 3);
+  const rawMtpOptions = caps?.mtp_token_options ?? (caps?.accelerators.includes("mtp") ? [1, 2, 3, 4] : []);
+  const depthOptions = rawMtpOptions.filter(count => !dynamic || count >= 3);
   function chooseDepth(count: number) {
     setP((prev) => (prev.auto_profile ? { ...prev, auto_profile: false } : prev));
     const next = { ...specValue, num_speculative_tokens: count };
@@ -303,7 +315,21 @@ export function ProfileEditor({
     }
     if (method === "dflash") {
       setDraftError("");
-      setSpec(JSON.stringify({ method, kv_cache_dtype: "auto", draft_sample_method: "probabilistic",
+      if (caps?.bundled_dflash2) {
+        setSpec(
+          JSON.stringify(
+            caps.default_speculative_config || {
+              method: "dflash2",
+              num_speculative_tokens: 7,
+              dynamic: true,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      setSpec(JSON.stringify({ method: isNativeV2 ? "dflash2" : method, kv_cache_dtype: "auto", draft_sample_method: "probabilistic",
         ...caps?.draft_speculative_config, model: caps?.draft_local_path || "" }, null, 2));
       return;
     }
@@ -313,12 +339,15 @@ export function ProfileEditor({
       ? { ...mtp, sampling_policy: { adaptive_mtp: "off" } } : mtp;
     setSpec(JSON.stringify(chosen, null, 2));
   }
-  const supportsDflash = !!caps?.accelerators.includes("dflash");
+  const supportsDflash = !!caps?.accelerators.includes("dflash") || !!caps?.accelerators.includes("dflash2");
+  const hasBundledDraft = !!caps?.bundled_dflash2;
   const draftRepo = caps?.draft_repo_id;
   const revision = caps?.draft_download_revision;
   const draftPath = caps && "draft_local_path" in caps ? caps.draft_local_path : specValue?.model;
-  const wantsDraft = specValue?.method === "dflash";
-  const needsDraft = wantsDraft && !!caps && !draftPath;
+  const wantsDraft = specValue?.method === "dflash" || specValue?.method === "dflash2";
+  const needsDraft = wantsDraft && !!caps && !hasBundledDraft && !draftPath;
+  const runtimeIncompatible = caps?.runtime_compatible === false;
+  const v2InvalidTp = isNativeV2 && p.gpu_uuids.length > 0 && ![1, 2, 4, 8].includes(p.gpu_uuids.length);
   const [draftId, setDraftId] = useBrowserState<string | null>(
     "onecat:dflash-job:" + p.runtime_id + ":" + p.model_path, null);
   const [draftError, setDraftError] = useState("");
@@ -375,7 +404,6 @@ export function ProfileEditor({
       ...(prev.auto_profile && manualKeys.has(key) && prev[key] !== value ? { auto_profile: false } : {}),
     }));
   }
-  const selectedRuntime = runtimes?.items.find((r) => r.id === p.runtime_id);
   const supportsAutoProfile = !!selectedRuntime?.capabilities?.studio_bridge?.zero_env_auto_profile;
   const [vramEstimate, setVramEstimate] = useState<VramEstimate | null>(null);
   const gpuKey = p.gpu_uuids.join(",");
@@ -387,10 +415,12 @@ export function ProfileEditor({
       mutation<VramEstimate>("/api/profiles/estimate-vram", {
         model_path: p.model_path || undefined,
         catalog_id: p.catalog_id || undefined,
+        runtime_id: p.runtime_id || undefined,
         gpu_uuids: p.gpu_uuids.length ? p.gpu_uuids : undefined,
         tensor_parallel_size: p.gpu_uuids.length || p.tensor_parallel_size || 1,
         max_model_len: p.max_model_len,
         max_num_seqs: p.max_num_seqs,
+        max_num_batched_tokens: p.max_num_batched_tokens,
         kv_cache_dtype: p.kv_cache_dtype || caps?.default_kv_cache_dtype || "auto",
         gpu_memory_utilization: p.gpu_memory_utilization,
         speculative_config: specMethodKey ? { method: specMethodKey } : null,
@@ -398,6 +428,9 @@ export function ProfileEditor({
         draft_repo_id: caps?.draft_repo_id || undefined,
         ple_offload: p.ple_offload || "auto",
         auto_profile: !!p.auto_profile,
+        hicache_gb: p.hicache_gb || 0,
+        pack_dir: p.pack_dir || undefined,
+        compact_prefill_lane: !!p.compact_prefill_lane,
       })
         .then((result) => {
           if (active) setVramEstimate(result);
@@ -413,20 +446,25 @@ export function ProfileEditor({
   }, [
     p.model_path,
     p.catalog_id,
+    p.runtime_id,
     gpuKey,
     p.tensor_parallel_size,
     p.max_model_len,
     p.max_num_seqs,
+    p.max_num_batched_tokens,
     p.kv_cache_dtype,
     p.gpu_memory_utilization,
     p.ple_offload,
     p.auto_profile,
+    p.hicache_gb,
+    p.pack_dir,
+    p.compact_prefill_lane,
     specMethodKey,
     caps?.default_kv_cache_dtype,
     caps?.draft_bytes,
     caps?.draft_repo_id,
   ]);
-  const canSave = !saving && !!caps && !needsDraft && !!p.name && !!p.model_path && !!p.runtime_id && !!p.gpu_uuids.length;
+  const canSave = !saving && !!caps && !runtimeIncompatible && !v2InvalidTp && !needsDraft && !!p.name && !!p.model_path && !!p.runtime_id && !!p.gpu_uuids.length;
   const pleLabels: Record<string, string> = {
     auto: t("自动", "Auto"),
     ram: t("内存", "RAM"),
@@ -453,6 +491,7 @@ export function ProfileEditor({
   const suggestInt8ForLongCtx =
     p.max_model_len >= 524288 &&
     !!caps?.int8_kv_available &&
+    effectiveKv !== "int8" &&
     effectiveKv !== "int8_per_token_head" &&
     !!vramEstimate &&
     vramEstimate.status !== "ok";
@@ -476,7 +515,7 @@ export function ProfileEditor({
     setSaving(true);
     try {
       const profile = await mutation<Profile>("/api/profiles", {
-        ...p, dtype: undefined, kv_cache_dtype: p.kv_cache_dtype || undefined, ple_offload: pleMode, speculative_config: specOverride === null ? undefined : wantsDraft ? { ...specValue, model: draftPath } : spec.trim() ? JSON.parse(spec) : null,
+        ...p, dtype: undefined, kv_cache_dtype: p.kv_cache_dtype || undefined, ple_offload: pleMode, speculative_config: specOverride === null ? undefined : wantsDraft ? (hasBundledDraft ? specValue : { ...specValue, model: draftPath }) : spec.trim() ? JSON.parse(spec) : null,
         extra_args: JSON.parse(extras), default_sampling: { ...p.default_sampling, max_tokens: null },
         max_num_batched_tokens: undefined, attention_backend: undefined, quantization: undefined,
         tool_calling: undefined, tool_parser: undefined,
@@ -527,6 +566,17 @@ export function ProfileEditor({
       }
     >
       {!!changed.length && <p className="oc-profile-change" role="status">{t("重启后应用", "Apply on restart")}: {changed.map(([label, before, after]) => `${label} ${before} → ${after}`).join(" · ")}</p>}
+      {runtimeIncompatible && (
+        <ErrorNotice
+          error={
+            caps?.runtime_mismatch_reason ||
+            t(
+              "当前所选运行环境与该模型不兼容，请在下方高级设置中切换匹配的运行环境。",
+              "The selected runtime is not compatible with this model. Choose a compatible runtime in Advanced settings.",
+            )
+          }
+        />
+      )}
       {supportsAutoProfile && (
         <div
           className="oc-autotune-bar"
@@ -555,6 +605,19 @@ export function ProfileEditor({
           >
             <span className="oc-switch-thumb" />
           </button>
+        </div>
+      )}
+      {isNativeV2 && (
+        <div
+          className="oc-ctx-hint"
+          style={{ marginTop: 8, marginBottom: 8 }}
+        >
+          <span>
+            {t(
+              "1CatRT V2 纯 Rust 引擎：首次加载自动预打包 .1cw 至本地持久化缓存，二次加载秒级就绪；开启「自动调优」时并发与上下文按显存自动最优分配。",
+              "1CatRT V2 pure-Rust engine: first launch auto-packs .1cw into persistent local cache for fast reloads; Auto-tune resolves VRAM-optimal concurrency & context.",
+            )}
+          </span>
         </div>
       )}
       <VramMeter
@@ -596,7 +659,7 @@ export function ProfileEditor({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => set("kv_cache_dtype", "int8_per_token_head")}
+                onClick={() => set("kv_cache_dtype", isNativeV2 ? "int8" : "int8_per_token_head")}
               >
                 {t("切换 INT8 KV", "Switch to INT8 KV")}
               </Button>
@@ -604,47 +667,87 @@ export function ProfileEditor({
           )}
         </div>
         <div className="oc-field oc-concurrency-presets">
-          <span className="oc-field-label">{t("服务并发", "Concurrency")}</span>
+          <span className="oc-field-label">
+            {t("服务并发", "Concurrency")}
+            {isNativeV2 && p.auto_profile ? (
+              <span className="oc-muted" style={{ marginLeft: 6, fontWeight: 400 }}>
+                {t("（自动调优已接管）", "(Auto-managed)")}
+              </span>
+            ) : null}
+          </span>
           <div className="oc-actions" role="group" aria-label={t("服务并发", "Concurrency")}>
-            {Array.from(new Set([1, 2, 4, 8, p.max_num_seqs])).sort((a, b) => a - b).map((value) => (
-              <Button key={value} type="button" size="sm" aria-pressed={p.max_num_seqs === value} variant={p.max_num_seqs === value ? "secondary" : "outline"} onClick={() => set("max_num_seqs", value)}>
-                <Check size={14} aria-hidden="true" />{value}
-              </Button>
-            ))}
+            {Array.from(
+              new Set(
+                isNativeV2
+                  ? [1, 4, 8, 16, 32, 64, p.max_num_seqs || 4]
+                  : [1, 2, 4, 8, p.max_num_seqs || 4],
+              ),
+            )
+              .sort((a, b) => a - b)
+              .map((value) => (
+                <Button
+                  key={value}
+                  type="button"
+                  size="sm"
+                  aria-pressed={!p.auto_profile && p.max_num_seqs === value}
+                  variant={!p.auto_profile && p.max_num_seqs === value ? "secondary" : "outline"}
+                  onClick={() => {
+                    if (isNativeV2 && p.auto_profile) {
+                      setP((prev) => ({ ...prev, auto_profile: false, max_num_seqs: value }));
+                    } else {
+                      set("max_num_seqs", value);
+                    }
+                  }}
+                >
+                  <Check size={14} aria-hidden="true" />{value}
+                </Button>
+              ))}
           </div>
         </div>
 
           <Field label={t("推理加速", "Acceleration")}>
             <select
-              value={dynamic ? "entmtp" : String(specValue?.method || "off")}
+              value={
+                dynamic
+                  ? "entmtp"
+                  : specValue?.method === "dflash2"
+                    ? "dflash"
+                    : String(specValue?.method || "off")
+              }
               onChange={e => chooseAcceleration(e.target.value)}
             >
               <option value="off">{t("关闭", "Off")}</option>
-              <option
-                value="mtp"
-                disabled={!caps?.accelerators.includes("mtp")}
-              >
-                {offersEntMtp ? `MTP${!dynamic && specValue?.method === "mtp" ? specValue.num_speculative_tokens : 5} · ${t("固定", "Fixed")}` : "MTP"}
-              </option>
+              {(caps?.accelerators.includes("mtp") || specValue?.method === "mtp") && (
+                <option
+                  value="mtp"
+                  disabled={!caps?.accelerators.includes("mtp")}
+                >
+                  {offersEntMtp ? `MTP${!dynamic && specValue?.method === "mtp" ? specValue.num_speculative_tokens : 5} · ${t("固定", "Fixed")}` : "MTP"}
+                </option>
+              )}
               {(offersEntMtp || dynamic) && <option value="entmtp" disabled={!offersEntMtp}>EntMTP · {t("动态", "Adaptive")}</option>}
               {(caps?.accelerators.includes("dspark") || specValue?.method === "dspark") && (
                 <option value="dspark" disabled={!caps?.accelerators.includes("dspark")}>
                   DSpark7 · {t("内置草稿", "Built-in")}
                 </option>
               )}
-              <option
-                value="dflash"
-                disabled={!supportsDflash}
-              >
-                {supportsDflash
-                  ? draftPath
-                    ? `DFlash2 · ${t("已就绪", "Ready")}`
-                    : `DFlash2 · ${t("需下载", "Download")}`
-                  : "DFlash2"}
-              </option>
+              {(supportsDflash || wantsDraft) && (
+                <option
+                  value="dflash"
+                  disabled={!supportsDflash}
+                >
+                  {supportsDflash
+                    ? hasBundledDraft
+                      ? `DFlash2 · ${t("已内置", "Built-in")}`
+                      : draftPath
+                        ? `DFlash2 · ${t("已就绪", "Ready")}`
+                        : `DFlash2 · ${t("需下载", "Download")}`
+                    : "DFlash2"}
+                </option>
+              )}
             </select>
           </Field>
-          {supportsDflash && !draftPath && !wantsDraft && !draftDownloading && (
+          {supportsDflash && !hasBundledDraft && !draftPath && !wantsDraft && !draftDownloading && (
             <div className="oc-dflash-card">
               <div className="oc-dflash-row">
                 <span className="oc-dflash-meta">
@@ -658,7 +761,7 @@ export function ProfileEditor({
               </div>
             </div>
           )}
-          {((wantsDraft && !!caps && !draftPath) || draftDownloading) && (
+          {((wantsDraft && !!caps && !hasBundledDraft && !draftPath) || draftDownloading) && (
             <div className="oc-dflash-card" role="status">
               <div className="oc-dflash-row">
                 <span className="oc-dflash-meta">
@@ -693,18 +796,20 @@ export function ProfileEditor({
                 : job?.state === "completed" && !draftPath ? t("校验中…", "Verifying…") : "")} />
             </div>
           )}
-          {wantsDraft && !!draftPath && (
+          {wantsDraft && (hasBundledDraft || !!draftPath) && (
             <div className="oc-dflash-card" data-ready="true">
               <div className="oc-dflash-row">
                 <span className="oc-dflash-meta">
                   <span className="oc-dflash-icon" aria-hidden="true"><Check size={14} /></span>
                   <strong>DFlash2</strong>
-                  <span className="oc-dflash-size">{t("已就绪", "Ready")}</span>
+                  <span className="oc-dflash-size">
+                    {hasBundledDraft ? t("已内置", "Built-in") : t("已就绪", "Ready")}
+                  </span>
                 </span>
               </div>
             </div>
           )}
-          {specValue?.method === "mtp" && (
+          {specValue?.method === "mtp" && depthOptions.length > 0 && (
             <Field
               label={t("MTP 预测 token 数", "MTP speculative tokens")}
               hint={t(
@@ -733,7 +838,7 @@ export function ProfileEditor({
               </Segments>
             </Field>
           )}
-          {hasPleNgram && (
+          {hasPleNgram && !isNativeV2 && (
             <Field
               label={t("N-gram 表存放 (PLE)", "N-gram table placement (PLE)")}
               hint={
@@ -1087,7 +1192,14 @@ export function ProfileEditor({
             </p>
           );
         })()}
-        {p.gpu_uuids.length > 0 && (p.gpu_uuids.length & (p.gpu_uuids.length - 1)) !== 0 && (
+        {v2InvalidTp ? (
+          <p role="alert" style={{ margin: "6px 0 0", fontSize: 12, color: "var(--oc-danger, #f87171)" }}>
+            {t(
+              `1CatRT V2 要求张量并行显卡数量为 2 的幂（1 / 2 / 4 / 8 张），当前选择了 ${p.gpu_uuids.length} 张，请调整后再保存或启动。`,
+              `1CatRT V2 requires a power-of-two GPU count (1, 2, 4, or 8). Currently ${p.gpu_uuids.length} selected; adjust before saving or launching.`,
+            )}
+          </p>
+        ) : p.gpu_uuids.length > 0 && (p.gpu_uuids.length & (p.gpu_uuids.length - 1)) !== 0 && (
           <p className="oc-muted" style={{ margin: "6px 0 0", fontSize: 12 }}>
             {t(
               `当前选择了 ${p.gpu_uuids.length} 张显卡（非 2 的幂），部分模型可能无法按 TP${p.gpu_uuids.length} 均匀切分注意力头，建议选择 1 / 2 / 4 / 8 张。`,
@@ -1115,17 +1227,119 @@ export function ProfileEditor({
         </Field>
         <Field label="KV Cache">
           <select
-            value={p.kv_cache_dtype || caps?.default_kv_cache_dtype || "auto"}
+            value={p.kv_cache_dtype || caps?.default_kv_cache_dtype || (isNativeV2 ? "fp16" : "auto")}
             onChange={(e) => set("kv_cache_dtype", e.target.value)}
           >
-            <option value="auto">Auto</option>
-            {(caps?.int8_kv_available || p.kv_cache_dtype === "int8_per_token_head") && <option value="int8_per_token_head">INT8 · Per Token/Head</option>}
-            <option value="float16">FP16</option>
-            <option value="fp8_e5m2">FP8 E5M2</option>
-            <option value="fp8_e4m3">FP8 E4M3</option>
+            {isNativeV2 ? (
+              <>
+                <option value="fp16">{t("FP16（默认 · 无损）", "FP16 (Default · Lossless)")}</option>
+                <option value="int8">{t("INT8（推荐 · 翻倍 KV 容量）", "INT8 (2× KV Capacity)")}</option>
+                {p.kv_cache_dtype === "int8_per_token_head" && (
+                  <option value="int8_per_token_head">INT8 · Per Token/Head (V2 INT8)</option>
+                )}
+                <option value="fp8_e4m3">{t("FP8 E4M3（2× KV 容量）", "FP8 E4M3 (2× KV Capacity)")}</option>
+                {p.kv_cache_dtype === "fp8" && (
+                  <option value="fp8">FP8 (E4M3)</option>
+                )}
+                <option value="tq4_nc">{t("TQ4-NC（4-bit · 最大 KV 容量）", "TQ4-NC (4-bit · Max KV Capacity)")}</option>
+                {p.kv_cache_dtype === "nvfp4" && (
+                  <option value="nvfp4">NVFP4 (4-bit)</option>
+                )}
+              </>
+            ) : (
+              <>
+                <option value="auto">Auto</option>
+                {(caps?.int8_kv_available || p.kv_cache_dtype === "int8_per_token_head") && (
+                  <option value="int8_per_token_head">INT8 · Per Token/Head</option>
+                )}
+                <option value="float16">FP16</option>
+                <option value="fp8_e5m2">FP8 E5M2</option>
+                <option value="fp8_e4m3">FP8 E4M3</option>
+              </>
+            )}
           </select>
         </Field>
         </div>
+        {isNativeV2 && (
+          <div className="oc-form-grid">
+            <Field
+              label={t("L2 主机内存 HiCache (GiB)", "L2 CPU RAM HiCache (GiB)")}
+              hint={t("0 为关闭；>0 时将冷 KV 换出至锁页主机内存", "0 disables; >0 offloads cold KV blocks to pinned CPU RAM")}
+            >
+              <Input
+                type="number"
+                min={0}
+                max={512}
+                step={4}
+                value={String(p.hicache_gb ?? 0)}
+                onChange={(e) => set("hicache_gb", Math.max(0, Number(e.target.value) || 0))}
+              />
+            </Field>
+            <Field
+              label={t("默认贪婪采样 (--default-greedy)", "Default greedy (--default-greedy)")}
+              hint={t("客户端未传采样参数时强制 temperature=0", "Force temperature=0 when clients omit sampling params")}
+            >
+              <Segments className="oc-segments" role="radiogroup" aria-label={t("默认贪婪采样", "Default greedy")}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!p.default_greedy}
+                  onClick={() => set("default_greedy", false)}
+                >
+                  {t("遵循模型配置", "Model default")}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!!p.default_greedy}
+                  onClick={() => set("default_greedy", true)}
+                >
+                  {t("强制贪婪", "Force greedy")}
+                </button>
+              </Segments>
+            </Field>
+            <Field
+              label={t("紧凑 Prefill 通道 (--compact-prefill-lane)", "Compact prefill lane (--compact-prefill-lane)")}
+              hint={t("降低 Mini-PD 私有暂存显存，适合 16GB 或高上下文场景", "Reduces Mini-PD scratchpad VRAM for tighter GPUs or long contexts")}
+            >
+              <Segments className="oc-segments" role="radiogroup" aria-label={t("紧凑 Prefill 通道", "Compact prefill lane")}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!p.compact_prefill_lane}
+                  onClick={() => set("compact_prefill_lane", false)}
+                >
+                  {t("标准", "Standard")}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!!p.compact_prefill_lane}
+                  onClick={() => set("compact_prefill_lane", true)}
+                >
+                  {t("紧凑省显存", "Compact")}
+                </button>
+              </Segments>
+            </Field>
+            <Field
+              label={t("单次请求超时（秒）", "Request timeout (s)")}
+              hint={t("1CatRT 默认 3000 秒，长上下文深度思考建议 ≥ 3000", "1CatRT default is 3000s; recommended ≥ 3000s for long thinking runs")}
+            >
+              <Input
+                type="number"
+                min={60}
+                max={86400}
+                step={60}
+                placeholder="3000"
+                value={p.request_timeout_s != null ? String(p.request_timeout_s) : ""}
+                onChange={(e) => {
+                  const val = e.target.value.trim();
+                  set("request_timeout_s", val ? Math.max(60, Number(val) || 3000) : null);
+                }}
+              />
+            </Field>
+          </div>
+        )}
         <Field
           label={t(
             "推测解码配置（JSON）",
@@ -1359,7 +1573,7 @@ export function ModelsPage() {
                   <h2>{modelLabel(m.name)}</h2>
                   <p className="oc-muted oc-path" title={m.path}>{m.path}</p>
                   <div className="oc-support-features">
-                    <span>{bytes(m.bytes)}</span>
+                    {m.role === "draft" && <span>{bytes(m.bytes)}</span>}
                     {m.role !== "draft" && (m.max_context || 0) >= 524288 && (
                       <span>{formatContextLen(m.max_context)} {t("上下文", "Context")}</span>
                     )}
@@ -1425,7 +1639,12 @@ export function ModelsPage() {
                                 if (!defaults.profile) throw Error(defaults.reasons.join(" · "));
                                 setEditor({ profile: defaults.profile, modelId: m.id });
                               } else {
-                                setEditor({ profile: newProfile(m, runtimes!.items[0].id), modelId: m.id });
+                                const rt = runtimes!.items[0];
+                                const rtIsV2 =
+                                  rt.kind === "native_v2" ||
+                                  rt.capabilities?.runtime_kind === "native_v2" ||
+                                  rt.capabilities?.runtime_kind === "1catrt";
+                                setEditor({ profile: newProfile(m, rt.id, rtIsV2), modelId: m.id });
                               }
                             }}
                           >
@@ -1690,11 +1909,17 @@ export function ModelsPage() {
         onOpenChange={setImportOpen}
         title={t("导入本地模型", "Import local model")}
       >
-        <Field label={t("服务器上的模型目录", "Model directory on the server")}>
+        <Field
+          label={t("服务器上的模型路径", "Model path on the server")}
+          hint={t(
+            "支持 HuggingFace Safetensors 目录、1Cat V2 .1cw 权重包目录，或单个 .gguf 文件路径。",
+            "Supports HuggingFace Safetensors directories, 1Cat V2 .1cw pack directories, or standalone .gguf files.",
+          )}
+        >
           <Input
             value={path}
             onChange={(e) => setPath(e.target.value)}
-            placeholder="/path/to/model"
+            placeholder="/path/to/model (HF / .1cw / model.gguf)"
           />
         </Field>
         <Action
