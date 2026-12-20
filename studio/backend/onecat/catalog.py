@@ -665,6 +665,13 @@ def _smart_auto_tp(model: dict, pool: list[dict]) -> int:
     count = len(pool)
     if count <= 1:
         return 1
+    model_path = model.get("path")
+    if model_path:
+        folder = Path(str(model_path)).expanduser()
+        if folder.is_dir():
+            rank_files = list(folder.glob("rank*.1cw"))
+            if rank_files:
+                return min(len(rank_files), count)
     power = 1
     while power * 2 <= count:
         power *= 2
