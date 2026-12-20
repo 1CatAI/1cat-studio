@@ -15,13 +15,13 @@ import { readyInstancesOf, resolveActiveInstance, useSelectedModelAlias } from "
 import { useVramGuardedLaunch } from "./vram-clear";
 import "./styles/model-controls.css";
 
-export type ThinkingEffort = "low" | "medium" | "high" | "xhigh";
-export type ThinkingSupport = { supported: boolean; reason?: string | null; efforts?: ThinkingEffort[]; default_effort?: ThinkingEffort | null };
+export type ThinkingEffort = "low" | "medium" | "high" | "xhigh" | "max";
+export type ThinkingSupport = { supported: boolean; required?: boolean; reason?: string | null; efforts?: ThinkingEffort[]; default_effort?: ThinkingEffort | null };
 export function thinkingEffort(support?: ThinkingSupport, wanted?: ThinkingEffort | null) {
   return wanted && support?.efforts?.includes(wanted) ? wanted : support?.default_effort || undefined;
 }
 // The facets fan out as the model's reasoning depth increases.
-const effortDepth = { low: 1, medium: 2, high: 3, xhigh: 4 };
+const effortDepth: Record<ThinkingEffort, number> = { low: 1, medium: 2, high: 3, xhigh: 4, max: 4 };
 
 function ThinkingMark({ depth }: { depth: number }) {
   const top = -depth * 1.35;
@@ -45,12 +45,21 @@ export function ThinkingToggle({ value, effort, onChange, support, disabled }: {
   const hintId = useId();
   const levels = support?.supported ? support.efforts || [] : [];
   const chosen = thinkingEffort(support, effort);
-  const index = value && levels.length ? Math.max(0, levels.indexOf(chosen!)) + 1 : 0;
-  const labels = { low: t("低", "Low"), medium: t("中", "Medium"), high: t("高", "High"), xhigh: t("极高", "Extra high") };
-  const names = [t("关闭", "Off"), ...levels.map(level => labels[level])];
+  const allowOff = !support?.required;
+  const stops = allowOff ? [undefined, ...levels] : levels;
+  const index = Math.max(0, stops.indexOf(value ? chosen : undefined));
+  const labels: Record<ThinkingEffort, string> = {
+    low: t("低", "Low"),
+    medium: t("中", "Medium"),
+    high: t("高", "High"),
+    xhigh: t("极高", "Extra high"),
+    max: t("最大", "Max"),
+  };
+  const names = stops.map(level => level ? labels[level] : t("关闭", "Off"));
   const label = names[index];
-  const depth = index ? effortDepth[levels[index - 1]] : 0;
-  function select(position: number) { onChange(position > 0, levels[position - 1] || chosen); }
+  const selected = stops[index];
+  const depth = selected ? effortDepth[selected] : 0;
+  function select(position: number) { onChange(!!stops[position], stops[position] || chosen); }
 
   if (!levels.length) return (
     <button type="button" className="oc-thinking-control" aria-label={t("深度思考", "Thinking")}
@@ -83,7 +92,7 @@ export function ThinkingToggle({ value, effort, onChange, support, disabled }: {
           </span>
         </div>
         <div className="oc-thinking-scale" style={{
-          "--effort-progress": index / levels.length,
+          "--effort-progress": index / Math.max(1, stops.length - 1),
           "--effort-inset": `${50 / names.length}%`,
           "--effort-stops": names.length,
         } as CSSProperties}>
@@ -92,7 +101,7 @@ export function ThinkingToggle({ value, effort, onChange, support, disabled }: {
             {names.map((name, position) => <i key={name} data-filled={position <= index} />)}
             <div className="oc-thinking-cursor" />
           </div>
-          <input type="range" className="oc-thinking-slider" min={0} max={levels.length} step={1} value={index}
+          <input type="range" className="oc-thinking-slider" min={0} max={stops.length - 1} step={1} value={index}
             aria-label={t("思考强度", "Thinking strength")} aria-valuetext={label} aria-describedby={hintId} disabled={disabled}
             onChange={event => select(Number(event.target.value))} />
           <div className="oc-thinking-levels">{names.map((name, position) =>

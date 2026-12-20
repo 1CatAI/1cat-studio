@@ -276,6 +276,7 @@ export function ProfileEditor({
   const isNativeV2 =
     selectedRuntime?.kind === "native_v2" ||
     selectedRuntime?.capabilities?.runtime_kind === "native_v2" ||
+    selectedRuntime?.capabilities?.runtime_kind === "1catrt" ||
     !!caps?.native_v2;
   const defaultMtp = caps?.default_speculative_config;
   const spec = specOverride ?? (defaultMtp ? JSON.stringify(defaultMtp, null, 2) : "");
@@ -392,10 +393,12 @@ export function ProfileEditor({
       mutation<VramEstimate>("/api/profiles/estimate-vram", {
         model_path: p.model_path || undefined,
         catalog_id: p.catalog_id || undefined,
+        runtime_id: p.runtime_id || undefined,
         gpu_uuids: p.gpu_uuids.length ? p.gpu_uuids : undefined,
         tensor_parallel_size: p.gpu_uuids.length || p.tensor_parallel_size || 1,
         max_model_len: p.max_model_len,
         max_num_seqs: p.max_num_seqs,
+        max_num_batched_tokens: p.max_num_batched_tokens,
         kv_cache_dtype: p.kv_cache_dtype || caps?.default_kv_cache_dtype || "auto",
         gpu_memory_utilization: p.gpu_memory_utilization,
         speculative_config: specMethodKey ? { method: specMethodKey } : null,
@@ -403,6 +406,9 @@ export function ProfileEditor({
         draft_repo_id: caps?.draft_repo_id || undefined,
         ple_offload: p.ple_offload || "auto",
         auto_profile: !!p.auto_profile,
+        hicache_gb: p.hicache_gb || 0,
+        pack_dir: p.pack_dir || undefined,
+        compact_prefill_lane: !!p.compact_prefill_lane,
       })
         .then((result) => {
           if (active) setVramEstimate(result);
@@ -418,14 +424,19 @@ export function ProfileEditor({
   }, [
     p.model_path,
     p.catalog_id,
+    p.runtime_id,
     gpuKey,
     p.tensor_parallel_size,
     p.max_model_len,
     p.max_num_seqs,
+    p.max_num_batched_tokens,
     p.kv_cache_dtype,
     p.gpu_memory_utilization,
     p.ple_offload,
     p.auto_profile,
+    p.hicache_gb,
+    p.pack_dir,
+    p.compact_prefill_lane,
     specMethodKey,
     caps?.default_kv_cache_dtype,
     caps?.draft_bytes,
@@ -1178,7 +1189,14 @@ export function ProfileEditor({
                 {p.kv_cache_dtype === "int8_per_token_head" && (
                   <option value="int8_per_token_head">INT8 · Per Token/Head (V2 INT8)</option>
                 )}
-                <option value="fp8">FP8</option>
+                <option value="fp8_e4m3">{t("FP8 E4M3（2× KV 容量）", "FP8 E4M3 (2× KV Capacity)")}</option>
+                {p.kv_cache_dtype === "fp8" && (
+                  <option value="fp8">FP8 (E4M3)</option>
+                )}
+                <option value="tq4_nc">{t("TQ4-NC（4-bit · 最大 KV 容量）", "TQ4-NC (4-bit · Max KV Capacity)")}</option>
+                {p.kv_cache_dtype === "nvfp4" && (
+                  <option value="nvfp4">NVFP4 (4-bit)</option>
+                )}
               </>
             ) : (
               <>
@@ -1231,6 +1249,46 @@ export function ProfileEditor({
                   {t("强制贪婪", "Force greedy")}
                 </button>
               </Segments>
+            </Field>
+            <Field
+              label={t("紧凑 Prefill 通道 (--compact-prefill-lane)", "Compact prefill lane (--compact-prefill-lane)")}
+              hint={t("降低 Mini-PD 私有暂存显存，适合 16GB 或高上下文场景", "Reduces Mini-PD scratchpad VRAM for tighter GPUs or long contexts")}
+            >
+              <Segments className="oc-segments" role="radiogroup" aria-label={t("紧凑 Prefill 通道", "Compact prefill lane")}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!p.compact_prefill_lane}
+                  onClick={() => set("compact_prefill_lane", false)}
+                >
+                  {t("标准", "Standard")}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!!p.compact_prefill_lane}
+                  onClick={() => set("compact_prefill_lane", true)}
+                >
+                  {t("紧凑省显存", "Compact")}
+                </button>
+              </Segments>
+            </Field>
+            <Field
+              label={t("单次请求超时（秒）", "Request timeout (s)")}
+              hint={t("1CatRT 默认 3000 秒，长上下文深度思考建议 ≥ 3000", "1CatRT default is 3000s; recommended ≥ 3000s for long thinking runs")}
+            >
+              <Input
+                type="number"
+                min={60}
+                max={86400}
+                step={60}
+                placeholder="3000"
+                value={p.request_timeout_s != null ? String(p.request_timeout_s) : ""}
+                onChange={(e) => {
+                  const val = e.target.value.trim();
+                  set("request_timeout_s", val ? Math.max(60, Number(val) || 3000) : null);
+                }}
+              />
             </Field>
           </div>
         )}
@@ -1294,8 +1352,15 @@ export function ProfileEditor({
 
 function localModelFamily(m: Model): string {
   const n = m.name || "";
-  const match = n.match(/^(Qwen4|Qwen3\.8|Qwen3\.6|Qwen3\.5|Qwen3-Coder|Qwen3|Gemma-?4|GLM-?[\d.]+|Inkling-?2|DeepSeek)/i);
-  if (match) return match[1].replace(/^Gemma-?4$/i, "Gemma4");
+  const match = n.match(
+    /^(Qwen4|Muse-Glimmer|Mistral-?5|NemoChonk|Qwen3\.8|Qwen3\.6|Qwen3\.5|Qwen3-Coder|Qwen3|Gemma-?4|GLM-?[\d.]+|Inkling-?2|DeepSeek)/i,
+  );
+  if (match) {
+    return match[1]
+      .replace(/^Gemma-?4$/i, "Gemma4")
+      .replace(/^(?:Mistral-?5|NemoChonk)$/i, "Mistral 5")
+      .replace(/^Muse-Glimmer$/i, "Muse-Glimmer");
+  }
   return (m.model_type || "MODEL").replace(/_moe$/i, "").toUpperCase();
 }
 

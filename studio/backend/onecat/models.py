@@ -15,7 +15,7 @@ from pathlib import Path
 
 from modelscope_hub import HubApi, HubConfig, ProgressCallback
 
-from . import db
+from . import db, native_rt
 from .config import state_root
 from .jobs import Job
 
@@ -37,6 +37,20 @@ def search(query: str, runtime_id=None, all_verified=False) -> list[dict]:
     from .catalog import search as verified_search
 
     return verified_search(query, runtime_id, all_verified)
+
+
+def muse_pack_metadata(folder: Path) -> dict:
+    """Read only 1CatRT's local Muse pack, never infer a drafter from its folder name."""
+    manifest = folder / "pack_meta.json"
+    try:
+        if not (folder / "rank0.1cw").is_file() or manifest.stat().st_size > 65536:
+            return {}
+        pack = json.loads(manifest.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(pack, dict) or pack.get("model_family") != "muse_glimmer":
+        return {}
+    return pack
 
 
 def inspect_model(path: str, source: str = "local", repo_id: str | None = None) -> dict:
@@ -63,9 +77,9 @@ def inspect_model(path: str, source: str = "local", repo_id: str | None = None) 
         }
         db.put("models", info["id"], info)
         return info
-    config_file = folder / "config.json"
     manifest_file = folder / "manifest.json"
     try:
+        config_file = native_rt.config_path(folder)
         has_config = config_file.is_file()
         has_manifest = manifest_file.is_file()
     except PermissionError:
@@ -89,10 +103,15 @@ def inspect_model(path: str, source: str = "local", repo_id: str | None = None) 
                     f"Permission denied: service user '{user}' cannot read {parent}"
                 )
             parent = parent.parent
-        raise ValueError("未找到 config.json，请选择完整的模型目录 / Select a model directory containing config.json")
-    if has_config and config_file.stat().st_size > 10 * 1024 * 1024:
-        raise ValueError("Model configuration is unexpectedly large")
-    config = json.loads(config_file.read_text()) if has_config else json.loads(manifest_file.read_text())
+        raise ValueError(
+            "未找到 config.json 或 Mistral 5 params.json + tekken.json，请选择完整的模型目录 / "
+            "Select a model directory containing config.json or Mistral 5 params.json + tekken.json"
+        )
+    config = (
+        native_rt.read_config(config_file)
+        if has_config
+        else json.loads(manifest_file.read_text())
+    )
     weights = (
         list(folder.glob("*.safetensors"))
         or list(folder.glob("*.bin"))
@@ -132,6 +151,13 @@ def inspect_model(path: str, source: str = "local", repo_id: str | None = None) 
         "state": "downloaded",
         "added_at": time.time(),
     }
+    pack = muse_pack_metadata(folder)
+    if pack:
+        source_name = Path(str(pack.get("source_model") or "")).name
+        if source_name:
+            info["name"] = source_name
+        if pack.get("is_nvfp4") is True:
+            info["quantization"] = "nvfp4"
     db.put("models", info["id"], info)
     return info
 
@@ -380,7 +406,11 @@ def download(job: Job):
         )
     if not any(f["path"].endswith((".safetensors", ".bin")) for f in manifest):
         raise ValueError("ModelScope repository has no runnable weights")
-    if not any(f["path"] == "config.json" for f in manifest):
+    names = {f["path"] for f in manifest}
+    if approved.get("architecture") == "Mistral5ForConditionalGeneration":
+        if not {"params.json", "tekken.json", "consolidated.safetensors.index.json"} <= names:
+            raise ValueError("Incomplete Mistral 5 checkpoint: missing params.json, tekken.json or weight index")
+    elif "config.json" not in names:
         raise ValueError("ModelScope repository is missing config.json")
     identity = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
     model_root = Path(db.settings()["model_directory"]).expanduser().resolve()

@@ -211,15 +211,28 @@ def _runtime_version(record: dict):
         return Version("0")
 
 
-def best_runtime(family: str) -> dict | None:
-    """The runtime a preset should use now: same family first, then newest install."""
-    from .catalog import runtime_family
+def best_runtime(family: str, catalog_id: str | None = None) -> dict | None:
+    """The runtime a preset should use now: same family/engine generation first, then newest install."""
+    from . import native_rt
+    from .catalog import entry, runtime_family, runtime_matches
 
-    available = validated_runtimes()
+    checkpoint = entry(catalog_id) or {}
+    available = [r for r in validated_runtimes() if runtime_matches(checkpoint, r)]
     if not available:
         return None
     same = [record for record in available if family and runtime_family(record) == family]
-    pool = same or available
+    if same:
+        pool = same
+    elif family.startswith("1."):
+        # Preserve V1 Python runtime for legacy 1.x presets while a V1 runtime is still present;
+        # fall back seamlessly to V2 when V1 has been replaced by 1CatRT V2.
+        legacy = [r for r in available if not native_rt.is_native(r)]
+        pool = legacy or available
+    elif family.startswith("2."):
+        v2 = [r for r in available if native_rt.is_native(r)]
+        pool = v2 or available
+    else:
+        pool = available
     pool.sort(
         key=lambda record: (
             bool(record.get("managed")),
@@ -239,7 +252,7 @@ def ensure_runtime(profile: dict, *, apply: bool = True) -> dict | None:
     current = db.get("runtimes", profile.get("runtime_id") or "")
     if current and current.get("validated"):
         return None
-    chosen = best_runtime(runtime_family(current or profile.get("runtime_id")))
+    chosen = best_runtime(runtime_family(current or profile.get("runtime_id")), profile.get("catalog_id"))
     if not chosen:
         return None
     if apply:
@@ -269,7 +282,7 @@ def rebind_runtimes(*, apply: bool = True) -> dict:
         if current and current.get("validated"):
             report["kept"] += 1
             continue
-        chosen = best_runtime(runtime_family(current or profile.get("runtime_id")))
+        chosen = best_runtime(runtime_family(current or profile.get("runtime_id")), profile.get("catalog_id"))
         entry = {
             "id": profile["id"],
             "name": profile.get("name"),

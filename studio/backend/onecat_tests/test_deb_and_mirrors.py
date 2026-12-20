@@ -644,7 +644,8 @@ def test_expanded_catalog_integrity_and_vram_estimation():
     from onecat.vram import estimate_vram
 
     entries = catalog.directory()["entries"]
-    assert 35 <= len(entries) <= 45
+    assert len(entries) >= 47
+    assert len({e["id"] for e in entries}) == len(entries)
 
     required_ids = {
         "unsloth/Qwen3.8-27B-NVFP4",

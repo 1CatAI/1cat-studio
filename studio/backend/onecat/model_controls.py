@@ -11,15 +11,17 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from . import db
+from . import db, native_rt
 
 
 @lru_cache(maxsize=64)
-def _template_support(files: tuple) -> tuple[bool, tuple[str, ...], bool, str]:
+def _template_support(files: tuple) -> tuple[bool, tuple[str, ...], bool, str, bool, str | None]:
     supported = False
     efforts = ()
     preserve = False
     mode = "enable_thinking"
+    required = False
+    declared_default = None
     for filename, _, _ in files:
         path = Path(filename)
         try:
@@ -39,27 +41,33 @@ def _template_support(files: tuple) -> tuple[bool, tuple[str, ...], bool, str]:
             if accepted:
                 values = ast.literal_eval(accepted[1])
                 if isinstance(values, (tuple, list)):
-                    efforts = tuple(v for v in ("low", "medium", "high", "xhigh") if v in values)
+                    efforts = tuple(v for v in ("low", "medium", "high", "xhigh", "max") if v in values)
             # Support Python chat encoders such as Qwen4 (encoding_qwen4.py).
             if not efforts:
                 py_efforts = re.search(r"\bSUPPORTED_REASONING_EFFORTS\s*=\s*(\([^)]*\))", text)
                 if py_efforts:
                     values = ast.literal_eval(py_efforts[1])
                     if isinstance(values, (tuple, list)):
-                        efforts = tuple(v for v in ("low", "medium", "high", "xhigh") if v in values)
-            # Support templates that drive thinking via reasoning_effort / effort_map (e.g. Inkling-2-Mini Loop).
+                        efforts = tuple(v for v in ("low", "medium", "high", "xhigh", "max") if v in values)
+            # Muse declares reasoning_effort_map without an off level. Inkling includes "none".
             if not efforts:
-                effort_map = re.search(r"\beffort_map\s*=\s*(\{[^}]*\})", text)
+                effort_map = re.search(r"\b(?:reasoning_)?effort_map\s*=\s*(\{[^}]*\})", text)
                 if effort_map:
                     mapping = ast.literal_eval(effort_map[1])
                     if isinstance(mapping, dict):
-                        efforts = tuple(v for v in ("low", "medium", "high", "xhigh") if v in mapping)
+                        efforts = tuple(v for v in ("low", "medium", "high", "xhigh", "max") if v in mapping)
                         if efforts and not supported:
                             supported = True
                             mode = "reasoning_effort"
+                            required = "none" not in mapping
+                            default = re.search(
+                                r"""\breasoning_effort\s*\|\s*default\(\s*['"](\w+)['"]""", text
+                            )
+                            if default and default[1] in efforts:
+                                declared_default = default[1]
         except (OSError, ValueError, SyntaxError):
             continue
-    return supported, efforts, preserve, mode
+    return supported, efforts, preserve, mode, required and mode == "reasoning_effort", declared_default
 
 
 def thinking_support(profile: dict) -> dict:
@@ -78,8 +86,23 @@ def thinking_support(profile: dict) -> dict:
                 files.append((str(file), stat.st_mtime_ns, stat.st_size))
             except OSError:
                 pass
-    supported, efforts, preserve, mode = _template_support(tuple(files))
-    default_effort = (
+    supported, efforts, preserve, mode, required, declared_default = _template_support(tuple(files))
+    if not supported and path:
+        folder = Path(path).expanduser()
+        if (folder / "tekken.json").is_file() and (folder / "params.json").is_file():
+            try:
+                cfg = native_rt.read_config(folder / "params.json")
+                if cfg.get("model_type") == "mistral5":
+                    # Mistral 5 Tekken v15 exposes reasoning_effort in {"none", "low", "high", "max"}.
+                    supported = True
+                    efforts = ("low", "high", "max")
+                    preserve = False
+                    mode = "reasoning_effort"
+                    required = False
+                    declared_default = "high"
+            except (OSError, ValueError):
+                pass
+    default_effort = declared_default or (
         "high"
         if "high" in efforts and (mode == "reasoning_effort" or "medium" not in efforts)
         else "xhigh"
@@ -88,6 +111,7 @@ def thinking_support(profile: dict) -> dict:
     )
     return {
         "supported": supported,
+        "required": required,
         "mode": mode if supported else None,
         "efforts": list(efforts) if supported else [],
         "default_effort": default_effort,
@@ -157,6 +181,11 @@ _QWEN_SAMPLING_MODEL_TYPES = {
 
 def recommended_sampling(profile: dict) -> dict | None:
     """The model card's sampling per thinking mode, or None when it is unknown."""
+    from .catalog import entry
+
+    sampling = (entry(profile.get("catalog_id")) or {}).get("sampling")
+    if sampling:
+        return {"thinking": dict(sampling), "instruct": dict(sampling)}
     args = [str(a) for a in profile.get("extra_args") or []]
     parser = next((v.split("=", 1)[1] for v in args if v.startswith("--reasoning-parser=")), None)
     if parser is None and "--reasoning-parser" in args[:-1]:
@@ -203,7 +232,8 @@ def thinking_kwargs(profile: dict, thinking: bool | None, effort: str | None = N
         return {}
     if support.get("mode") == "reasoning_effort":
         if not thinking:
-            return {"reasoning_effort": "none"}
+            # Older Studio clients send false for models whose controls were disabled.
+            return {"reasoning_effort": support["efforts"][0] if support["required"] else "none"}
         chosen = effort if effort is not None else support.get("default_effort")
         if chosen is not None:
             if chosen not in support["efforts"]:
@@ -292,7 +322,7 @@ def choices(agent: bool = False) -> dict:
         )
         reason = None
         can_default = False
-        if not path.is_dir() or not (path / "config.json").is_file():
+        if not path.is_dir() or not native_rt.config_path(path).is_file():
             reason = "模型文件已移动或不完整 / Model files are missing or incomplete"
             matching = []
         elif not matching:
@@ -320,7 +350,14 @@ def choices(agent: bool = False) -> dict:
                     )
                     for r in db.all_records("runtimes")
                 )
-                if not agent and has_zero_env and gpu.snapshot().get("gpus"):
+                native_model = model.get("model_type") in native_rt.MODEL_TYPES
+                if native_model:
+                    can_default = any(
+                        r.get("validated") and native_rt.is_native(r) for r in db.all_records("runtimes")
+                    ) and bool(gpu.snapshot().get("gpus"))
+                    if not can_default:
+                        reason = "需要 1CatRT 和可用显卡 / Requires 1CatRT and available GPUs"
+                elif not agent and has_zero_env and gpu.snapshot().get("gpus"):
                     can_default = True
                 else:
                     reason = "缺少适配此模型的启动配置 / No compatible launch recipe for this model"

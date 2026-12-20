@@ -658,6 +658,613 @@
       "recommended": {}
     },
     {
+      "id": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "repo_id": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "name": "NemoChonk-Nano-95B-A7B-Preview · MXFP4",
+      "family": "Mistral 5",
+      "role": "target",
+      "revision": "master",
+      "files": [
+        {
+          "path": ".gitattributes",
+          "bytes": 2075,
+          "sha256": "247a3cfc672484dd40bdf07af0f83ee7a4457e9a995dadb47eedc36c630103b6"
+        },
+        {
+          "path": "LICENSE.md",
+          "bytes": 3010,
+          "sha256": "6fe2ba6703c7530629e338d7e6cbb5e31a3bce8140872798fd75f21f2f70d38b"
+        },
+        {
+          "path": "README.md",
+          "bytes": 15310,
+          "sha256": "3ad75606089ff050916400eac1c2a64e8225b6a78ad275c6a35dc10770a80136"
+        },
+        {
+          "path": "configuration.json",
+          "bytes": 64,
+          "sha256": "625c81a3527ce4f7a739854b431f380a987dc4af5e07e099b568e50e2e3b248c"
+        },
+        {
+          "path": "consolidated-00001-of-00004.safetensors",
+          "bytes": 19998636842,
+          "sha256": "f7a6ffbcbe96242076b318ede8d13e9e38564722a32408d8518a8120ba25ba3e"
+        },
+        {
+          "path": "consolidated-00002-of-00004.safetensors",
+          "bytes": 19978548978,
+          "sha256": "6b7d762f3d42c0814af95b8072eeb80cf6fdf84bce5a11872cc76d8d7b5f156e"
+        },
+        {
+          "path": "consolidated-00003-of-00004.safetensors",
+          "bytes": 19998712196,
+          "sha256": "c223213ae9037270e62d21d140c9df7dea0811c7f7cd5586b2cb1eeb59e3e1c5"
+        },
+        {
+          "path": "consolidated-00004-of-00004.safetensors",
+          "bytes": 3314684526,
+          "sha256": "259048d286b6ba23b26c9664336be73976a7d9f296ac975420152c9a26b5bf54"
+        },
+        {
+          "path": "consolidated.safetensors.index.json",
+          "bytes": 5169469,
+          "sha256": "9e0350894488e0523c593261ce9a952fb89ef2c8b086ad75cba7943c848bd36c"
+        },
+        {
+          "path": "params.json",
+          "bytes": 3908,
+          "sha256": "71eac6d54e6636845b090254b840e7950992e0be5ff4a0fe0ef5e8fa03b4a297"
+        },
+        {
+          "path": "tekken.json",
+          "bytes": 33528416,
+          "sha256": "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c"
+        }
+      ],
+      "architecture": "Mistral5ForConditionalGeneration",
+      "quantization": "MXFP4",
+      "runtime_kind": "1catrt",
+      "runtime_versions": [
+        "1CatRT main · #1967"
+      ],
+      "gpu": {
+        "compute_capability": [
+          7,
+          0
+        ],
+        "count": 4,
+        "memory_mib": 30720,
+        "tp": 4,
+        "pp": 1
+      },
+      "evidence": [
+        "https://modelscope.cn/models/mistralai/NemoChonk-Nano-95B-A7B-Preview",
+        "https://github.com/1CatAI/1CatRT/pull/1934",
+        "https://github.com/1CatAI/1CatRT/pull/1953",
+        "https://github.com/1CatAI/1CatRT/pull/1967"
+      ],
+      "tool_parser": "mistral5",
+      "max_context": 1048576,
+      "vision": true,
+      "accelerators": [
+        "mtp"
+      ],
+      "default_speculative_config": {
+        "method": "mtp",
+        "num_speculative_tokens": 3
+      },
+      "recommended": {
+        "dtype": "half",
+        "tensor_parallel_size": 4,
+        "kv_cache_dtype": "fp8_e4m3",
+        "max_model_len": 131072,
+        "max_num_batched_tokens": 4096,
+        "max_num_seqs": 4,
+        "gpu_memory_utilization": 0.9,
+        "default_sampling": {
+          "temperature": 1.0,
+          "top_p": 1.0,
+          "max_tokens": null,
+          "thinking": false
+        }
+      },
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "min_p": 0.005
+      }
+    },
+    {
+      "id": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+      "repo_id": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+      "name": "Muse-Glimmer-1.5-30B · NVFP4",
+      "family": "Muse-Glimmer",
+      "role": "target",
+      "revision": "master",
+      "files": [
+        {
+          "path": ".gitattributes",
+          "bytes": 2075,
+          "sha256": "247a3cfc672484dd40bdf07af0f83ee7a4457e9a995dadb47eedc36c630103b6"
+        },
+        {
+          "path": "LICENSE",
+          "bytes": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "README.md",
+          "bytes": 17607,
+          "sha256": "341fc6ee5b4c0e707aac3893b02a668926624e358d8ae3fb81488993ab64b6bf"
+        },
+        {
+          "path": "USAGE_POLICY.md",
+          "bytes": 5238,
+          "sha256": "d04f6dc1bba1bdef906c089b0e1b773dbdcc2189165f8ee776ba8f54081056af"
+        },
+        {
+          "path": "chat_template.jinja",
+          "bytes": 17034,
+          "sha256": "ea996e9c9830d740c1527fbd51a3dd88ef2633bbfce9a6e969b2d617af5f5be3"
+        },
+        {
+          "path": "config.json",
+          "bytes": 93229,
+          "sha256": "9d3946613433099a0ef754071e75d04ffec69cc844d839bd2c91602bc9fa869e"
+        },
+        {
+          "path": "configuration.json",
+          "bytes": 76,
+          "sha256": "7f5e4dab8f262b1731914cb110764c86dbfc0459a136de7cc3ae4ae375edc828"
+        },
+        {
+          "path": "generation_config.json",
+          "bytes": 178,
+          "sha256": "2d4f50d0d337945659503d0f6398e624cb38b7d43f9efb61272dac9851c6cff9"
+        },
+        {
+          "path": "hf_quant_config.json",
+          "bytes": 88082,
+          "sha256": "40ee23b2b9371dd31100261f0e070316a8b95f3e7675224fc7716bebe1fc87d8"
+        },
+        {
+          "path": "model-00001-of-00005.safetensors",
+          "bytes": 4453729620,
+          "sha256": "577b775ce43d7b3d25bc5e4ee0e7d816ec7ad5c0c9228e1381c6c8bb4c426ebc"
+        },
+        {
+          "path": "model-00002-of-00005.safetensors",
+          "bytes": 4486716256,
+          "sha256": "902df414111bb503977d1f9b37543d4bd4e97790344dfe4729e61f0952cb383d"
+        },
+        {
+          "path": "model-00003-of-00005.safetensors",
+          "bytes": 4486716240,
+          "sha256": "e7f1b594a42bf44e5777fd34736b5825ce87b7625dbc70d1577d95623d8dfddd"
+        },
+        {
+          "path": "model-00004-of-00005.safetensors",
+          "bytes": 2243357852,
+          "sha256": "8d18a0b35eaf0d2d4a0cb6d1bc4a5b5642e4659ae7e1e5b275006110d1aa8b4b"
+        },
+        {
+          "path": "model-00005-of-00005.safetensors",
+          "bytes": 1730909928,
+          "sha256": "331a47e37b049a1bc10e1c37bcc30ae8558046618ec048a491d5fac7f3fad32b"
+        },
+        {
+          "path": "model.safetensors.index.json",
+          "bytes": 269062,
+          "sha256": "a2fa2095e1b2ee844f0f03075c9672191a03893433689fe7b1b77197707e309a"
+        },
+        {
+          "path": "processor_config.json",
+          "bytes": 1119,
+          "sha256": "784f0c92dc2a04ba1656d5b7f76be180d3d53a28eb20be83d1b11f8bee6849f8"
+        },
+        {
+          "path": "qat_quantization_spec.json",
+          "bytes": 4126,
+          "sha256": "aac15dad631f6ffce224498f9621789baa22209c10be31049cac835bb39d32bf"
+        },
+        {
+          "path": "tokenizer.json",
+          "bytes": 28129897,
+          "sha256": "c9dbee66967b58f31a7c27f723c3760da3526ccd0427578e8905b0abb0031c4d"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "bytes": 79967,
+          "sha256": "69a5398d64dd4b539c8dda2cd66a36397950241d6846acd3e24c75ef3586137f"
+        }
+      ],
+      "architecture": "MuseGlimmerForConditionalGeneration",
+      "quantization": "NVFP4",
+      "runtime_kind": "1catrt",
+      "runtime_versions": [
+        "1CatRT main · #1966"
+      ],
+      "gpu": {
+        "compute_capability": [
+          7,
+          0
+        ],
+        "count": 2,
+        "memory_mib": 30720,
+        "tp": 2,
+        "pp": 1
+      },
+      "evidence": [
+        "https://modelscope.cn/models/meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+        "https://github.com/1CatAI/1CatRT/pull/1954",
+        "https://github.com/1CatAI/1CatRT/pull/1966"
+      ],
+      "tool_parser": "muse_glimmer",
+      "max_context": 1048576,
+      "vision": false,
+      "accelerators": [
+        "dflash"
+      ],
+      "draft_repo_id": "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant",
+      "draft_speculative_config": {
+        "method": "dflash",
+        "num_speculative_tokens": 7,
+        "model": ""
+      },
+      "vision_reason": "当前 1CatRT 仅加载 Muse-Glimmer 文本权重 / 1CatRT loads the Muse-Glimmer text weights only",
+      "recommended": {
+        "dtype": "half",
+        "tensor_parallel_size": 2,
+        "kv_cache_dtype": "fp8_e4m3",
+        "max_model_len": 131072,
+        "max_num_batched_tokens": 4096,
+        "max_num_seqs": 4,
+        "gpu_memory_utilization": 0.9,
+        "default_sampling": {
+          "temperature": 1.0,
+          "top_p": 0.95,
+          "max_tokens": null,
+          "thinking": false
+        }
+      },
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 64
+      }
+    },
+    {
+      "id": "meta-models/Muse-Glimmer-1.5-30B",
+      "repo_id": "meta-models/Muse-Glimmer-1.5-30B",
+      "name": "Muse-Glimmer-1.5-30B · BF16",
+      "family": "Muse-Glimmer",
+      "role": "target",
+      "revision": "master",
+      "files": [
+        {
+          "path": ".gitattributes",
+          "bytes": 2075,
+          "sha256": "247a3cfc672484dd40bdf07af0f83ee7a4457e9a995dadb47eedc36c630103b6"
+        },
+        {
+          "path": "GETTING_STARTED.md",
+          "bytes": 7707,
+          "sha256": "72dd5157704a9face1ceb07de48c77264b283911b7d73aed3705e9391d5cf278"
+        },
+        {
+          "path": "LICENSE",
+          "bytes": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "README.md",
+          "bytes": 17412,
+          "sha256": "3b95f2f4f54dddb7096d71d6218dcf711b7c1f815610d5baa50c3ec329ca42d6"
+        },
+        {
+          "path": "USAGE_POLICY.md",
+          "bytes": 5238,
+          "sha256": "d04f6dc1bba1bdef906c089b0e1b773dbdcc2189165f8ee776ba8f54081056af"
+        },
+        {
+          "path": "chat_template.jinja",
+          "bytes": 17034,
+          "sha256": "ea996e9c9830d740c1527fbd51a3dd88ef2633bbfce9a6e969b2d617af5f5be3"
+        },
+        {
+          "path": "config.json",
+          "bytes": 5179,
+          "sha256": "31b40c168a3f00c9ad4c4c480733b3329a11223fdd50b95d286350b3098cb30e"
+        },
+        {
+          "path": "configuration.json",
+          "bytes": 76,
+          "sha256": "7f5e4dab8f262b1731914cb110764c86dbfc0459a136de7cc3ae4ae375edc828"
+        },
+        {
+          "path": "generation_config.json",
+          "bytes": 178,
+          "sha256": "2d4f50d0d337945659503d0f6398e624cb38b7d43f9efb61272dac9851c6cff9"
+        },
+        {
+          "path": "model-00001-of-00012.safetensors",
+          "bytes": 2689663104,
+          "sha256": "92cbecd24438599fc8600ded73eb185ed89abc1dc4fb92d8613cbc9ae98bdcb9"
+        },
+        {
+          "path": "model-00002-of-00012.safetensors",
+          "bytes": 5157085800,
+          "sha256": "ad167f48c44a5a82a9e4202f9ec31aa5f6f8a98c8a786f660bfc99e717a2b044"
+        },
+        {
+          "path": "model-00003-of-00012.safetensors",
+          "bytes": 5275714584,
+          "sha256": "5adc0fc5668e126c84e222d1b317d7a1a4000bc1c25a2b5d70a96d51574a5cdf"
+        },
+        {
+          "path": "model-00004-of-00012.safetensors",
+          "bytes": 5105266576,
+          "sha256": "eacf17a529b17c5ebfd9b5c7b9811970406bb9b7aace5cc0527de08dbca06223"
+        },
+        {
+          "path": "model-00005-of-00012.safetensors",
+          "bytes": 5105266600,
+          "sha256": "d8b455f4ab64a11e553226bdfd093a595c17c7c882a02e2de98601aa6d152e39"
+        },
+        {
+          "path": "model-00006-of-00012.safetensors",
+          "bytes": 5275714656,
+          "sha256": "c3e1a6c1c05831d0a19ecf19bac071d87937295b3c6cd0cdb46a283ca809d5e8"
+        },
+        {
+          "path": "model-00007-of-00012.safetensors",
+          "bytes": 5105266600,
+          "sha256": "cb1b66d828c1e299b1726532997c6b18efcb9aeeb449c58ad6e1560559a48ee8"
+        },
+        {
+          "path": "model-00008-of-00012.safetensors",
+          "bytes": 5105266600,
+          "sha256": "6439f7f1a08e990aeecea3b52ae5e90d6ee3e3d55a97d46f0a10272dfa904fdf"
+        },
+        {
+          "path": "model-00009-of-00012.safetensors",
+          "bytes": 5275714656,
+          "sha256": "33a78917ab1bc81f583bf663fb4f2c70f05b0159f75134b27c43bf3dd75bbdd7"
+        },
+        {
+          "path": "model-00010-of-00012.safetensors",
+          "bytes": 5105266600,
+          "sha256": "e894e20ca66d8c5af47f05e52884ce558fae2b165b73d3b7734a72794e78af34"
+        },
+        {
+          "path": "model-00011-of-00012.safetensors",
+          "bytes": 5105266600,
+          "sha256": "97d7399778057b6d313c45b1603c43e6ca27cdc3259c0496c136d56f56557105"
+        },
+        {
+          "path": "model-00012-of-00012.safetensors",
+          "bytes": 5247940376,
+          "sha256": "afabe749552c201b438c6a9a8d2fddfb5a7cddee03195f4907df1b6ed2eeb43a"
+        },
+        {
+          "path": "model.safetensors.index.json",
+          "bytes": 132636,
+          "sha256": "4f2dfe74a36e18dc6ce8f2a45e9c44eb4bd513d689a37c0c17c0385add651780"
+        },
+        {
+          "path": "processor_config.json",
+          "bytes": 1119,
+          "sha256": "784f0c92dc2a04ba1656d5b7f76be180d3d53a28eb20be83d1b11f8bee6849f8"
+        },
+        {
+          "path": "tokenizer.json",
+          "bytes": 28129897,
+          "sha256": "c9dbee66967b58f31a7c27f723c3760da3526ccd0427578e8905b0abb0031c4d"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "bytes": 79967,
+          "sha256": "69a5398d64dd4b539c8dda2cd66a36397950241d6846acd3e24c75ef3586137f"
+        }
+      ],
+      "architecture": "MuseGlimmerForConditionalGeneration",
+      "quantization": "BF16",
+      "runtime_kind": "1catrt",
+      "runtime_versions": [
+        "1CatRT main · #1966"
+      ],
+      "gpu": {
+        "compute_capability": [
+          7,
+          0
+        ],
+        "count": 4,
+        "memory_mib": 30720,
+        "tp": 4,
+        "pp": 1
+      },
+      "evidence": [
+        "https://modelscope.cn/models/meta-models/Muse-Glimmer-1.5-30B",
+        "https://github.com/1CatAI/1CatRT/pull/1954",
+        "https://github.com/1CatAI/1CatRT/pull/1966"
+      ],
+      "tool_parser": "muse_glimmer",
+      "max_context": 1048576,
+      "vision": false,
+      "accelerators": [
+        "dflash"
+      ],
+      "draft_repo_id": "meta-models/Muse-Glimmer-1.5-30B-assistant",
+      "draft_speculative_config": {
+        "method": "dflash",
+        "num_speculative_tokens": 7,
+        "model": ""
+      },
+      "vision_reason": "当前 1CatRT 仅加载 Muse-Glimmer 文本权重 / 1CatRT loads the Muse-Glimmer text weights only",
+      "recommended": {
+        "dtype": "half",
+        "tensor_parallel_size": 4,
+        "kv_cache_dtype": "fp8_e4m3",
+        "max_model_len": 131072,
+        "max_num_batched_tokens": 4096,
+        "max_num_seqs": 4,
+        "gpu_memory_utilization": 0.9,
+        "default_sampling": {
+          "temperature": 1.0,
+          "top_p": 0.95,
+          "max_tokens": null,
+          "thinking": false
+        }
+      },
+      "sampling": {
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 64
+      }
+    },
+    {
+      "id": "meta-models/Muse-Glimmer-1.5-30B-assistant",
+      "repo_id": "meta-models/Muse-Glimmer-1.5-30B-assistant",
+      "name": "Muse-Glimmer-1.5-30B · BF16 · DFlash2",
+      "family": "Muse-Glimmer",
+      "role": "draft",
+      "revision": "master",
+      "files": [
+        {
+          "path": ".gitattributes",
+          "bytes": 2075,
+          "sha256": "247a3cfc672484dd40bdf07af0f83ee7a4457e9a995dadb47eedc36c630103b6"
+        },
+        {
+          "path": "LICENSE",
+          "bytes": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "README.md",
+          "bytes": 17551,
+          "sha256": "b471febdabe52420ba5c0cc9e346cba31eff3977e51ab4f1d32906bb37f88af6"
+        },
+        {
+          "path": "USAGE_POLICY.md",
+          "bytes": 5238,
+          "sha256": "d04f6dc1bba1bdef906c089b0e1b773dbdcc2189165f8ee776ba8f54081056af"
+        },
+        {
+          "path": "config.json",
+          "bytes": 1173,
+          "sha256": "95cc5118840ab82671bce4f68b05d670b27794a1c7eedc4fdfe15e39a404f92c"
+        },
+        {
+          "path": "configuration.json",
+          "bytes": 64,
+          "sha256": "625c81a3527ce4f7a739854b431f380a987dc4af5e07e099b568e50e2e3b248c"
+        },
+        {
+          "path": "model.safetensors",
+          "bytes": 5544328424,
+          "sha256": "8efd4ed1bdafd9f0b606a58a5c6d7fe36ae56cc0b64989140a0c5f1a8cbeecfa"
+        }
+      ],
+      "architecture": "DFlash2DraftModel",
+      "quantization": "BF16",
+      "runtime_kind": "1catrt",
+      "runtime_versions": [
+        "1CatRT main · #1966"
+      ],
+      "gpu": {
+        "compute_capability": [
+          7,
+          0
+        ],
+        "count": 4,
+        "memory_mib": 30720,
+        "tp": 4,
+        "pp": 1
+      },
+      "evidence": [
+        "https://modelscope.cn/models/meta-models/Muse-Glimmer-1.5-30B-assistant",
+        "https://github.com/1CatAI/1CatRT/pull/1954",
+        "https://github.com/1CatAI/1CatRT/pull/1966"
+      ]
+    },
+    {
+      "id": "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant",
+      "repo_id": "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant",
+      "name": "Muse-Glimmer-1.5-30B · NVFP4 · DFlash2",
+      "family": "Muse-Glimmer",
+      "role": "draft",
+      "revision": "master",
+      "files": [
+        {
+          "path": ".gitattributes",
+          "bytes": 2075,
+          "sha256": "247a3cfc672484dd40bdf07af0f83ee7a4457e9a995dadb47eedc36c630103b6"
+        },
+        {
+          "path": "LICENSE",
+          "bytes": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "README.md",
+          "bytes": 17584,
+          "sha256": "98fd0b062bd5634243d4f2cdd85ef9665f120e8cccc30e0795f36114a1fedddd"
+        },
+        {
+          "path": "USAGE_POLICY.md",
+          "bytes": 5238,
+          "sha256": "d04f6dc1bba1bdef906c089b0e1b773dbdcc2189165f8ee776ba8f54081056af"
+        },
+        {
+          "path": "config.json",
+          "bytes": 1473,
+          "sha256": "f9fc7c8777e92da5c9802b34b0940f57500080cb78f413ac59a867b2c6e45b53"
+        },
+        {
+          "path": "configuration.json",
+          "bytes": 64,
+          "sha256": "625c81a3527ce4f7a739854b431f380a987dc4af5e07e099b568e50e2e3b248c"
+        },
+        {
+          "path": "hf_quant_config.json",
+          "bytes": 333,
+          "sha256": "fcb7a7553b54ad019a26b22b97ec0adac44c7144d0504f1f1ff124e17acfb397"
+        },
+        {
+          "path": "model.safetensors",
+          "bytes": 1870223840,
+          "sha256": "afc273ea55477d3a64e32082ad3b06f4b55004146d4f7e96e4f990eef0a07cfe"
+        },
+        {
+          "path": "model.safetensors.index.json",
+          "bytes": 9831,
+          "sha256": "0d7703c703be551e4c570f26189fc97e44ab3d14f13a5d4ec10f80feb0c37bc2"
+        }
+      ],
+      "architecture": "DFlash2DraftModel",
+      "quantization": "NVFP4",
+      "runtime_kind": "1catrt",
+      "runtime_versions": [
+        "1CatRT main · #1966"
+      ],
+      "gpu": {
+        "compute_capability": [
+          7,
+          0
+        ],
+        "count": 2,
+        "memory_mib": 30720,
+        "tp": 2,
+        "pp": 1
+      },
+      "evidence": [
+        "https://modelscope.cn/models/meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant",
+        "https://github.com/1CatAI/1CatRT/pull/1954",
+        "https://github.com/1CatAI/1CatRT/pull/1966"
+      ]
+    },
+    {
       "id": "unsloth/Qwen3.8-27B-NVFP4",
       "repo_id": "unsloth/Qwen3.8-27B-NVFP4",
       "name": "Qwen3.8-27B · NVFP4",
@@ -6507,9 +7114,10 @@
       "vision": true,
       "vision_reason": "",
       "max_images": 4,
-      "draft_repo_id": null,
+      "draft_repo_id": "incoai/Qwen3.8-Flash-Next-DFlash2",
       "accelerators": [
-        "mtp"
+        "mtp",
+        "dflash"
       ],
       "default_speculative_config": {
         "method": "mtp",
@@ -6550,6 +7158,15 @@
         "served_model_name": "qwen3.8-flash-next-fp8",
         "tool_calling": true,
         "tool_parser": "qwen3_coder"
+      },
+      "draft_speculative_config": {
+        "method": "dflash",
+        "model": "",
+        "num_speculative_tokens": 7,
+        "kv_cache_dtype": "auto",
+        "attention_backend": "FLASH_ATTN_V100",
+        "draft_sample_method": "probabilistic",
+        "enforce_eager": false
       }
     },
     {
@@ -8684,9 +9301,10 @@
       "vision": true,
       "vision_reason": "",
       "max_images": 4,
-      "draft_repo_id": null,
+      "draft_repo_id": "incoai/Qwen3.8-Flash-Next-DFlash2",
       "accelerators": [
-        "mtp"
+        "mtp",
+        "dflash"
       ],
       "default_speculative_config": {
         "method": "mtp",
@@ -8727,6 +9345,15 @@
         "served_model_name": "qwen3.8-flash-next-nvfp4",
         "tool_calling": true,
         "tool_parser": "qwen3_coder"
+      },
+      "draft_speculative_config": {
+        "method": "dflash",
+        "model": "",
+        "num_speculative_tokens": 7,
+        "kv_cache_dtype": "auto",
+        "attention_backend": "FLASH_ATTN_V100",
+        "draft_sample_method": "probabilistic",
+        "enforce_eager": false
       }
     },
     {
@@ -13369,6 +13996,76 @@
         "tool_calling": true,
         "tool_parser": "hermes"
       }
+    },
+    {
+      "id": "incoai/Qwen3.8-Flash-Next-DFlash2",
+      "repo_id": "incoai/Qwen3.8-Flash-Next-DFlash2",
+      "name": "Qwen3.8-Flash-Next-DFlash2",
+      "family": "Qwen3.8",
+      "role": "draft",
+      "revision": "master",
+      "files": [
+        {
+          "path": ".gitattributes",
+          "bytes": 2075,
+          "sha256": "247a3cfc672484dd40bdf07af0f83ee7a4457e9a995dadb47eedc36c630103b6"
+        },
+        {
+          "path": "README.md",
+          "bytes": 5402,
+          "sha256": "296dfce04d501f313f4223a4ab2378f198ecb860e3b24a4689e66aff651f0477"
+        },
+        {
+          "path": "assets/dflash2-figure.png",
+          "bytes": 286889,
+          "sha256": "6d8dcc9a9472bddb644c881fe83050b5343d09bf5ffb0912e5598e55fe671e99"
+        },
+        {
+          "path": "config.json",
+          "bytes": 1236,
+          "sha256": "2409575986f9ea24d455343eb469c0e6940def5edab1d1be503bb8eb4cc3b1b9"
+        },
+        {
+          "path": "configuration.json",
+          "bytes": 73,
+          "sha256": "f888421726665e8a84b738eed42a64875aed79de8be7daade851ac8bf4c0cef9"
+        },
+        {
+          "path": "model.safetensors",
+          "bytes": 1206140008,
+          "sha256": "d6723f2a359eaf33ec0c95f22ae8edda896774020c552296a85e1913b4d3186f"
+        },
+        {
+          "path": "patches/qwen38-dflash2-capture.patch",
+          "bytes": 2642,
+          "sha256": "91708e18c67f1c0e8f6c19cfbe7cc9f59ff257c05d61bb30b407ae4c36354169"
+        }
+      ],
+      "architecture": "DFlash2DraftModel",
+      "quantization": "BF16",
+      "runtime_versions": [
+        "2.0.0"
+      ],
+      "gpu": {
+        "compute_capability": [
+          7,
+          0
+        ],
+        "count": 4,
+        "memory_mib": 32000,
+        "tp": 4,
+        "pp": 1
+      },
+      "evidence": [
+        "https://www.modelscope.cn/models/incoai/Qwen3.8-Flash-Next-DFlash2",
+        "https://github.com/1CatAI/1CatRT/pull/1900"
+      ],
+      "tool_parser": null,
+      "vision": false,
+      "vision_reason": "Companion DFlash2 draft checkpoint for Qwen3.8-Flash-Next.",
+      "max_images": 0,
+      "accelerators": [],
+      "recommended": {}
     }
   ],
   "audit": [
@@ -13452,6 +14149,73 @@
         "多模态 / Vision"
       ],
       "note": "通义千问官方 Qwen4-35B-A3B FP8 稀疏混合注意力 MoE（19.1 GB FP8 N-gram PLE 驻内存/硬盘不占显存），支持 DFlash2-7 与原生 MTP4 双投机加速。"
+    },
+    {
+      "id": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "name": "NemoChonk-Nano-95B-A7B-Preview · MXFP4",
+      "family": "Mistral 5",
+      "quantization": "MXFP4",
+      "level": "validated",
+      "catalog_id": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "evidence": [
+        "https://modelscope.cn/models/mistralai/NemoChonk-Nano-95B-A7B-Preview",
+        "https://github.com/1CatAI/1CatRT/pull/1934",
+        "https://github.com/1CatAI/1CatRT/pull/1953",
+        "https://github.com/1CatAI/1CatRT/pull/1967"
+      ],
+      "runtime": "1CatRT main · #1967",
+      "hardware": "4 × V100 32 GB · TP4 / PP1",
+      "features": [
+        "1CatRT",
+        "工具调用 / Tools",
+        "MTP3",
+        "图像理解 / Vision"
+      ],
+      "note": "内置三步 MTP，支持 Pixtral 图像输入。 / Built-in MTP3 and Pixtral image input."
+    },
+    {
+      "id": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+      "name": "Muse-Glimmer-1.5-30B · NVFP4",
+      "family": "Muse-Glimmer",
+      "quantization": "NVFP4",
+      "level": "validated",
+      "catalog_id": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+      "evidence": [
+        "https://modelscope.cn/models/meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+        "https://github.com/1CatAI/1CatRT/pull/1954",
+        "https://github.com/1CatAI/1CatRT/pull/1966"
+      ],
+      "runtime": "1CatRT main · #1966",
+      "hardware": "2 × V100 32 GB · TP2 / PP1",
+      "features": [
+        "1CatRT",
+        "工具调用 / Tools",
+        "DFlash2 · K=7",
+        "文本 / Text"
+      ],
+      "note": "可按需下载匹配的 DFlash2 草稿模型。 / The matching DFlash2 assistant is optional."
+    },
+    {
+      "id": "meta-models/Muse-Glimmer-1.5-30B",
+      "name": "Muse-Glimmer-1.5-30B · BF16",
+      "family": "Muse-Glimmer",
+      "quantization": "BF16",
+      "level": "validated",
+      "catalog_id": "meta-models/Muse-Glimmer-1.5-30B",
+      "evidence": [
+        "https://modelscope.cn/models/meta-models/Muse-Glimmer-1.5-30B",
+        "https://github.com/1CatAI/1CatRT/pull/1954",
+        "https://github.com/1CatAI/1CatRT/pull/1966"
+      ],
+      "runtime": "1CatRT main · #1966",
+      "hardware": "4 × V100 32 GB · TP4 / PP1",
+      "features": [
+        "1CatRT",
+        "工具调用 / Tools",
+        "DFlash2 · K=7",
+        "文本 / Text"
+      ],
+      "note": "可按需下载匹配的 DFlash2 草稿模型。 / The matching DFlash2 assistant is optional."
     },
     {
       "id": "unsloth/Qwen3.8-27B-NVFP4",
@@ -13829,7 +14593,8 @@
       "features": [
         "基础推理 / Base inference",
         "MTP",
-        "多模态 / Vision"
+        "多模态 / Vision",
+        "DFlash2"
       ],
       "note": "通义千问官方 Qwen3.8-Flash-Next FP8 旗舰 QSA MoE 模型，适合多卡 32GB/8卡部署。"
     },
@@ -13848,7 +14613,8 @@
       "features": [
         "基础推理 / Base inference",
         "MTP",
-        "多模态 / Vision"
+        "多模态 / Vision",
+        "DFlash2"
       ],
       "note": "RadixArk 量化版 Qwen3.8-Flash-Next NVFP4（4×V100 32GB 可直接运行，含 PLE N-gram 卸载与 MTP 加速）。"
     },

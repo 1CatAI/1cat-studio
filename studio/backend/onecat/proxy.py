@@ -48,6 +48,33 @@ def track_agent(context):
     return release
 
 
+def _instance_model_names(inst: dict) -> list[str]:
+    names: list[str] = []
+    prof = inst.get("profile") or {}
+    served = prof.get("served_model_name")
+    if isinstance(served, str) and served:
+        names.append(served)
+    for spec in prof.get("lora_adapters") or []:
+        if isinstance(spec, str) and "=" in spec:
+            lora_name = spec.split("=", 1)[0].strip()
+            if lora_name and lora_name not in names:
+                names.append(lora_name)
+    for lora_name in inst.get("loaded_loras") or []:
+        if isinstance(lora_name, str) and lora_name and lora_name not in names:
+            names.append(lora_name)
+    return names
+
+
+def _upstream_timeout(state: dict) -> httpx.Timeout:
+    prof = state.get("profile") or {}
+    raw_timeout = prof.get("request_timeout_s")
+    try:
+        req_timeout = int(raw_timeout) if raw_timeout is not None else 3000
+    except (TypeError, ValueError):
+        req_timeout = 3000
+    return httpx.Timeout(max(3060, req_timeout + 60), connect=10)
+
+
 def connection(
     *,
     model: str | None = None,
@@ -67,15 +94,11 @@ def connection(
         state = next((i for i in ready if i.get("profile_id") == profile_id), None)
     if state is None and model:
         state = next(
-            (i for i in ready if (i.get("profile") or {}).get("served_model_name") == model),
+            (i for i in ready if model in _instance_model_names(i)),
             None,
         )
         if state is None:
-            aliases = [
-                str((i.get("profile") or {}).get("served_model_name") or "")
-                for i in ready
-                if (i.get("profile") or {}).get("served_model_name")
-            ]
+            aliases = [name for i in ready for name in _instance_model_names(i)]
             if len(aliases) == 1:
                 raise HTTPException(404, f"The active model is {aliases[0]}")
             raise HTTPException(404, f"Active models are: {', '.join(aliases)}")
@@ -397,7 +420,8 @@ async def _forward(request: Request, endpoint: str, source: str):
         if identity is not None and tuple(identity) != instance_identity(state):
             raise HTTPException(409, "模型实例已切换，请继续任务 / Model changed; resume the task")
     alias = state["profile"]["served_model_name"]
-    if body.get("model") != alias:
+    valid_names = _instance_model_names(state)
+    if body.get("model") not in valid_names:
         raise HTTPException(404, f"The active model is {alias}")
     if source == "studio":
         from .attachments import prepare_messages
@@ -453,7 +477,7 @@ async def _forward(request: Request, endpoint: str, source: str):
         agent_context=agent_context,
         instance_id=engine.instance_id_of(state) or None,
     )
-    client = httpx.AsyncClient(timeout=httpx.Timeout(1800, connect=10), trust_env=False)
+    client = httpx.AsyncClient(timeout=_upstream_timeout(state), trust_env=False)
     before = {}
     started = time.monotonic()
     timing = TokenTiming(started)
@@ -809,7 +833,7 @@ async def forward_passthrough(request: Request, endpoint: str, source: str = "ap
         instance_id=engine.instance_id_of(state) or None,
         passthrough=True,
     )
-    client = httpx.AsyncClient(timeout=httpx.Timeout(1800, connect=10), trust_env=False)
+    client = httpx.AsyncClient(timeout=_upstream_timeout(state), trust_env=False)
     started = time.monotonic()
 
     def record_simple(
@@ -1035,3 +1059,36 @@ async def forward_passthrough(request: Request, endpoint: str, source: str = "ap
             "X-Accel-Buffering": "no",
         },
     )
+
+
+async def forward_lora_control(request: Request, endpoint: str):
+    """Forward /v1/load_lora_adapter and /v1/unload_lora_adapter and keep Studio's LoRA registry synced."""
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(422, "Request body must be an object")
+    requested_model = body.get("model") if isinstance(body.get("model"), str) else None
+    base, headers, state = connection(model=requested_model)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=10), trust_env=False) as client:
+        try:
+            resp = await client.post(base + endpoint, json=body, headers=headers)
+        except httpx.HTTPError as error:
+            raise HTTPException(502, "The inference service could not be reached") from error
+    try:
+        data = resp.json()
+    except ValueError:
+        data = {"message": resp.text[:1500]} if resp.status_code < 400 else {"error": {"message": resp.text[:1500]}}
+    if resp.status_code < 400:
+        lora_name = str(body.get("lora_name") or "").strip()
+        if lora_name:
+            loaded = [n for n in (state.get("loaded_loras") or []) if isinstance(n, str)]
+            if endpoint.endswith("/load_lora_adapter"):
+                if lora_name not in loaded:
+                    loaded.append(lora_name)
+            elif endpoint.endswith("/unload_lora_adapter"):
+                loaded = [n for n in loaded if n != lora_name]
+            iid = engine.instance_id_of(state)
+            if iid:
+                db.patch("engine_instances", iid, {"loaded_loras": loaded})
+            if engine.instance_id_of(engine.private_state()) == iid:
+                db.patch("engine", "active", {"loaded_loras": loaded})
+    return JSONResponse(data, status_code=resp.status_code)

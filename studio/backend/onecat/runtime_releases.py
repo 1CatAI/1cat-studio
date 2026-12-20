@@ -22,7 +22,8 @@ from packaging.version import Version
 
 from . import db
 
-REPOSITORY = "1CatAI/1Cat-vLLM"
+REPOSITORY = "1CatAI/1CatRT"
+ALLOWED_REPOSITORIES = ("1CatAI/1CatRT", "1CatAI/1Cat-vLLM")
 RELEASES_URL = f"https://github.com/{REPOSITORY}/releases"
 API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases"
 DEFAULT_RELEASE_PROXY = "https://ghfast.top"
@@ -45,7 +46,7 @@ def asset_url(url: str, name: str) -> bool:
         and not parsed.fragment
         and "/" not in name
         and "\\" not in name
-        and parsed.path.startswith(f"/{REPOSITORY}/releases/download/")
+        and any(parsed.path.startswith(f"/{repo}/releases/download/") for repo in ALLOWED_REPOSITORIES)
         and unquote(parsed.path.rsplit("/", 1)[-1]) == name
     )
 
@@ -145,16 +146,25 @@ def wheel_info(name: str) -> dict | None:
 
 
 def native_v2_archive_info(name: str) -> dict | None:
-    """Parse a native 1Cat-vLLM V2 release tarball such as:
+    """Parse a native 1CatRT V2 release tarball such as:
+    - `1catrt-2.0.0-linux-x86_64-sm70.tar.gz` (bundled CUDA 12 runtime)
+    - `1catrt-2.0.0-linux-x86_64-sm70-thin.tar.gz` (requires host CUDA 12)
     - `onecat-v2-2.0.0-linux-x86_64-sm70.tar.gz`
-    - `onecat-v2-2.0.0-linux-x86_64-sm70-thin.tar.gz`
     - `onecat-v2-2.3.0-cu128-linux-x86_64.tar.gz`
     """
-    if not name.startswith("onecat-v2-") or not name.endswith(".tar.gz"):
+    if not name.endswith(".tar.gz"):
         return None
-    stem = name[len("onecat-v2-") : -len(".tar.gz")]
+    if name.startswith("1catrt-"):
+        package = "1catrt"
+        stem = name[len("1catrt-") : -len(".tar.gz")]
+    elif name.startswith("onecat-v2-"):
+        package = "onecat-v2"
+        stem = name[len("onecat-v2-") : -len(".tar.gz")]
+    else:
+        return None
     if not stem:
         return None
+    is_thin = bool(re.search(r"[-_]thin(?:[-_]|$)", stem, re.IGNORECASE))
     # Strip trailing variant/arch qualifiers from package_release.sh (-thin, -bundled, -sm70, etc.)
     stem = re.sub(r"(?:[-_](?:thin|bundled|portable|sm\d+))+$", "", stem, flags=re.IGNORECASE)
     plat = "linux_x86_64"
@@ -175,9 +185,10 @@ def native_v2_archive_info(name: str) -> dict | None:
     if cuda_match:
         cuda = f"{int(cuda_match.group(1))}.{cuda_match.group(2)}"
     return {
-        "package": "onecat-v2",
+        "package": package,
         "package_version": pkg_version,
         "runtime_kind": "native_v2",
+        "variant": "thin" if is_thin else "bundle",
         "python": None,
         "cuda": cuda or "12.8",
         "platforms": [plat],
@@ -377,17 +388,23 @@ def parse_release(release: dict, sums: dict | None = None) -> list[dict]:
                 [(native["asset_id"], native["sha256"])], separators=(",", ":")
             ).encode()
         ).hexdigest()[:12]
+        variant = native.get("variant") or "bundle"
+        display_title = title
+        if variant == "thin" and "thin" not in display_title.lower():
+            display_title = f"{title} (Thin)"
         result.append(
             {
                 "id": f"github-{native['asset_id']}-{identity}",
                 "version": release["tag_name"].removeprefix("v"),
                 "tag": release["tag_name"],
-                "title": title,
+                "title": display_title,
                 "release_id": release["id"],
                 "evidence": f"{RELEASES_URL}/tag/{release['tag_name']}",
                 "published_at": release.get("published_at"),
                 "prerelease": experimental,
                 "runtime_kind": "native_v2",
+                "variant": variant,
+                "min_glibc": "2.34",
                 "python": None,
                 "platform": native["platforms"][0],
                 "platforms": native["platforms"],
@@ -513,8 +530,14 @@ def verify_mirror_catalog(payload: dict, keys: dict | None = None) -> list[dict]
         main = clean_assets[0]
         if main.get("runtime_kind") == "native_v2":
             row.setdefault("runtime_kind", "native_v2")
+            row.setdefault("variant", main.get("variant") or "bundle")
+            row.setdefault("min_glibc", "2.34")
         row.setdefault("tag", "v" + str(row["version"]))
-        row.setdefault("title", "1Cat-vLLM " + str(row["version"]))
+        row.setdefault(
+            "title",
+            ("1CatRT " if row.get("runtime_kind") == "native_v2" else "1Cat-vLLM ")
+            + str(row["version"]),
+        )
         row.setdefault("evidence", f"{RELEASES_URL}/tag/{row['tag']}")
         row.setdefault("prerelease", False)
         row["python"] = row.get("python") or main["python"]
@@ -596,6 +619,24 @@ def fetch_releases() -> list[dict]:
             if mirror_error is not None:
                 raise
             raise
+    elif not any(r.get("runtime_kind") == "native_v2" for r in rows):
+        # Supplement V1-only domestic mirrors with native 1CatRT V2 releases from GitHub
+        # when reachable, without ever failing mirror catalog discovery if offline.
+        try:
+            seen_shas = {str(r.get("sha256") or "").lower() for r in rows if r.get("sha256")}
+            seen_ids = {r.get("id") for r in rows}
+            for gh_row in fetch_github_releases():
+                if gh_row.get("runtime_kind") != "native_v2":
+                    continue
+                gh_sha = str(gh_row.get("sha256") or "").lower()
+                if gh_row.get("id") in seen_ids or (gh_sha and gh_sha in seen_shas):
+                    continue
+                rows.append(gh_row)
+                seen_ids.add(gh_row.get("id"))
+                if gh_sha:
+                    seen_shas.add(gh_sha)
+        except Exception:
+            pass
 
     # Release publication time alone is not version order (older tags can be republished).
     def ordering(row):
@@ -603,7 +644,8 @@ def fetch_releases() -> list[dict]:
             version = Version(row["version"])
         except ValueError:
             version = Version("0")
-        return version, row.get("published_at") or "", row["id"]
+        is_bundle = 0 if row.get("variant") == "thin" else 1
+        return version, is_bundle, row.get("published_at") or "", row["id"]
 
     return sorted(rows, key=ordering, reverse=True)
 

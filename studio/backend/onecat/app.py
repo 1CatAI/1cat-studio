@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import __version__, auth, db, diagnostic_mode, engine, gpu, log_diagnostics, models, proxy, runtimes, telemetry, updates
+from . import __version__, auth, db, diagnostic_mode, engine, gpu, log_diagnostics, models, native_rt, proxy, runtimes, telemetry, updates
 from .config import automatic_gpu_actions, frontend_dist, initialize_paths, state_root
 from .jobs import TERMINAL, create_job, list_jobs, request_cancel
 from .network import lan_api_urls, permits_api_listener
@@ -1099,9 +1099,11 @@ def create_app() -> FastAPI:
         raw_uuids = payload.get("gpu_uuids")
         gpu_uuids = [str(u) for u in raw_uuids if u] if isinstance(raw_uuids, list) else None
         spec = payload.get("speculative_config")
-        return estimate_vram(
-            model_path=str(payload.get("model_path") or "") or None,
-            catalog_id=str(payload.get("catalog_id") or "") or None,
+        model_path_str = str(payload.get("model_path") or "") or None
+        catalog_id_str = str(payload.get("catalog_id") or "") or None
+        result = estimate_vram(
+            model_path=model_path_str,
+            catalog_id=catalog_id_str,
             devices=devices,
             gpu_uuids=gpu_uuids,
             tensor_parallel_size=int(payload["tensor_parallel_size"]) if payload.get("tensor_parallel_size") else None,
@@ -1115,6 +1117,50 @@ def create_app() -> FastAPI:
             ple_offload=str(payload.get("ple_offload") or "auto"),
             auto_profile=bool(payload.get("auto_profile")),
         )
+        runtime_id_str = str(payload.get("runtime_id") or "").strip()
+        if runtime_id_str and model_path_str:
+            rt = db.get("runtimes", runtime_id_str)
+            if rt and rt.get("validated") and native_rt.is_native(rt):
+                model_p = Path(model_path_str).expanduser()
+                if model_p.exists():
+                    try:
+                        pf = engine.preflight_profile(
+                            model_path_str,
+                            rt,
+                            tensor_parallel_size=int(payload.get("tensor_parallel_size") or len(gpu_uuids or []) or 1),
+                            gpu_uuids=gpu_uuids,
+                            kv_cache_dtype=str(payload.get("kv_cache_dtype") or "auto"),
+                            max_model_len=int(payload["max_model_len"]) if payload.get("max_model_len") else None,
+                            max_num_seqs=int(payload["max_num_seqs"]) if payload.get("max_num_seqs") else None,
+                            gpu_memory_utilization=float(payload.get("gpu_memory_utilization") or 0.90),
+                            prefill_chunk=int(payload["max_num_batched_tokens"]) if payload.get("max_num_batched_tokens") else None,
+                            hicache_gb=float(payload.get("hicache_gb") or 0.0),
+                            speculative_config=spec if isinstance(spec, dict) else None,
+                            auto_profile=bool(payload.get("auto_profile")),
+                            pack_dir=payload.get("pack_dir"),
+                            catalog_id=catalog_id_str,
+                            compact_prefill_lane=bool(payload.get("compact_prefill_lane")),
+                            schedule_policy=payload.get("schedule_policy"),
+                            radix_eviction_policy=payload.get("radix_eviction_policy"),
+                            hybrid_checkpoints_level=payload.get("hybrid_checkpoints_level"),
+                            prefix_state_vram_ratio=(
+                                float(payload["prefix_state_vram_ratio"])
+                                if payload.get("prefix_state_vram_ratio") is not None
+                                else None
+                            ),
+                            embed_from=payload.get("embed_from"),
+                        )
+                        if pf.get("supported"):
+                            result["v2_plan"] = pf
+                            if isinstance(pf.get("kv_capacity_tokens"), int) and pf["kv_capacity_tokens"] > 0:
+                                result["max_kv_tokens_total"] = pf["kv_capacity_tokens"]
+                                result["v2_max_context"] = pf.get("max_model_len")
+                                result["v2_max_concurrency"] = pf.get("max_concurrency")
+                                result["v2_dcp_size"] = pf.get("dcp_size")
+                                result["v2_kv_codec"] = pf.get("kv_cache_dtype")
+                    except Exception:
+                        pass
+        return result
 
     @admin.post("/profiles/preflight")
     def profile_preflight(payload: dict):
@@ -1144,6 +1190,13 @@ def create_app() -> FastAPI:
                 speculative_config=spec if isinstance(spec, dict) else None,
                 auto_profile=bool(profile.get("auto_profile", False)),
                 pack_dir=profile.get("pack_dir"),
+                catalog_id=profile.get("catalog_id"),
+                compact_prefill_lane=bool(profile.get("compact_prefill_lane", False)),
+                schedule_policy=profile.get("schedule_policy"),
+                radix_eviction_policy=profile.get("radix_eviction_policy"),
+                hybrid_checkpoints_level=profile.get("hybrid_checkpoints_level"),
+                prefix_state_vram_ratio=profile.get("prefix_state_vram_ratio"),
+                embed_from=profile.get("embed_from"),
             )
         runtime = db.get("runtimes", str(payload.get("runtime_id", "")))
         if not runtime:
@@ -1179,6 +1232,17 @@ def create_app() -> FastAPI:
             ),
             auto_profile=bool(payload.get("auto_profile", False)),
             pack_dir=payload.get("pack_dir"),
+            catalog_id=payload.get("catalog_id"),
+            compact_prefill_lane=bool(payload.get("compact_prefill_lane", False)),
+            schedule_policy=payload.get("schedule_policy"),
+            radix_eviction_policy=payload.get("radix_eviction_policy"),
+            hybrid_checkpoints_level=payload.get("hybrid_checkpoints_level"),
+            prefix_state_vram_ratio=(
+                float(payload["prefix_state_vram_ratio"])
+                if payload.get("prefix_state_vram_ratio") is not None
+                else None
+            ),
+            embed_from=payload.get("embed_from"),
         )
 
     @admin.post("/profiles/quick-launch")
@@ -2075,6 +2139,17 @@ def create_app() -> FastAPI:
                 if isinstance(max_len, int) and max_len > 0:
                     entry["max_model_len"] = max_len
                 data.append(entry)
+            for lora_name in proxy._instance_model_names(inst):
+                if lora_name and lora_name != mid and lora_name not in seen:
+                    seen.add(lora_name)
+                    data.append(
+                        {
+                            "id": lora_name,
+                            "object": "model",
+                            "owned_by": "1cat",
+                            **({"parent": mid} if mid else {}),
+                        }
+                    )
         return {"object": "list", "data": data}
 
     @app.post("/v1/chat/completions", dependencies=[Depends(auth.require_inference)])
@@ -2103,11 +2178,11 @@ def create_app() -> FastAPI:
 
     @app.post("/v1/load_lora_adapter", dependencies=[Depends(auth.require_inference)])
     async def api_load_lora(request: Request):
-        return await proxy.forward_passthrough(request, "/v1/load_lora_adapter")
+        return await proxy.forward_lora_control(request, "/v1/load_lora_adapter")
 
     @app.post("/v1/unload_lora_adapter", dependencies=[Depends(auth.require_inference)])
     async def api_unload_lora(request: Request):
-        return await proxy.forward_passthrough(request, "/v1/unload_lora_adapter")
+        return await proxy.forward_lora_control(request, "/v1/unload_lora_adapter")
 
     @app.get("/{path:path}")
     def frontend(path: str, request: Request):

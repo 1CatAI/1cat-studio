@@ -114,7 +114,7 @@ def runtime_environment(record: dict) -> dict[str, str]:
     env = {**inherited, **record.get("environment", {})}
     is_native_v2 = (
         record.get("kind") == "native_v2"
-        or (record.get("capabilities") or {}).get("runtime_kind") == "native_v2"
+        or (record.get("capabilities") or {}).get("runtime_kind") in {"native_v2", "1catrt"}
     )
     compat_dirs = _native_v2_lib_dirs(record) if is_native_v2 else _cuda_compat_lib_dirs(record.get("python_path"))
     if compat_dirs:

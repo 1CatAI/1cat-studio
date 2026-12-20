@@ -507,11 +507,14 @@ def test_adopt_service_supports_native_v2_and_attach_from_env_v2(tmp_path, monke
         },
     )
 
-    monkeypatch.setattr(
-        adopt.subprocess,
-        "run",
-        lambda *a, **kw: SimpleNamespace(stdout="42424\n", returncode=0),
-    )
+    real_subprocess_run = adopt.subprocess.run
+
+    def fake_run(cmd, *a, **kw):
+        if isinstance(cmd, (list, tuple)) and cmd and str(cmd[0]) == "systemctl":
+            return SimpleNamespace(stdout="42424\n", returncode=0)
+        return real_subprocess_run(cmd, *a, **kw)
+
+    monkeypatch.setattr(adopt.subprocess, "run", fake_run)
 
     class FakeV2Proc:
         def __init__(self, pid):
@@ -762,16 +765,23 @@ def test_runtime_releases_recognizes_native_v2_tarball_alongside_v1_wheels():
         "package": "onecat-v2",
         "package_version": "2.3.0",
         "runtime_kind": "native_v2",
+        "variant": "bundle",
         "python": None,
         "cuda": "12.8",
         "platforms": ["linux_x86_64"],
     }
     assert releases.native_v2_archive_info("1cat_vllm-1.6.0-cp312-cp312-linux_x86_64.whl") is None
 
+    # Official 1CatAI/1CatRT v2.0.0 bundle + thin tarballs
+    rt_bundle = releases.native_v2_archive_info("1catrt-2.0.0-linux-x86_64-sm70.tar.gz")
+    rt_thin = releases.native_v2_archive_info("1catrt-2.0.0-linux-x86_64-sm70-thin.tar.gz")
+    assert rt_bundle is not None and rt_bundle["package"] == "1catrt" and rt_bundle["variant"] == "bundle"
+    assert rt_thin is not None and rt_thin["package"] == "1catrt" and rt_thin["variant"] == "thin"
+
     gh_release = {
         "id": 99,
         "tag_name": "v2.3.0",
-        "name": "1Cat-vLLM V2 2.3.0",
+        "name": "1CatRT 2.3.0",
         "draft": False,
         "prerelease": False,
         "published_at": "2026-12-12T00:00:00Z",
@@ -783,16 +793,27 @@ def test_runtime_releases_recognizes_native_v2_tarball_alongside_v1_wheels():
                 "browser_download_url": "https://github.com/1CatAI/1Cat-vLLM/releases/download/v2.3.0/onecat-v2-2.3.0-cu128-linux-x86_64.tar.gz",
                 "digest": "sha256:" + "a" * 64,
                 "size": 52_000_000,
-            }
+            },
+            {
+                "id": 202,
+                "name": "1catrt-2.0.0-linux-x86_64-sm70.tar.gz",
+                "browser_download_url": "https://github.com/1CatAI/1CatRT/releases/download/v2.0.0/1catrt-2.0.0-linux-x86_64-sm70.tar.gz",
+                "digest": "sha256:" + "b" * 64,
+                "size": 655_000_000,
+            },
+            {
+                "id": 203,
+                "name": "1catrt-2.0.0-linux-x86_64-sm70-thin.tar.gz",
+                "browser_download_url": "https://github.com/1CatAI/1CatRT/releases/download/v2.0.0/1catrt-2.0.0-linux-x86_64-sm70-thin.tar.gz",
+                "digest": "sha256:" + "c" * 64,
+                "size": 32_000_000,
+            },
         ],
     }
     rows = releases.parse_release(gh_release)
-    assert len(rows) == 1
-    assert rows[0]["runtime_kind"] == "native_v2"
-    assert rows[0]["version"] == "2.3.0"
-    assert rows[0]["cuda"] == "12.8"
-    assert rows[0]["python"] is None
-    assert rows[0]["problems"] == []
+    assert len(rows) == 3
+    assert all(r["runtime_kind"] == "native_v2" and r["problems"] == [] and r["min_glibc"] == "2.34" for r in rows)
+    assert rows[1]["variant"] == "bundle" and rows[2]["variant"] == "thin"
 
     # Also recognizes tools/v2/package_release.sh -sm70 and -sm70-thin naming
     thin = releases.native_v2_archive_info("onecat-v2-2.0.0-linux-x86_64-sm70-thin.tar.gz")
@@ -974,4 +995,144 @@ def test_v2_0_0_offline_tarball_import(tmp_path, monkeypatch):
     assert rec["managed"] is True
     assert Path(rec["python_path"]).name == "onecat"
     assert Path(rec["python_path"]).is_file()
+
+
+def test_v2_tq4_nc_compact_prefill_lane_flag_gating_and_mistral5_thinking(tmp_path):
+    from onecat import chat_settings, model_controls, vram
+
+    # 1. KV codec mapping + 4-bit VRAM sizing
+    assert engine._map_native_v2_kv_codec("tq4_nc") == "tq4_nc"
+    assert engine._map_native_v2_kv_codec("tq4") == "tq4_nc"
+    assert engine._map_native_v2_kv_codec("nvfp4") == "nvfp4"
+    assert vram._kv_elem_bytes("tq4_nc") == ("tq4_nc", 0.5625)
+
+    # 2. Flag-gating: older V2 drops --compact-prefill-lane; newer V2 emits it + scheduler flags
+    base_profile = {
+        "name": "V2 Tuned",
+        "model_path": str(tmp_path),
+        "runtime_id": "rt-v2",
+        "served_model_name": "qwen4-v2",
+        "gpu_uuids": [f"GPU-00000000-0000-0000-0000-00000000000{i}" for i in range(4)],
+        "tensor_parallel_size": 4,
+        "kv_cache_dtype": "tq4_nc",
+        "max_model_len": 262144,
+        "max_num_seqs": 8,
+        "compact_prefill_lane": True,
+        "schedule_policy": "lpm",
+        "request_timeout_s": 3600,
+        "default_chat_template_kwargs": {"enable_thinking": True},
+        "extra_args": ["--trust-remote-code", "--reasoning-parser", "qwen3"],
+    }
+    older_rt = {
+        "id": "rt-old",
+        "kind": "native_v2",
+        "python_path": "/usr/local/bin/onecat",
+        "capabilities": {
+            "runtime_kind": "native_v2",
+            "serve_flags": ["--model", "--served-name", "--tp", "--kv-codec", "--request-timeout-s"],
+        },
+    }
+    newer_rt = {
+        "id": "rt-new",
+        "kind": "native_v2",
+        "python_path": "/usr/local/bin/onecat",
+        "capabilities": {
+            "runtime_kind": "native_v2",
+            "serve_flags": [
+                "--model", "--served-name", "--tp", "--kv-codec",
+                "--compact-prefill-lane", "--schedule-policy",
+                "--request-timeout-s", "--default-chat-template-kwargs",
+            ],
+        },
+    }
+    old_argv = engine.build_argv(base_profile, older_rt, 18000, None)
+    assert "--kv-codec" in old_argv and old_argv[old_argv.index("--kv-codec") + 1] == "tq4_nc"
+    assert "--compact-prefill-lane" not in old_argv
+    assert "--trust-remote-code" not in old_argv
+    assert "--request-timeout-s" in old_argv and old_argv[old_argv.index("--request-timeout-s") + 1] == "3600"
+
+    new_argv = engine.build_argv(base_profile, newer_rt, 18000, None)
+    assert "--compact-prefill-lane" in new_argv
+    assert "--schedule-policy" in new_argv and new_argv[new_argv.index("--schedule-policy") + 1] == "lpm"
+    assert "--default-chat-template-kwargs" in new_argv
+
+    # 3. Mistral 5 Tekken v15 reasoning_effort (`low`, `high`, `max`) + thinking_token_budget
+    m5_dir = tmp_path / "nemochonk"
+    m5_dir.mkdir()
+    (m5_dir / "params.json").write_text(
+        json.dumps({"hybrid_layer_pattern": "M*E", "gdp": {}, "dsa": {}, "moe": {"experts_fake_quant": "mxfp4"}})
+    )
+    (m5_dir / "tekken.json").write_text("{}")
+    support = model_controls.thinking_support({"model_path": str(m5_dir)})
+    assert support["supported"] is True and support["required"] is False
+    assert support["efforts"] == ["low", "high", "max"]
+    assert support["default_effort"] == "high"
+    assert model_controls.thinking_kwargs({"model_path": str(m5_dir)}, True, "max") == {"reasoning_effort": "max"}
+    norm = chat_settings.normalize({"thinking_effort": "max", "thinking_token_budget": 4096})
+    assert norm["thinking_effort"] == "max" and norm["thinking_token_budget"] == 4096
+
+
+def test_lora_adapter_proxy_routing_models_list_and_3000s_timeout(client, monkeypatch):
+    key = auth.issue("lora-test", scope="inference")
+    ready_inst = {
+        "instance_id": "inst-lora",
+        "launch_id": "inst-lora",
+        "state": "ready",
+        "pid": os.getpid(),
+        "process_created": 1.0,
+        "port": 18997,
+        "api_key": "secret",
+        "profile_id": "prof-lora",
+        "profile": {
+            "name": "Qwen4-V2",
+            "served_model_name": "qwen4-base",
+            "gpu_uuids": [],
+            "max_num_seqs": 8,
+            "request_timeout_s": 3600,
+            "lora_adapters": ["coder=/models/loras/coder"],
+        },
+    }
+    db.put("engine_instances", "inst-lora", ready_inst)
+    db.put("engine", "active", ready_inst)
+    monkeypatch.setattr(engine, "ready_instances", lambda: [db.get("engine_instances", "inst-lora")])
+    monkeypatch.setattr(engine, "private_state", lambda: db.get("engine", "active"))
+
+    # Upstream proxy timeout scales with request_timeout_s (>= 3060s)
+    timeout = proxy._upstream_timeout(ready_inst)
+    assert timeout.read >= 3660
+
+    # Preloaded LoRA resolves in proxy.connection() and /v1/models
+    _, _, st = proxy.connection(model="coder")
+    assert st["instance_id"] == "inst-lora"
+    models_before = {m["id"] for m in client.get("/v1/models", headers={"Authorization": f"Bearer {key}"}).json()["data"]}
+    assert models_before == {"qwen4-base", "coder"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path in {"/v1/load_lora_adapter", "/v1/unload_lora_adapter"}:
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(404)
+
+    real_async = httpx.AsyncClient
+    monkeypatch.setattr(proxy.httpx, "AsyncClient", lambda *a, **kw: real_async(*a, transport=httpx.MockTransport(handler), **kw))
+
+    r_load = client.post(
+        "/v1/load_lora_adapter",
+        json={"lora_name": "math-v2", "lora_path": "/models/loras/math"},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert r_load.status_code == 200
+    models_after = {m["id"] for m in client.get("/v1/models", headers={"Authorization": f"Bearer {key}"}).json()["data"]}
+    assert "math-v2" in models_after
+    _, _, st2 = proxy.connection(model="math-v2")
+    assert st2["instance_id"] == "inst-lora"
+
+    r_unload = client.post(
+        "/v1/unload_lora_adapter",
+        json={"lora_name": "math-v2"},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert r_unload.status_code == 200
+    models_final = {m["id"] for m in client.get("/v1/models", headers={"Authorization": f"Bearer {key}"}).json()["data"]}
+    assert "math-v2" not in models_final
+
 

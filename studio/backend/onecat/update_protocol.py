@@ -75,7 +75,7 @@ def _validate_runtime_spec(runtime: object, label: str = "bundled runtime") -> N
     if not isinstance(runtime.get("version"), str) or not runtime["version"].strip():
         raise ValueError("Bundled runtime version is required")
     rt_fmt = runtime.get("package_format", "runtime-tar.gz")
-    if rt_fmt not in {"runtime-tar.gz", "wheel"}:
+    if rt_fmt not in {"runtime-tar.gz", "wheel", "native-v2-tar.gz"}:
         raise ValueError("Unsupported bundled runtime package format")
     for opt_field in ("cuda", "torch", "python"):
         if runtime.get(opt_field) is not None and not isinstance(runtime[opt_field], str):

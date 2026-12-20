@@ -64,6 +64,8 @@ type Release = {
     version: string;
     current_version?: string | null;
     package_format?: string;
+    runtime_kind?: string;
+    variant?: string | null;
     size?: number | null;
     downloadable?: boolean;
     can_direct_upgrade?: boolean;
@@ -135,6 +137,7 @@ const RT_STEP_INDEX: Record<string, number> = {
   downloading: 0,
   installing_python: 1,
   checking_runtime_wheels: 1,
+  extracting: 2,
   installing_torch: 2,
   installing_dependencies: 2,
   validating: 3,
@@ -181,6 +184,8 @@ function runtimeJobMetrics(job: Job | undefined) {
     barPct = 48;
   } else if (stage === "checking_runtime_wheels") {
     barPct = 54;
+  } else if (stage === "extracting") {
+    barPct = 72;
   } else if (stage === "installing_torch") {
     barPct = 68;
   } else if (stage === "installing_dependencies") {

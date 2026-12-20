@@ -351,7 +351,8 @@ def test_download_admission_is_deduplicated_across_runtime_selections(checkpoint
 def test_flash_next_is_listed_with_mtp_on_32gb_cards_only():
     item = catalog.entry("RadixArk/Qwen3.8-Flash-Next-NVFP4")
     assert item["gpu"]["memory_mib"] == 32000
-    assert item["accelerators"] == ["mtp"]
+    assert item["accelerators"] == ["mtp", "dflash"]
+    assert item["draft_repo_id"] == "incoai/Qwen3.8-Flash-Next-DFlash2"
     assert not item["vision"]
     assert "--language-model-only" in item["recommended"]["extra_args"]
     db.put("runtimes", "r", {"id": "r", "name": "r", "validated": True})

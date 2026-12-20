@@ -8,7 +8,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-from . import db, gpu
+from . import db, gpu, native_rt
 from .mtp_profiles import family_mtp
 
 QWEN4_35B_MODEL_IDS = {
@@ -101,13 +101,30 @@ def entry(id):
     return next((e for e in directory()["entries"] if e["id"] == id), None)
 
 
-def runtime_matches(item, runtime):
-    """Any validated runtime may serve any entry.
+V1_ONLY_FAMILIES = frozenset({"GLM"})
+V1_ONLY_CATALOG_IDS = frozenset(
+    {
+        "LibertAIDAI/GLM-5.3-Flash-NVFP4",
+        "okwinds/Qwen3-30B-A3B-Instruct-2507-Int8-W8A16",
+        "okwinds/Qwen3-Coder-30B-A3B-Instruct-Int8-W8A16",
+    }
+)
 
-    Studio and the engine release independently, so no entry is tied to engine
-    versions: ``runtime_versions`` only records where the recipe was verified.
+
+def runtime_matches(item, runtime):
+    """Match launch interfaces:
+    - 1catrt-only models (Mistral 5 / Muse-Glimmer) require native 1CatRT V2.
+    - V1-only architectures (GLM, Qwen3-MoE) require Python 1Cat-vLLM (1.x).
+    - All other verified families (Qwen4, Qwen3.8, Qwen3.6, Qwen3.5, Gemma4, Inkling-2,
+      dense Qwen2/3, DeepSeek-V4.1) run on both 1CatRT V2 and Python 1Cat-vLLM.
     """
-    return bool(runtime.get("validated"))
+    if not runtime.get("validated"):
+        return False
+    if item.get("runtime_kind") == "1catrt":
+        return native_rt.is_native(runtime)
+    if item.get("id") in V1_ONLY_CATALOG_IDS or item.get("family") in V1_ONLY_FAMILIES:
+        return not native_rt.is_native(runtime)
+    return True
 
 
 def newest_first(runtimes):
@@ -153,7 +170,8 @@ def compatibility(item, runtime_id=None, devices=None):
     reasons = []
     runtimes = [db.get("runtimes", runtime_id, {})] if runtime_id else db.all_records("runtimes")
     if not any(runtime_matches(item, r) for r in runtimes):
-        reasons.append("需要运行环境 / Requires runtime: 1Cat-vLLM")
+        required = "1CatRT (onecat)" if item.get("runtime_kind") == "1catrt" else "1Cat-vLLM"
+        reasons.append("需要运行环境 / Requires runtime: " + required)
     if item["gpu"]["pp"] != 1:
         reasons.append(
             f"需要 TP{item['gpu']['tp']} / PP{item['gpu']['pp']}；Studio 尚不支持流水线并行 / "
@@ -318,6 +336,8 @@ def supported():
                 max_num_seqs=int(rec.get("max_num_seqs") or 4),
                 kv_cache_dtype=str(rec.get("kv_cache_dtype") or "auto"),
                 gpu_memory_utilization=float(rec.get("gpu_memory_utilization") or 0.80),
+                speculative_config=checkpoint.get("default_speculative_config")
+                if checkpoint.get("runtime_kind") == "1catrt" else None,
                 draft_repo_id=checkpoint.get("draft_repo_id"),
                 ple_offload=str(rec.get("ple_offload") or "auto"),
                 auto_profile=True,
@@ -396,7 +416,9 @@ def require_download(repo, revision=None, runtime_id=None):
 def managed_settings(recipe, tool_parser, vision, devices, model):
     """Defaults for controls managed by Studio when a profile is created or edited."""
     backend = recipe.get("attention_backend")
-    if devices and all(d.get("compute_capability") == [7, 0] for d in devices):
+    if (entry(model) or {}).get("runtime_kind") == "1catrt":
+        backend = None
+    elif devices and all(d.get("compute_capability") == [7, 0] for d in devices):
         backend = backend or "FLASH_ATTN_V100"
     elif backend == "FLASH_ATTN_V100":
         backend = None
@@ -457,6 +479,9 @@ def launch_defaults(repo, model_id=None, *, devices=None):
 
         speculative = copy.deepcopy(item.get("default_speculative_config"))
         family_spec = family_mtp(runtime, model["path"], repo) if model else None
+        if native_rt.is_native(runtime) and model:
+            # Only enable MTP when the installed index references its head shards.
+            speculative = family_spec
         if repo in MODEL_IDS:
             recommended = recommendation(runtime)
             values.update(recommended)
@@ -724,16 +749,19 @@ def create_auto_profile(
                     ple_offload=ple_offload,
                 )
             return saved_default
+    checkpoint = entry(model.get("catalog_id")) or {}
+    if not checkpoint and model.get("model_type") in native_rt.MODEL_TYPES:
+        checkpoint = {"runtime_kind": "1catrt"}
     if runtime_id:
         runtime = db.get("runtimes", runtime_id, {})
     else:
         default_rt_id = db.settings().get("default_runtime_id")
         default_rt = db.get("runtimes", str(default_rt_id), {}) if default_rt_id else {}
-        if default_rt and default_rt.get("validated"):
+        if default_rt and runtime_matches(checkpoint, default_rt):
             runtime = default_rt
         else:
             validated = newest_first(
-                r for r in db.all_records("runtimes") if r.get("validated")
+                r for r in db.all_records("runtimes") if runtime_matches(checkpoint, r)
             )
             native_v2 = [r for r in validated if _is_native_v2(r)]
             bridge_ready = [
@@ -745,7 +773,9 @@ def create_auto_profile(
             ]
             pool_rt = native_v2 or bridge_ready or validated
             runtime = pool_rt[0] if pool_rt else {}
-    if not runtime or not runtime.get("validated"):
+    if not runtime_matches(checkpoint, runtime):
+        if checkpoint.get("runtime_kind") == "1catrt":
+            raise ValueError("Import a compatible 1CatRT onecat executable first")
         raise ValueError("Install or import a validated 1Cat-vLLM runtime first")
     devices = gpu.snapshot()["gpus"]
     if not devices:
@@ -924,6 +954,8 @@ def create_default_profile(model_id, *, max_model_len=None, ple_offload=None):
             )
         return saved_default
     if not model.get("catalog_id"):
+        if model.get("model_type") in native_rt.MODEL_TYPES:
+            return create_auto_profile(model_id, max_model_len=max_model_len)
         validated = [
             r
             for r in db.all_records("runtimes")
@@ -1146,80 +1178,38 @@ def _is_native_v2(runtime: dict | None) -> bool:
     return is_native_v2_runtime(runtime)
 
 
+def _native_v2_family_hint(path: str | Path) -> str:
+    target = Path(path).expanduser()
+    if target.is_file():
+        return "gguf"
+    cfg_path = native_rt.config_path(target)
+    if cfg_path.is_file():
+        try:
+            cfg = native_rt.read_config(cfg_path)
+            text = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
+            mt = str(text.get("model_type") or cfg.get("model_type") or "").lower()
+            archs = " ".join(str(a).lower() for a in (cfg.get("architectures") or []))
+            if "deepseek" in mt or "deepseek" in archs:
+                return "deepseek_v41"
+            if "mistral5" in mt or "nemochonk" in mt or "mistral5" in archs:
+                return "mistral5"
+            if "muse_glimmer" in mt or "museglimmer" in archs:
+                return "muse_glimmer"
+            if "inkling" in mt or "inkling" in archs:
+                return "inkling2"
+            if "gemma4" in mt or "gemma4" in archs:
+                return "gemma4"
+            if "qwen4" in mt or "qwen4" in archs:
+                return "qwen4_moe"
+        except (OSError, ValueError):
+            pass
+    return "generic"
+
+
 def capabilities(path, runtime_id):
     runtime = db.get("runtimes", runtime_id, {})
+    is_v2 = _is_native_v2(runtime)
     details = _model_capabilities(path, runtime_id, runtime)
-    if _is_native_v2(runtime):
-        from .vram import _host_ram_gb, model_ple_offload_bytes
-
-        target = Path(path).expanduser()
-        verified_item = model_entry(path) if target.is_dir() else None
-        ple_bytes = (
-            model_ple_offload_bytes(path, verified_item["id"] if verified_item else None)
-            if target.is_dir()
-            else 0
-        )
-        has_ple_ngram = ple_bytes > 0
-        host_ram_total_gb, host_ram_avail_gb = _host_ram_gb() if has_ple_ngram else (0.0, 0.0)
-        # Preserve local DFlash2 companion discovery for Qwen4-35B / 27B / Flash-Next on V2.
-        v2_draft_extra: dict = {}
-        if target.is_dir():
-            if _is_qwen4_35b_dflash_eligible(path, runtime):
-                v2_draft_extra["draft_repo_id"] = QWEN4_35B_DRAFT_REPO
-                v2_draft_extra["draft_local_path"] = _find_qwen4_35b_draft()
-                v2_draft_extra["draft_speculative_config"] = {
-                    "method": "dflash2",
-                    "num_speculative_tokens": 7,
-                    "dynamic": True,
-                }
-            elif _is_qwen38_27b_dflash_eligible(path, runtime):
-                from .sm70_profiles import qualified_draft, release_profile
-
-                draft = release_profile(runtime)["draft"]
-                v2_draft_extra["draft_repo_id"] = draft["repo"]
-                v2_draft_extra["draft_local_path"] = qualified_draft(runtime)
-                v2_draft_extra["draft_speculative_config"] = {
-                    "method": "dflash2",
-                    "num_speculative_tokens": 7,
-                    "dynamic": True,
-                }
-            else:
-                # Also match any local DFlash2/DSpark draft directory registered in Studio's library.
-                for m in db.all_records("models"):
-                    if m.get("role") == "draft" and m.get("path"):
-                        mname = str(m.get("name") or "").lower()
-                        tname = target.name.lower()
-                        if ("flash-next" in tname or "flashnext" in tname) and ("flash" in mname and "dflash" in mname):
-                            v2_draft_extra["draft_local_path"] = m["path"]
-                            v2_draft_extra["draft_speculative_config"] = {
-                                "method": "dflash2",
-                                "num_speculative_tokens": 7,
-                                "dynamic": True,
-                            }
-                            break
-                        if "inkling" in tname and ("dspark" in mname or "dflash" in mname):
-                            v2_draft_extra["draft_local_path"] = m["path"]
-                            v2_draft_extra["draft_speculative_config"] = {
-                                "method": "dspark",
-                                "num_speculative_tokens": 7,
-                                "dynamic": True,
-                            }
-                            break
-        return {
-            **details,
-            **v2_draft_extra,
-            "native_v2": True,
-            "max_context": _model_max_context(path, verified_item),
-            "default_kv_cache_dtype": "int8"
-            if (target.is_dir() and "27b" in target.name.lower())
-            else "fp16",
-            "int8_kv_available": True,
-            "has_ple_ngram": has_ple_ngram,
-            "ple_ngram_bytes": ple_bytes,
-            "ple_offload_supported": False,
-            "host_ram_total_gb": host_ram_total_gb,
-            "host_ram_available_gb": host_ram_avail_gb,
-        }
     from .engine import _runtime_supports_ple_offload
     from .sm70_profiles import PROFILE_NAME
     from .vram import _host_ram_gb, model_ple_offload_bytes
@@ -1227,11 +1217,24 @@ def capabilities(path, runtime_id):
     recipe = (runtime.get("capabilities") or {}).get("sm70_profiles", {}).get(PROFILE_NAME, {})
     bridge = (runtime.get("capabilities") or {}).get("studio_bridge") or {}
     int8 = bool(
-        recipe.get("args", {}).get("kv_cache_dtype") == "int8_per_token_head"
+        is_v2
+        or recipe.get("args", {}).get("kv_cache_dtype") == "int8_per_token_head"
         or bridge.get("zero_env_auto_profile")
     )
     preferred = (details.get("recommended") or {}).get("kv_cache_dtype")
-    if int8 and not preferred:
+    if is_v2:
+        family_hint = _native_v2_family_hint(path)
+        if not preferred:
+            target_name = Path(path).expanduser().name.lower()
+            if family_hint == "deepseek_v41":
+                preferred = "int8"
+            elif family_hint in {"mistral5", "muse_glimmer"}:
+                preferred = "fp8_e4m3"
+            elif "27b" in target_name:
+                preferred = "int8"
+            else:
+                preferred = "fp16"
+    elif int8 and not preferred:
         # Flash-Next QSA stores host KV separately; Qwen4-35B uses FP16 KV by default
         # (with INT8 KV optionally selectable in the UI for ~2.2M token capacity).
         config_file = Path(path).expanduser() / "config.json"
@@ -1249,20 +1252,24 @@ def capabilities(path, runtime_id):
     spec = family_mtp(runtime, path)
     if spec:
         options = sorted(set(details.get("mtp_token_options", [])) | {1, 2, 3, 4, spec["num_speculative_tokens"]})
+        if is_v2:
+            options = list(range(1, spec["num_speculative_tokens"] + 1))
         details = {**details, "default_speculative_config": spec, "mtp_token_options": options,
                    "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "mtp"]))}
     elif Path(path).expanduser().is_dir() and "mtp" in details.get("accelerators", []):
         # Checkpoint exists on disk without valid MTP head weights: do not advertise broken MTP.
-        remaining = [a for a in details.get("accelerators", []) if a != "mtp"]
-        default_spec = details.get("default_speculative_config")
-        if isinstance(default_spec, dict) and default_spec.get("method") == "mtp":
-            default_spec = None
-        details = {
-            **details,
-            "accelerators": remaining,
-            "mtp_token_options": [],
-            "default_speculative_config": default_spec,
-        }
+        # Keep MTP option on pre-packed .1cw directories where weights live inside rank*.1cw.
+        if not (is_v2 and list(Path(path).expanduser().glob("*.1cw"))):
+            remaining = [a for a in details.get("accelerators", []) if a != "mtp"]
+            default_spec = details.get("default_speculative_config")
+            if isinstance(default_spec, dict) and default_spec.get("method") == "mtp":
+                default_spec = None
+            details = {
+                **details,
+                "accelerators": remaining,
+                "mtp_token_options": [],
+                "default_speculative_config": default_spec,
+            }
     qwen38_27b_dflash = _is_qwen38_27b_dflash_eligible(path, runtime)
     qwen4_35b_dflash = _is_qwen4_35b_dflash_eligible(path, runtime)
     if (qwen38_27b_dflash or qwen4_35b_dflash) and "dflash" not in details.get("accelerators", []):
@@ -1270,12 +1277,22 @@ def capabilities(path, runtime_id):
             **details,
             "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "dflash"])),
         }
+    if is_v2 and "dflash" in details.get("accelerators", []) and "dflash2" not in details.get("accelerators", []):
+        details = {
+            **details,
+            "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "dflash2"])),
+        }
     if "dflash" in details.get("accelerators", []):
         from .jobs import TERMINAL
         from .sm70_profiles import default_speculation, qualified_draft, release_profile
 
-        if details.get("draft_repo_id") == QWEN4_35B_DRAFT_REPO or qwen4_35b_dflash:
-            approved = entry(QWEN4_35B_DRAFT_REPO) or {}
+        release_draft_repo = release_profile(runtime)["draft"]["repo"]
+        if (
+            details.get("draft_repo_id")
+            and details.get("draft_repo_id") != release_draft_repo
+        ) or qwen4_35b_dflash:
+            draft_id = details.get("draft_repo_id") or QWEN4_35B_DRAFT_REPO
+            approved = entry(draft_id) or {}
             draft_bytes = sum(f.get("bytes", 0) for f in approved.get("files", [])) or None
             active_draft_job = next(
                 (
@@ -1283,15 +1300,32 @@ def capabilities(path, runtime_id):
                     for j in db.all_records("jobs")
                     if j.get("kind") == "download_model"
                     and j.get("state") not in TERMINAL
-                    and j.get("payload", {}).get("repo_id") == QWEN4_35B_DRAFT_REPO
+                    and j.get("payload", {}).get("repo_id") == draft_id
                 ),
                 None,
             )
+            if draft_id == QWEN4_35B_DRAFT_REPO:
+                local_draft = _find_qwen4_35b_draft()
+                draft_spec = (
+                    {"method": "dflash2", "num_speculative_tokens": 7, "dynamic": True}
+                    if is_v2
+                    else dict(QWEN4_35B_DFLASH_SPEC)
+                )
+            else:
+                local_draft = next((
+                    m["path"] for m in db.all_records("models")
+                    if m.get("catalog_id") == draft_id and model_entry(m["path"])
+                ), None)
+                draft_spec = details.get("draft_speculative_config") or (
+                    {"method": "dflash2", "num_speculative_tokens": 7, "dynamic": True}
+                    if is_v2
+                    else None
+                )
             details = {
                 **details,
-                "draft_repo_id": QWEN4_35B_DRAFT_REPO,
-                "draft_local_path": _find_qwen4_35b_draft(),
-                "draft_speculative_config": dict(QWEN4_35B_DFLASH_SPEC),
+                "draft_repo_id": draft_id,
+                "draft_local_path": local_draft,
+                "draft_speculative_config": draft_spec,
                 "draft_download_revision": approved.get("revision"),
                 "draft_bytes": draft_bytes,
                 "draft_job_id": active_draft_job,
@@ -1318,23 +1352,73 @@ def capabilities(path, runtime_id):
                     **details,
                     "draft_repo_id": draft["repo"],
                     "draft_local_path": qualified_draft(runtime),
-                    "draft_speculative_config": default_speculation(runtime, ""),
+                    "draft_speculative_config": (
+                        {"method": "dflash2", "num_speculative_tokens": 7, "dynamic": True}
+                        if is_v2
+                        else default_speculation(runtime, "")
+                    ),
                     "draft_download_revision": draft["modelscope_revision"]
                     if approved.get("revision") == draft["modelscope_revision"]
                     else None,
                     "draft_bytes": draft_bytes,
                     "draft_job_id": active_draft_job,
                 }
-    verified_item = model_entry(path)
-    ple_bytes = model_ple_offload_bytes(path, verified_item["id"] if verified_item else None)
+    elif is_v2 and Path(path).expanduser().is_dir():
+        target = Path(path).expanduser()
+        tname = target.name.lower()
+        for m in db.all_records("models"):
+            if m.get("role") == "draft" and m.get("path"):
+                mname = str(m.get("name") or "").lower()
+                if ("flash-next" in tname or "flashnext" in tname) and ("flash" in mname and "dflash" in mname):
+                    details = {
+                        **details,
+                        "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "dflash", "dflash2"])),
+                        "draft_local_path": m["path"],
+                        "draft_speculative_config": {"method": "dflash2", "num_speculative_tokens": 7, "dynamic": True},
+                    }
+                    break
+                if "inkling" in tname and ("dspark" in mname or "dflash" in mname):
+                    details = {
+                        **details,
+                        "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "dspark"])),
+                        "draft_local_path": m["path"],
+                        "draft_speculative_config": {"method": "dspark", "num_speculative_tokens": 7, "dynamic": True},
+                    }
+                    break
+    target_path = Path(path).expanduser()
+    verified_item = model_entry(path) if target_path.is_dir() else None
+    ple_bytes = (
+        model_ple_offload_bytes(path, verified_item["id"] if verified_item else None)
+        if target_path.is_dir()
+        else 0
+    )
     has_ple_ngram = ple_bytes > 0
     host_ram_total_gb, host_ram_avail_gb = _host_ram_gb() if has_ple_ngram else (0.0, 0.0)
-    ple_offload_supported = _runtime_supports_ple_offload(
-        runtime, (runtime.get("capabilities") or {}).get("serve_flags")
+    ple_offload_supported = (
+        False
+        if is_v2
+        else _runtime_supports_ple_offload(
+            runtime, (runtime.get("capabilities") or {}).get("serve_flags")
+        )
     )
     max_context = _model_max_context(path, verified_item)
+    v2_extra = {}
+    if is_v2:
+        family_hint = _native_v2_family_hint(path)
+        v2_extra = {
+            "native_v2": True,
+            "kv_codecs": (
+                ["int8"]
+                if family_hint == "deepseek_v41"
+                else ["fp16", "int8", "fp8_e4m3", "tq4_nc", "nvfp4"]
+            ),
+            "supports_hicache": family_hint != "deepseek_v41",
+            "supports_compact_prefill_lane": "--compact-prefill-lane"
+            in ((runtime.get("capabilities") or {}).get("serve_flags") or []),
+        }
     return {
         **details,
+        **v2_extra,
         "max_context": max_context,
         "default_kv_cache_dtype": preferred or "auto",
         "int8_kv_available": int8,
@@ -1347,39 +1431,38 @@ def capabilities(path, runtime_id):
 
 
 def _model_capabilities(path, runtime_id, runtime):
-    if _is_native_v2(runtime):
-        target = Path(path).expanduser().resolve()
-        if target.is_file():
-            inferred_parser = "auto"
-            inferred_vision, inferred_max_images = False, 0
-        else:
-            inferred_parser = _infer_local_tool_parser(target, runtime) or "auto"
-            inferred_vision, inferred_max_images = _infer_local_vision(target, runtime)
-        return {
-            "verified": True,
-            "vision": inferred_vision,
-            "max_images": inferred_max_images,
-            "tool_parser": inferred_parser,
-            "tool_reason": "",
-            "accelerators": ["dflash", "dflash2", "dspark", "mtp"],
-            "mtp_token_options": [1, 2, 3, 4, 5, 6, 7],
-            "default_speculative_config": None,
-            "vision_reason": (
-                ""
-                if inferred_vision
-                else (
-                    "当前检查点不包含视觉塔 / "
-                    "Checkpoint does not include a vision tower"
-                )
-            ),
-            "reason": "",
-            "recommended": {},
-        }
-    item = model_entry(path)
+    is_v2 = _is_native_v2(runtime)
+    target = Path(path).expanduser().resolve()
+    if is_v2:
+        from .models import muse_pack_metadata
+
+        muse = muse_pack_metadata(target)
+        if muse:
+            draft = muse.get("has_dflash2") is True
+            return {
+                "verified": True,
+                "vision": False,
+                "max_images": 0,
+                "vision_reason": "当前 Muse 推理包仅支持文本 / Text-only Muse runtime",
+                "tool_parser": "muse_glimmer",
+                "tool_reason": "",
+                "accelerators": ["dflash", "dflash2"] if draft else [],
+                "mtp_token_options": [],
+                "default_speculative_config": (
+                    {"method": "dflash2", "num_speculative_tokens": 7, "dynamic": True}
+                    if draft
+                    else None
+                ),
+                "reason": "",
+                "recommended": {},
+            }
+    item = model_entry(path) if target.is_dir() else None
     if item and runtime_matches(item, runtime):
         from .sm70_profiles import MODEL_IDS, default_speculation, recommendation
 
-        accelerators = item.get("accelerators", [])
+        accelerators = list(item.get("accelerators", []))
+        if is_v2 and "dflash" in accelerators and "dflash2" not in accelerators:
+            accelerators.append("dflash2")
         return {
             "verified": True,
             "tool_parser": item.get("tool_parser"),
@@ -1408,13 +1491,55 @@ def _model_capabilities(path, runtime_id, runtime):
             "default_speculative_config": copy.deepcopy(item.get("default_speculative_config")),
             "draft_repo_id": item.get("draft_repo_id"),
             "recommended": recommendation(runtime)
-            if item["id"] in MODEL_IDS
+            if item["id"] in MODEL_IDS and not is_v2
             else item.get("recommended", {}),
             "draft_speculative_config": default_speculation(runtime, "")
-            if item["id"] in MODEL_IDS
-            else None,
+            if item["id"] in MODEL_IDS and not is_v2
+            else copy.deepcopy(item.get("draft_speculative_config")),
             "reason": item.get("vision_reason", ""),
             "evidence": item["evidence"],
+        }
+    if is_v2:
+        if target.is_file():
+            inferred_parser = "auto"
+            inferred_vision, inferred_max_images = False, 0
+            local_accels = ["dflash", "dflash2", "dspark", "mtp"]
+            local_mtp = [1, 2, 3, 4, 5, 6, 7]
+        else:
+            inferred_parser = _infer_local_tool_parser(target, runtime) or "auto"
+            inferred_vision, inferred_max_images = _infer_local_vision(target, runtime)
+            is_pack = bool(list(target.glob("*.1cw")))
+            cfg_p = native_rt.config_path(target)
+            is_mistral_tekken = cfg_p.name == "params.json"
+            if is_mistral_tekken:
+                # Let family_mtp decide real MTP3 eligibility from consolidated index.
+                local_accels = []
+                local_mtp = []
+            elif is_pack:
+                local_accels = ["dflash", "dflash2", "dspark", "mtp"]
+                local_mtp = [1, 2, 3, 4, 5, 6, 7]
+            else:
+                local_accels = ["dflash", "dflash2", "dspark", "mtp"]
+                local_mtp = [1, 2, 3, 4, 5, 6, 7]
+        return {
+            "verified": True,
+            "vision": inferred_vision,
+            "max_images": inferred_max_images,
+            "tool_parser": inferred_parser,
+            "tool_reason": "",
+            "accelerators": local_accels,
+            "mtp_token_options": local_mtp,
+            "default_speculative_config": None,
+            "vision_reason": (
+                ""
+                if inferred_vision
+                else (
+                    "当前检查点不包含视觉塔 / "
+                    "Checkpoint does not include a vision tower"
+                )
+            ),
+            "reason": "",
+            "recommended": {},
         }
     # Local validation belongs to this installation and exact file identity, never
     # grants a family-wide or public download-directory verification badge.
@@ -1464,8 +1589,18 @@ def _model_capabilities(path, runtime_id, runtime):
                     else "当前本地验证没有图片输入 / Local validation has no image input",
                 )
                 return result
-    inferred_parser = _infer_local_tool_parser(folder, runtime)
-    inferred_vision, inferred_max_images = _infer_local_vision(folder, runtime)
+    if native_rt.is_native(runtime):
+        try:
+            config = native_rt.read_config(native_rt.config_path(folder))
+        except (OSError, ValueError):
+            config = {}
+        model_type = config.get("model_type")
+        inferred_parser = model_type if model_type in native_rt.MODEL_TYPES else None
+        inferred_vision = model_type == "mistral5" and bool(config.get("vision_encoder"))
+        inferred_max_images = 4 if inferred_vision else 0
+    else:
+        inferred_parser = _infer_local_tool_parser(folder, runtime)
+        inferred_vision, inferred_max_images = _infer_local_vision(folder, runtime)
     inferred_extras = _infer_local_qwen4_extra_args(folder, runtime)
     return {
         "verified": False,
@@ -1501,10 +1636,10 @@ def _model_capabilities(path, runtime_id, runtime):
 def _model_max_context(path: str | None, verified_item: dict | None = None) -> int | None:
     if path:
         target = Path(path).expanduser()
-        cfg_path = target / "config.json" if target.is_dir() else None
+        cfg_path = native_rt.config_path(target) if target.is_dir() else None
         if cfg_path and cfg_path.is_file():
             try:
-                cfg = json.loads(cfg_path.read_text())
+                cfg = native_rt.read_config(cfg_path)
                 text = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
                 raw = cfg.get("max_position_embeddings") or text.get("max_position_embeddings")
                 if isinstance(raw, int) and raw >= 512:
@@ -1532,12 +1667,17 @@ def _infer_local_vision(folder: Path, runtime: dict) -> tuple[bool, int]:
                     return True, 0
             except (OSError, ValueError):
                 pass
-    cfg_path = folder / "config.json"
+    cfg_path = native_rt.config_path(folder)
     if not cfg_path.is_file():
         return False, 0
     try:
-        cfg = json.loads(cfg_path.read_text())
+        cfg = native_rt.read_config(cfg_path)
     except (OSError, ValueError):
+        return False, 0
+    model_type = str(cfg.get("model_type") or "").lower()
+    if model_type == "mistral5":
+        return (True, 4) if bool(cfg.get("vision_encoder")) else (False, 0)
+    if model_type in {"muse_glimmer", "muse_glimmer_text"}:
         return False, 0
     if not isinstance(cfg.get("vision_config"), dict):
         return False, 0
@@ -1580,22 +1720,25 @@ def _infer_local_qwen4_extra_args(folder: Path, runtime: dict) -> list[str]:
 
 
 def _infer_local_tool_parser(folder: Path, runtime: dict) -> str | None:
-    """Infer a compatible vLLM tool-call parser for locally imported checkpoints."""
+    """Infer a compatible tool-call parser for locally imported checkpoints."""
     caps = (runtime or {}).get("capabilities") or {}
     bridge = caps.get("studio_bridge") or {}
     serve_flags = caps.get("serve_flags") or []
-    if not (bridge.get("zero_env_auto_profile") or "--tool-call-parser" in serve_flags):
+    is_v2 = _is_native_v2(runtime)
+    if not (is_v2 or bridge.get("zero_env_auto_profile") or "--tool-call-parser" in serve_flags):
         return None
-    cfg_path = folder / "config.json"
+    cfg_path = native_rt.config_path(folder)
     if not cfg_path.is_file():
         return None
     try:
-        cfg = json.loads(cfg_path.read_text())
+        cfg = native_rt.read_config(cfg_path)
     except (OSError, ValueError):
         return None
     model_type = str(cfg.get("model_type") or "").lower()
     text_type = str((cfg.get("text_config") or {}).get("model_type") or "").lower()
     archs = " ".join(str(a).lower() for a in (cfg.get("architectures") or []))
+    if model_type in native_rt.MODEL_TYPES:
+        return model_type
     if (
         model_type in {"qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3", "qwen3_moe", "qwen3_next", "qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"}
         or text_type in {"qwen3_5_text", "qwen3_5_moe_text", "qwen3", "qwen4_exp_text", "qwen4_moe_text"}
@@ -1611,7 +1754,7 @@ def _infer_local_tool_parser(folder: Path, runtime: dict) -> str | None:
         return "deepseek_v3"
     if "inkling" in model_type or "inkling" in archs:
         return "inkling"
-    if _is_native_v2(runtime) and ("gemma" in model_type or "gemma" in archs):
+    if is_v2 and ("gemma" in model_type or "gemma" in archs):
         return "gemma4"
     return None
 
@@ -1671,7 +1814,26 @@ def validate_features(profile, *, default_fields=()):
         if spec.get("method") not in caps.get("accelerators", []):
             raise ValueError("Acceleration is not validated for this checkpoint and runtime")
         if native_v2:
-            if spec.get("method") == "mtp":
+            if spec.get("method") in {"dflash", "dflash2"}:
+                expected = caps.get("draft_repo_id")
+                if not spec.get("model") and not spec.get("dflash2_dir") and caps.get("draft_local_path"):
+                    spec["model"] = caps["draft_local_path"]
+                if expected and (entry(expected) or {}).get("runtime_kind") == "1catrt":
+                    draft = Path(str(spec.get("model") or spec.get("dflash2_dir") or "")).expanduser()
+                    if (
+                        not draft.is_absolute()
+                        or not (draft / "config.json").is_file()
+                        or not (list(draft.glob("*.safetensors")) or list(draft.glob("*.bin")))
+                    ):
+                        raise ValueError(
+                            "The matching DFlash2 draft must finish downloading and verification"
+                        )
+                    if (model_entry(draft) or {}).get("id") != expected:
+                        raise ValueError("Draft does not match the verified Muse-Glimmer recipe")
+                    width = (caps.get("draft_speculative_config") or {}).get("num_speculative_tokens", 7)
+                    if spec.get("num_speculative_tokens") != width:
+                        raise ValueError(f"Muse-Glimmer DFlash2 requires a draft width of {width}")
+            elif spec.get("method") == "mtp":
                 count = spec.get("num_speculative_tokens")
                 if isinstance(count, bool) or count not in caps.get("mtp_token_options", []):
                     options = [str(n) for n in caps.get("mtp_token_options", [])]
@@ -1702,6 +1864,12 @@ def validate_features(profile, *, default_fields=()):
                 )
                 if not matches_q4_draft:
                     raise ValueError("Draft does not match the verified Qwen4-35B DFlash2 recipe")
+            elif expected and (entry(expected) or {}).get("runtime_kind") == "1catrt":
+                if (model_entry(draft) or {}).get("id") != expected:
+                    raise ValueError("Draft does not match the verified Muse-Glimmer recipe")
+                width = caps["draft_speculative_config"]["num_speculative_tokens"]
+                if spec.get("num_speculative_tokens") != width:
+                    raise ValueError(f"Muse-Glimmer DFlash2 requires a draft width of {width}")
             elif expected and registered.get("repo_id") != expected:
                 raise ValueError("Draft does not match the verified DFlash2 recipe")
             from .sm70_profiles import MODEL_IDS, qualified_draft, release_profile

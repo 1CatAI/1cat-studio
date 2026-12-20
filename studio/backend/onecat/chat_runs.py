@@ -340,6 +340,8 @@ def start(thread: str, payload: dict) -> dict:
                 settings.get("thinking_effort"),
             ),
         }
+        if settings.get("thinking") is not False and settings.get("thinking_token_budget"):
+            body["thinking_token_budget"] = int(settings["thinking_token_budget"])
     record = {
         "id": db.uid(),
         "thread_id": thread,

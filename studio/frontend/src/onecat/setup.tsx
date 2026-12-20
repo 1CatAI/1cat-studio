@@ -92,16 +92,16 @@ export function SetupPage() {
         <TabsContent value="install"><RuntimeInstaller /></TabsContent>
         <TabsContent value="import">
           <div className="oc-panel">
-            <h2>{t("导入已安装的推理引擎", "Import an existing inference runtime")}</h2>
+            <h2>{t("导入已安装的 1CatRT 或 vLLM", "Import an existing 1CatRT or vLLM runtime")}</h2>
             <div className="oc-form-grid">
               <Field label={t("环境名称", "Runtime name")}>
                 <Input value={name} onChange={(e) => setName(e.target.value)} />
               </Field>
               <Field
-                label={t("可执行文件路径（Python 或 V2 onecat）", "Executable path (Python or V2 onecat)")}
+                label={t("可执行文件路径（1CatRT onecat 或 Python）", "Executable path (1CatRT onecat or Python)")}
                 hint={t(
-                  "可填写 1Cat-vLLM V1 虚拟环境 Python 路径，或原生 1Cat-vLLM V2 的 onecat 二进制路径。",
-                  "Enter either a 1Cat-vLLM V1 venv Python path or a native 1Cat-vLLM V2 onecat binary path.",
+                  "可填写原生 1CatRT V2 的 onecat 二进制路径，或旧版 1Cat-vLLM V1 虚拟环境 Python 路径。",
+                  "Enter either a native 1CatRT V2 onecat binary path or a legacy 1Cat-vLLM V1 venv Python path.",
                 )}
               >
                 <Input
@@ -222,7 +222,7 @@ export function SetupPage() {
               </div>
               <span className="oc-status-good">
                 <Check size={15} />
-                {r.capabilities?.vllm_version}
+                {r.capabilities?.vllm_version || r.capabilities?.distribution_version}
               </span>
             </div>
           ))}

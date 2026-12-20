@@ -155,7 +155,8 @@ export function ChatPage() {
   const [settingsDraft, setSettingsDraft] = useBrowserState<Settings | null>("onecat:chat-settings:" + (scope || "new"), null);
   const settings = settingsDraft || { system_prompt: "", max_tokens: null, thinking: false,
     ...(threadId && loaded?.thread.id === threadId ? loaded.thread.settings : activeProfile?.default_sampling) } as Settings;
-  const { system_prompt: systemPrompt, max_tokens: maxTokens, thinking } = settings;
+  const { system_prompt: systemPrompt, max_tokens: maxTokens } = settings;
+  const thinking = options?.thinking.required || settings.thinking;
   const setSystemPrompt = (value: string) => setSettingsDraft({ ...settings, system_prompt: value });
   const setMaxTokens = (value: number | null) => setSettingsDraft({ ...settings, max_tokens: value });
   const effort = thinkingEffort(options?.thinking, settings.thinking_effort);

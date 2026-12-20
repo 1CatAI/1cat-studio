@@ -139,7 +139,7 @@ def test_github_rate_limit_reuses_existing_cli_login_only_for_fixed_api(monkeypa
             "github.com",
             "--method",
             "GET",
-            "repos/1CatAI/1Cat-vLLM/releases?per_page=100&page=2",
+            "repos/1CatAI/1CatRT/releases?per_page=100&page=2",
         ]
     ]
 

@@ -11,11 +11,16 @@ from pathlib import Path
 
 import psutil
 
-from . import db, gpu
+from . import db, gpu, native_rt
 
 # Known catalog architecture KV dimensions for models not yet downloaded locally.
 # Format: (full_attn_layers, linear_layers, num_kv_heads, head_dim, mamba_mb_per_seq_total)
 _CATALOG_KV_SPECS: dict[str, tuple[int, int, int, int, float]] = {
+    # Mistral 5 has 8 DSA layers and 32 GDP states. Muse's 39 sliding
+    # layers retain a fixed-size ring, separate from its 13 full layers.
+    "mistralai/NemoChonk-Nano-95B-A7B-Preview": (8, 32, 1, 256, 26.0),
+    "meta-models/Muse-Glimmer-1.5-30B": (13, 0, 2, 128, 0.0),
+    "meta-models/Muse-Glimmer-1.5-30B-NVFP4": (13, 0, 2, 128, 0.0),
     # Qwen3.8-27B & Loop
     "unsloth/Qwen3.8-27B-NVFP4": (16, 48, 4, 256, 72.0),
     "thinkingmachines/Inkling-2-Mini": (24, 0, 8, 128, 32.0),
@@ -227,12 +232,18 @@ def _inspect_local_model_cached(path_str: str, dir_mtime_ns: int, cfg_mtime_ns: 
     """Read weight bytes and attention/Mamba KV dimensions from a local model folder."""
     folder = Path(path_str)
     weight_bytes = 0
-    try:
-        for child in folder.iterdir():
-            if child.is_file() and child.suffix in {".safetensors", ".bin"}:
-                weight_bytes += child.stat().st_size
-    except OSError:
-        pass
+    if folder.is_file():
+        try:
+            weight_bytes = folder.stat().st_size
+        except OSError:
+            weight_bytes = 0
+    else:
+        try:
+            for child in folder.iterdir():
+                if child.is_file() and child.suffix in {".safetensors", ".bin", ".1cw", ".gguf"}:
+                    weight_bytes += child.stat().st_size
+        except OSError:
+            pass
 
     spec = {
         "weight_bytes": weight_bytes,
@@ -246,13 +257,20 @@ def _inspect_local_model_cached(path_str: str, dir_mtime_ns: int, cfg_mtime_ns: 
         "source": "heuristic",
     }
 
-    cfg_file = folder / "config.json"
+    cfg_file = native_rt.config_path(folder)
     if not cfg_file.is_file():
         return spec
 
     try:
-        cfg = json.loads(cfg_file.read_bytes())
+        cfg = native_rt.read_config(cfg_file)
     except (OSError, ValueError):
+        return spec
+
+    if cfg.get("model_type") == "mistral5":
+        spec.update(
+            full_attn_layers=8, linear_layers=32, num_kv_heads=1, head_dim=256,
+            mamba_bytes_per_seq_total=26 * 1024**2, model_type="mistral5", source=cfg_file.name,
+        )
         return spec
 
     text = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
@@ -292,6 +310,8 @@ def _inspect_local_model_cached(path_str: str, dir_mtime_ns: int, cfg_mtime_ns: 
         linear = 0
         mamba_bytes_total = 0
 
+    if model_type in {"muse_glimmer", "muse_glimmer_text"}:
+        linear = 0
     if linear > 0:
         v_heads = int(text.get("linear_num_value_heads") or 32)
         k_dim = int(text.get("linear_key_head_dim") or 128)
@@ -333,13 +353,19 @@ def _local_model_spec(model_path: str | None) -> dict | None:
     if not model_path:
         return None
     folder = Path(model_path).expanduser()
+    if folder.is_file() and folder.suffix.lower() == ".gguf":
+        try:
+            mtime = folder.stat().st_mtime_ns
+        except OSError:
+            return None
+        return _inspect_local_model_cached(str(folder.resolve()), mtime, 0)
     if not folder.is_dir():
         return None
     try:
         dir_mtime = folder.stat().st_mtime_ns
     except OSError:
         return None
-    cfg_file = folder / "config.json"
+    cfg_file = native_rt.config_path(folder)
     cfg_mtime = cfg_file.stat().st_mtime_ns if cfg_file.is_file() else 0
     return _inspect_local_model_cached(str(folder.resolve()), dir_mtime, cfg_mtime)
 
@@ -373,6 +399,8 @@ def _catalog_model_spec(catalog_id: str | None) -> dict | None:
 
 def _kv_elem_bytes(kv_cache_dtype: str | None) -> tuple[str, float]:
     norm = str(kv_cache_dtype or "auto").strip().lower()
+    if norm in {"tq4", "tq4_nc", "nvfp4", "nvfp4_planar"}:
+        return norm, 0.5625
     if "int8" in norm:
         return norm, 1.05
     if "fp8" in norm:
@@ -730,9 +758,17 @@ def estimate_vram(
         idx_dim = 128
     if idx_heads > 0 and idx_dim > 0:
         kv_bytes_per_tok_gpu += spec["full_attn_layers"] * idx_heads * idx_dim * 2.0
-    # DFlash2 draft model also allocates its own FP16 KV cache (5 layers * 2 * 1 kv_head * 128 * 2B = 2560 B/tok/GPU).
+    model_type = spec.get("model_type")
+    muse = model_type in {"muse_glimmer", "muse_glimmer_text", "museglimmerforconditionalgeneration"}
+    if model_type in {"mistral5", "mistral5forconditionalgeneration"}:
+        # The MQA cache, FP8 index (128 + two FP32 scales) and optional FP16 MTP
+        # cache are sharded across DCP ranks. See 1CatRT compute_mistral5_kv_block_bytes.
+        main_kv = spec["full_attn_layers"] * (2 * spec["head_dim"] * kv_elem + 136)
+        mtp_kv = 2 * spec["head_dim"] * 2 + 136 if spec_method == "mtp" else 0
+        kv_bytes_per_tok_gpu = (main_kv + mtp_kv) / tp
     if spec_method == "dflash":
-        kv_bytes_per_tok_gpu += 5 * 2 * 1 * 128 * 2.0
+        draft_heads = max(1, 8 // tp) if muse else 1
+        kv_bytes_per_tok_gpu += 5 * 2 * draft_heads * 128 * 2.0
 
     seqs = max(1, int(max_num_seqs or 1))
     ctx = max(512, int(max_model_len or 32768))
@@ -743,6 +779,8 @@ def estimate_vram(
     if spec["mamba_bytes_per_seq_total"] > 0:
         mamba_per_gpu_gb = (spec["mamba_bytes_per_seq_total"] / tp) * seqs * 1.25 / _GIB
 
+    if muse:
+        runtime_overhead_gb += 39 * 2048 * 2 * kv_heads_per_gpu * 128 * kv_elem * seqs / _GIB
     static_per_gpu_gb = weights_per_gpu_gb + draft_per_gpu_gb + runtime_overhead_gb + mamba_per_gpu_gb
     budget_per_gpu_gb = min_gpu_gb * util if min_gpu_gb > 0 else 0.0
     kv_pool_per_gpu_gb = max(0.0, budget_per_gpu_gb - static_per_gpu_gb)

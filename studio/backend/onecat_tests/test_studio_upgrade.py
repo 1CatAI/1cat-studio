@@ -150,7 +150,18 @@ def test_catalog_download_does_not_require_launch_compatibility(client, monkeypa
         lambda kind, payload: {"id": "download", "kind": kind, "payload": payload},
     )
     monkeypatch.setattr(gpu, "snapshot", lambda: {"gpus": []})
-    for repo, status in [("random/GGUF", 400), ("QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4", 200)]:
+    # Isolate catalog admission from free space on the test runner.
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        app_module.models.shutil, "disk_usage", lambda path: SimpleNamespace(free=128 * 1024**3)
+    )
+    for repo, status in [
+        ("random/GGUF", 400),
+        ("QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4", 200),
+        ("mistralai/NemoChonk-Nano-95B-A7B-Preview", 200),
+        ("meta-models/Muse-Glimmer-1.5-30B-NVFP4", 200),
+    ]:
         response = client.post("/api/hub/download", json={"repo_id": repo})
         assert response.status_code == status
     all_items = client.get("/api/models/search?all_verified=true").json()
@@ -172,7 +183,11 @@ def test_supported_inventory_is_visible_without_claiming_download_compatibility(
         "GLM",
         "DeepSeek",
     }
-    assert sum(item["downloadable"] for item in inventory["items"]) == 10
+    targets = {e["id"] for e in catalog.directory()["entries"] if e["role"] == "target"}
+    downloadable = {item["catalog_id"] for item in inventory["items"] if item["downloadable"]}
+    assert len(downloadable) >= 33
+    assert downloadable == {s["catalog_id"] for s in catalog.directory()["support"] if s.get("catalog_id")}
+    assert downloadable <= targets
     assert not any(item["compatible"] for item in inventory["items"])
     assert all(
         item["evidence"] and item["runtime"] and item["hardware"] for item in inventory["items"]

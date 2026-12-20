@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 import psutil
 
-from . import db, engine, gpu, models, runtimes
+from . import db, engine, gpu, models, native_rt, runtimes
 from .schemas import DEFAULT_MAX_NUM_SEQS, Profile
 
 ADOPT_UNIT_RE = re.compile(r"(?:1cat-vllm|onecat-studio|onecat)-[a-zA-Z0-9_.@-]+\.service")
@@ -38,20 +38,22 @@ def _is_native_v2_cmdline(argv: list[str]) -> bool:
 def _is_native_v2_status(onecat_status: dict | None) -> bool:
     if not isinstance(onecat_status, dict):
         return False
-    if onecat_status.get("runtime_kind") == "native_v2":
+    if onecat_status.get("runtime") in {"1cat-vllm-v2", "1catrt", "native_v2"}:
         return True
-    if onecat_status.get("engine_kind") == "native_v2":
+    if onecat_status.get("runtime_kind") in {"native_v2", "1catrt"}:
+        return True
+    if onecat_status.get("engine_kind") in {"native_v2", "1catrt"}:
         return True
     if onecat_status.get("native_v2") is True:
         return True
     engine_name = str(onecat_status.get("engine") or "").strip().lower()
-    if engine_name.startswith("onecat"):
+    if engine_name.startswith(("onecat", "1catrt")):
         return True
     engine_ver = str(onecat_status.get("engine_version") or "").strip()
     if engine_ver.startswith("2."):
         return True
     model_meta = onecat_status.get("model")
-    if isinstance(model_meta, dict) and str(model_meta.get("backend") or "").strip().lower() == "native_v2":
+    if isinstance(model_meta, dict) and str(model_meta.get("backend") or "").strip().lower() in {"native_v2", "1catrt"}:
         return True
     return False
 
@@ -59,10 +61,13 @@ def _is_native_v2_status(onecat_status: dict | None) -> bool:
 def _parse_v2_serve_args(serve_args: list[str]) -> tuple[argparse.Namespace, list[str]]:
     parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
     parser.add_argument("--model", default=None)
+    parser.add_argument("--pack-dir", type=str, default=None)
+    parser.add_argument("--cache-dir", type=str, default=None)
+    parser.add_argument("--embed-from", type=str, default=None)
     parser.add_argument("--host", type=str, default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--api-key", type=str, default=None)
-    parser.add_argument("--served-model-name", type=str, default=None)
+    parser.add_argument("--served-model-name", "--served-name", dest="served_model_name", type=str, default=None)
     parser.add_argument("--tp", "--tensor-parallel-size", dest="tensor_parallel_size", type=int, default=1)
     parser.add_argument("--pp", "--pipeline-parallel-size", dest="pipeline_parallel_size", type=int, default=1)
     parser.add_argument("--kv-codec", type=str, default="fp16")
@@ -70,6 +75,21 @@ def _parse_v2_serve_args(serve_args: list[str]) -> tuple[argparse.Namespace, lis
     parser.add_argument("--prefill-chunk", type=int, default=4096)
     parser.add_argument("--max-concurrency", type=int, default=DEFAULT_MAX_NUM_SEQS)
     parser.add_argument("--gpu-memory-util", type=float, default=0.8)
+    parser.add_argument("--hicache-gb", type=float, default=0.0)
+    parser.add_argument("--default-greedy", action="store_true")
+    parser.add_argument("--default-chat-template-kwargs", type=str, default=None)
+    parser.add_argument("--default-max-tokens", type=int, default=None)
+    parser.add_argument("--request-timeout-s", type=int, default=None)
+    parser.add_argument("--max-queue-depth", type=int, default=None)
+    parser.add_argument("--max-body-mb", type=int, default=None)
+    parser.add_argument("--lora", action="append", default=[])
+    parser.add_argument("--compact-prefill-lane", action="store_true")
+    parser.add_argument("--schedule-policy", type=str, default=None)
+    parser.add_argument("--radix-eviction-policy", type=str, default=None)
+    parser.add_argument("--hybrid-checkpoints-level", type=str, default=None)
+    parser.add_argument("--prefix-state-vram-ratio", type=float, default=None)
+    parser.add_argument("--allowed-local-media-path", type=str, default=None)
+    parser.add_argument("--allow-private-media-urls", action="store_true")
     parser.add_argument("--dflash2-dir", type=str, default=None)
     parser.add_argument("--dspark-dir", type=str, default=None)
     parser.add_argument("--mtp-steps", type=int, default=None)
@@ -242,6 +262,19 @@ def adopt_service(unit: str) -> dict:
     status_model = (onecat_status or {}).get("model") or {}
     if is_v2:
         max_ctx = args.max_context or int(status_model.get("max_model_len") or 32768)
+        default_tpl_kwargs = None
+        if args.default_chat_template_kwargs:
+            try:
+                parsed_tpl = json.loads(args.default_chat_template_kwargs)
+                if isinstance(parsed_tpl, dict):
+                    default_tpl_kwargs = parsed_tpl
+            except ValueError:
+                pass
+        media_paths = (
+            [p.strip() for p in args.allowed_local_media_path.split(",") if p.strip()]
+            if args.allowed_local_media_path
+            else []
+        )
         profile = Profile(
             name=model["name"],
             runtime_id=runtime["id"],
@@ -260,6 +293,23 @@ def adopt_service(unit: str) -> dict:
             attention_backend=None,
             enforce_eager=args.no_cudagraph,
             enable_prefix_caching=True,
+            pack_dir=args.pack_dir,
+            embed_from=args.embed_from,
+            hicache_gb=float(args.hicache_gb or 0.0),
+            default_greedy=bool(args.default_greedy),
+            default_chat_template_kwargs=default_tpl_kwargs,
+            default_max_tokens=args.default_max_tokens,
+            request_timeout_s=args.request_timeout_s,
+            max_queue_depth=args.max_queue_depth,
+            max_body_mb=args.max_body_mb,
+            lora_adapters=list(args.lora or []),
+            compact_prefill_lane=bool(args.compact_prefill_lane),
+            schedule_policy=args.schedule_policy if args.schedule_policy in {"lpm", "fcfs"} else None,
+            radix_eviction_policy=args.radix_eviction_policy if args.radix_eviction_policy in {"state_cost", "lru"} else None,
+            hybrid_checkpoints_level=args.hybrid_checkpoints_level if args.hybrid_checkpoints_level in {"minimal", "fork_endpoint", "chunked"} else None,
+            prefix_state_vram_ratio=args.prefix_state_vram_ratio,
+            allowed_local_media_path=media_paths,
+            allow_private_media_urls=bool(args.allow_private_media_urls),
             speculative_config=spec_cfg,
             extra_args=extra,
         ).model_dump()
@@ -389,7 +439,13 @@ def attach_from_env() -> dict | None:
     display_name = Path(model_path).name or served_name
     model_path_obj = Path(model_path)
     if (
-        (model_path_obj.is_dir() and ((model_path_obj / "config.json").is_file() or (model_path_obj / "manifest.json").is_file()))
+        (
+            model_path_obj.is_dir()
+            and (
+                native_rt.config_path(model_path_obj).is_file()
+                or (model_path_obj / "manifest.json").is_file()
+            )
+        )
         or (model_path_obj.is_file() and model_path_obj.suffix.lower() == ".gguf")
     ):
         try:

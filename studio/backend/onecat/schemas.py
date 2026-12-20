@@ -93,10 +93,21 @@ class Profile(StrictModel):
     ple_offload: Literal["auto", "ram", "disk"] = "auto"
     hicache_gb: float = Field(default=0.0, ge=0.0, le=1024.0)
     default_greedy: bool = False
+    default_chat_template_kwargs: dict | None = None
+    default_max_tokens: int | None = Field(default=None, ge=1, le=2097152)
     request_timeout_s: int | None = Field(default=None, ge=10, le=7200)
     max_queue_depth: int | None = Field(default=None, ge=1, le=4096)
+    max_body_mb: int | None = Field(default=None, ge=1, le=1024)
     pack_dir: str | None = None
+    embed_from: str | None = None
     lora_adapters: list[str] = Field(default_factory=list)
+    compact_prefill_lane: bool = False
+    schedule_policy: Literal["lpm", "fcfs"] | None = None
+    radix_eviction_policy: Literal["state_cost", "lru"] | None = None
+    hybrid_checkpoints_level: Literal["minimal", "fork_endpoint", "chunked"] | None = None
+    prefix_state_vram_ratio: float | None = Field(default=None, ge=0.05, le=0.55)
+    allowed_local_media_path: list[str] = Field(default_factory=list)
+    allow_private_media_urls: bool = False
     speculative_config: dict | None = None
     auto_profile: bool = False
     extra_args: list[str] = Field(default_factory=list)
@@ -165,7 +176,8 @@ class Profile(StrictModel):
             "--mm-processor-kwargs",
             "--ssl-keyfile",
             "--ssl-certfile",
-            # Native 1Cat-vLLM V2 managed flags
+            # Native 1Cat-vLLM / 1CatRT V2 managed flags
+            "--served-name",
             "--tp",
             "--kv-codec",
             "--max-context",
@@ -174,6 +186,7 @@ class Profile(StrictModel):
             "--gpu-memory-util",
             "--dflash2-dir",
             "--dspark-dir",
+            "--embed-from",
             "--mtp-steps",
             "--no-spec-dynamic",
             "--no-cudagraph",
@@ -181,9 +194,19 @@ class Profile(StrictModel):
             "--pack-dir",
             "--cache-dir",
             "--default-greedy",
+            "--default-chat-template-kwargs",
+            "--default-max-tokens",
             "--request-timeout-s",
             "--max-queue-depth",
+            "--max-body-mb",
             "--lora",
+            "--compact-prefill-lane",
+            "--schedule-policy",
+            "--radix-eviction-policy",
+            "--hybrid-checkpoints-level",
+            "--prefix-state-vram-ratio",
+            "--allowed-local-media-path",
+            "--allow-private-media-urls",
         }
         if any("\x00" in v or v.split("=", 1)[0] in owned for v in values):
             raise ValueError("Extra arguments cannot override managed fields")

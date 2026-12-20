@@ -26,7 +26,7 @@ from packaging.tags import platform_tags
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
-from . import db
+from . import db, native_rt
 from .config import state_root
 from .jobs import Job
 from .runtime_environment import runtime_environment
@@ -155,12 +155,7 @@ def run_command(job: Job, argv: list[str], env=None, cwd=None, timeout=3600):
 
 
 def is_native_v2_runtime(record: dict | None) -> bool:
-    if not isinstance(record, dict):
-        return False
-    if record.get("kind") == "native_v2":
-        return True
-    caps = record.get("capabilities")
-    return isinstance(caps, dict) and caps.get("runtime_kind") == "native_v2"
+    return native_rt.is_native(record)
 
 
 def is_native_v2_binary(path: Path) -> bool:
@@ -184,6 +179,10 @@ def is_native_v2_binary(path: Path) -> bool:
 
 NATIVE_V2_SEARCH_PATHS: tuple[str, ...] = (
     "/usr/local/bin/onecat",
+    "/usr/bin/onecat",
+    "/usr/local/lib/1catrt/bin/onecat",
+    "/usr/lib/1catrt/bin/onecat",
+    "/opt/1catrt/bin/onecat",
     "/opt/1cat/bin/onecat",
     "/opt/1cat-v2/bin/onecat",
     "/opt/onecat-v2/bin/onecat",
@@ -191,8 +190,16 @@ NATIVE_V2_SEARCH_PATHS: tuple[str, ...] = (
 
 
 def _find_native_v2_lib_dir(binary: Path) -> str | None:
-    """Locate lib1cat_sm70.so beside `onecat` or in sibling `../lib`."""
-    for candidate in (binary.parent, binary.parent.parent / "lib"):
+    """Locate lib1cat_sm70.so beside `onecat` or in sibling `../lib` (including symlink targets)."""
+    resolved = binary.resolve()
+    candidates = (
+        resolved.parent,
+        resolved.parent.parent / "lib",
+        binary.parent,
+        binary.parent.parent / "lib",
+        binary.parent.parent / "lib" / "1catrt" / "lib",
+    )
+    for candidate in candidates:
         if (candidate / "lib1cat_sm70.so").is_file():
             return str(candidate.resolve())
     return None
@@ -353,20 +360,8 @@ def _inspect_native_v2_runtime(record: dict, binary: Path) -> dict:
         **({"lib_dir": lib_dir} if lib_dir else {}),
     }
     env = runtime_environment(probe_rec)
-    ver_res = subprocess.run(
-        [str(binary), "--version"],
-        cwd=record.get("working_directory") or None,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    if ver_res.returncode != 0:
-        detail = (ver_res.stderr or ver_res.stdout)[-1200:]
-        raise ValueError("Native 1Cat-vLLM V2 binary failed --version: " + detail)
-    ver_text = ver_res.stdout.strip()
-    engine_version = ver_text.split()[-1] if ver_text else "2.3.0"
+    cli_caps = native_rt.inspect_cli(binary, record.get("working_directory"), env)
+    engine_version = str(cli_caps.get("engine_version") or cli_caps.get("distribution_version") or "2.0.0")
 
     doctor_info: dict = {}
     try:
@@ -386,32 +381,16 @@ def _inspect_native_v2_runtime(record: dict, binary: Path) -> dict:
     except (OSError, subprocess.TimeoutExpired, ValueError):
         pass
 
-    serve_flags: list[str] = []
-    try:
-        help_res = subprocess.run(
-            [str(binary), "serve", "--help"],
-            cwd=record.get("working_directory") or None,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-        if help_res.returncode == 0:
-            serve_flags = sorted(set(re.findall(r"(?<![\w-])--[a-zA-Z0-9][\w.-]*", help_res.stdout)))
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-
     capabilities = {
+        **cli_caps,
         "runtime_kind": "native_v2",
         "engine_version": engine_version,
         "distribution_version": engine_version,
-        "vllm_version": f"onecat-v2-{engine_version}",
+        "vllm_version": f"1CatRT {engine_version}",
         "abi_version": doctor_info.get("abi_version"),
         "doctor_healthy": doctor_info.get("healthy"),
         "prompt_token_details": True,
         "ple_offload": True,
-        "serve_flags": serve_flags,
         "source_fingerprints": {},
         "native_files": {
             binary.name: [binary.stat().st_size, binary.stat().st_mtime_ns],
@@ -427,21 +406,6 @@ def _inspect_native_v2_runtime(record: dict, binary: Path) -> dict:
             ),
         },
         "sm70_profiles": {},
-        "studio_bridge": {
-            "schema_version": "1cat-studio-bridge/v1",
-            "native_v2": True,
-            "zero_env_auto_profile": True,
-            "preflight_admission": True,
-            "status_endpoint": "/v1/1cat/status",
-            "acceleration_endpoint": "/v1/sm70/acceleration",
-            "protocols": [
-                "openai_chat",
-                "openai_completions",
-                "openai_responses",
-                "anthropic_messages",
-                "embeddings",
-            ],
-        },
     }
     record.update(
         {
@@ -511,6 +475,7 @@ def with_serve_flags(record: dict) -> dict:
 
 
 def inspect_runtime(record: dict) -> dict:
+    # Keep the existing runtime import field for both Python vLLM and native 1CatRT executables.
     raw_exec = record.get("binary_path") or record.get("python_path")
     if not raw_exec:
         raise ValueError("Runtime executable path is required")
@@ -519,10 +484,22 @@ def inspect_runtime(record: dict) -> dict:
         raise ValueError("Runtime executable does not exist or is not executable")
     if is_native_v2_runtime(record) or is_native_v2_binary(executable):
         return _inspect_native_v2_runtime(record, executable)
-    python = executable
     env = {**runtime_environment(record), "PYTHONNOUSERSITE": "1"}
     if "PYTHONPATH" not in record.get("environment", {}):
         env.pop("PYTHONPATH", None)
+    capabilities = _inspect_python(record, executable, env)
+    record.update(
+        id=record.get("id") or db.uid(),
+        python_path=str(executable),
+        validated=True,
+        capabilities=capabilities,
+        validated_at=time.time(),
+    )
+    db.put("runtimes", record["id"], record)
+    return record
+
+
+def _inspect_python(record: dict, python: Path, env: dict) -> dict:
     result = subprocess.run(
         [str(python), "-c", INSPECT],
         cwd=record.get("working_directory") or None,
@@ -560,17 +537,7 @@ def inspect_runtime(record: dict) -> dict:
         and fingerprints.get("python_tree_sha256") == PR417_PYTHON_TREE_SHA256
     ):
         capabilities["source_snapshot"] = "pr417-a09e332bcd"
-    record.update(
-        {
-            "id": record.get("id") or db.uid(),
-            "python_path": str(python),
-            "validated": True,
-            "capabilities": capabilities,
-            "validated_at": time.time(),
-        }
-    )
-    db.put("runtimes", record["id"], record)
-    return record
+    return capabilities
 
 
 def _needs_studio_bridge_refresh(capabilities: dict) -> bool:
@@ -588,7 +555,7 @@ def refresh_incomplete_metadata() -> list[str]:
     refreshed = []
     for record in db.all_records("runtimes"):
         capabilities = record.get("capabilities", {})
-        if not record.get("validated") or (
+        if not record.get("validated") or native_rt.is_native(record) or (
             capabilities.get("distribution_version")
             and "prompt_token_details" in capabilities
             and "sm70_profiles" in capabilities
@@ -916,6 +883,7 @@ VALID_RUNTIME_RELEASE_ID = re.compile(
 
 
 MIN_RUNTIME_INSTALL_FREE_GIB = 20
+MIN_NATIVE_V2_INSTALL_FREE_GIB = 4
 
 
 def ensure_install_disk_space(root: Path | None = None, min_gib: int = MIN_RUNTIME_INSTALL_FREE_GIB) -> None:
@@ -957,9 +925,10 @@ def install(job: Job):
                 time.sleep(0.3)
         existing = runtime_releases.installed_runtime(release)
         if existing:
-            if not Path(existing["python_path"]).is_file():
+            exec_path = existing.get("binary_path") or existing.get("python_path") or ""
+            if not exec_path or not Path(exec_path).is_file():
                 raise ValueError(
-                    "Registered environment is missing its Python executable; import a repaired environment"
+                    "Registered environment is missing its executable; import a repaired environment"
                 )
             if job.payload.get("auto_activate"):
                 activate_runtime_as_default(existing)
@@ -976,11 +945,14 @@ def install(job: Job):
             )
         folder = root / release["id"]
         for runtime in db.all_records("runtimes"):
-            if Path(runtime["python_path"]).is_relative_to(folder):
+            if Path(runtime.get("binary_path") or runtime["python_path"]).is_relative_to(folder):
                 raise ValueError(
                     "This directory already belongs to a runtime. Use that runtime or select a different release."
                 )
-        ensure_install_disk_space(root)
+        ensure_install_disk_space(
+            root,
+            min_gib=MIN_NATIVE_V2_INSTALL_FREE_GIB if is_native_v2_release else MIN_RUNTIME_INSTALL_FREE_GIB,
+        )
         folder.mkdir(exist_ok=True)
         paths = []
         for index, asset in enumerate(release["assets"]):
@@ -1031,7 +1003,7 @@ def install(job: Job):
             record = inspect_runtime(
                 {
                     "id": release["id"],
-                    "name": "1Cat-vLLM V2 (" + str(release["version"]) + ")",
+                    "name": "1CatRT " + str(release["version"]),
                     "kind": "native_v2",
                     "binary_path": str(v2_bin),
                     "python_path": str(v2_bin),
@@ -1263,17 +1235,24 @@ def export_runtime(job: Job):
     if not runtime or not runtime.get("managed"):
         raise ValueError("Only Studio-installed runtimes support portable offline export")
     folder = Path(runtime["install_directory"])
-    python_home = Path(runtime["capabilities"]["python_base"])
-    if not python_home.is_relative_to(folder):
-        raise ValueError(
-            "Choose a runtime with bundled Python to export"
-        )
-    manifest = {
-        "format": "onecat-runtime-v1",
-        "name": runtime["name"],
-        "original_prefix": str(folder),
-        "python_home": str(python_home.relative_to(folder)),
-    }
+    if is_native_v2_runtime(runtime):
+        manifest = {
+            "format": "onecat-runtime-v2",
+            "name": runtime["name"],
+            "original_prefix": str(folder),
+        }
+    else:
+        python_home = Path(runtime["capabilities"]["python_base"])
+        if not python_home.is_relative_to(folder):
+            raise ValueError(
+                "Choose a runtime with bundled Python to export"
+            )
+        manifest = {
+            "format": "onecat-runtime-v1",
+            "name": runtime["name"],
+            "original_prefix": str(folder),
+            "python_home": str(python_home.relative_to(folder)),
+        }
     (folder / "onecat-runtime.json").write_text(json.dumps(manifest, indent=2))
     target = state_root() / "backups" / f"runtime-{runtime['id']}.onecat.tar.gz"
     job.update("packing_runtime", 20)
@@ -1413,19 +1392,35 @@ def register_staged_ota_runtime() -> dict | None:
                             content = script.read_bytes()
                             if content.startswith(b"#!"):
                                 script.write_bytes(content.replace(original.encode(), str(folder).encode()))
+        located_v2 = _locate_extracted_v2_binary(folder)
         python = folder / "env" / "bin" / "python"
-        if not python.exists():
-            return None
         version = str(info.get("version") or "").strip()
-        name = str(info.get("name") or (f"1Cat-vLLM {version}" if version else "1Cat-vLLM")).strip()
-        payload = {
-            "id": f"1cat-vllm-{version}" if version else db.uid(),
-            "name": name,
-            "python_path": str(python),
-            "environment": {},
-            "managed": True,
-            "install_directory": str(folder),
-        }
+        if located_v2 and not python.exists():
+            v2_bin, v2_lib = located_v2
+            name = str(info.get("name") or (f"1CatRT {version}" if version else "1CatRT")).strip()
+            payload = {
+                "id": f"1catrt-{version}" if version else db.uid(),
+                "name": name,
+                "kind": "native_v2",
+                "binary_path": str(v2_bin),
+                "python_path": str(v2_bin),
+                **({"lib_dir": v2_lib} if v2_lib else {}),
+                "environment": {},
+                "managed": True,
+                "install_directory": str(folder),
+            }
+        elif python.exists():
+            name = str(info.get("name") or (f"1Cat-vLLM {version}" if version else "1Cat-vLLM")).strip()
+            payload = {
+                "id": f"1cat-vllm-{version}" if version else db.uid(),
+                "name": name,
+                "python_path": str(python),
+                "environment": {},
+                "managed": True,
+                "install_directory": str(folder),
+            }
+        else:
+            return None
         if isinstance(info.get("release"), dict):
             payload["release"] = info["release"]
         record = inspect_runtime(payload)

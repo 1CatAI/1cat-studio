@@ -421,7 +421,7 @@ export function jobLabel(stage: string, t: ReturnType<typeof useText>) {
     installing_torch: ["安装 PyTorch", "Installing PyTorch"],
     installing_dependencies: ["安装运行依赖", "Installing dependencies"],
     validating: ["验证运行环境", "Validating runtime"],
-    extracting: ["导入离线环境", "Importing offline runtime"],
+    extracting: ["解压部署运行环境", "Extracting runtime"],
     loading_weights: ["加载权重", "Loading weights"],
     compiling: ["编译模型", "Compiling"],
     warming_up: ["预热中", "Warming up"],

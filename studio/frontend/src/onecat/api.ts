@@ -543,6 +543,7 @@ export type Runtime = {
   capabilities?: {
     runtime_kind?: string;
     engine_version?: string;
+    distribution_version?: string;
     python_version?: string;
     vllm_version?: string;
     torch_version?: string;
@@ -599,10 +600,21 @@ export type Profile = {
   ple_offload?: "auto" | "ram" | "disk";
   hicache_gb?: number;
   default_greedy?: boolean;
+  default_chat_template_kwargs?: Record<string, unknown> | null;
+  default_max_tokens?: number | null;
   request_timeout_s?: number | null;
   max_queue_depth?: number | null;
+  max_body_mb?: number | null;
   pack_dir?: string | null;
+  embed_from?: string | null;
   lora_adapters?: string[];
+  compact_prefill_lane?: boolean;
+  schedule_policy?: "lpm" | "fcfs" | null;
+  radix_eviction_policy?: "state_cost" | "lru" | null;
+  hybrid_checkpoints_level?: "minimal" | "fork_endpoint" | "chunked" | null;
+  prefix_state_vram_ratio?: number | null;
+  allowed_local_media_path?: string[];
+  allow_private_media_urls?: boolean;
   speculative_config: Record<string, unknown> | null;
   extra_args: string[];
   default_sampling: Record<string, unknown>;
