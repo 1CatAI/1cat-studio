@@ -25,9 +25,27 @@ def profile(tmp_path):
     return {"name": "custom preset", "model_path": str(tmp_path), "served_model_name": "local"}
 
 
+def test_muse_effort_map_requires_a_real_level(profile, tmp_path):
+    (tmp_path / "chat_template.jinja").write_text("""
+{%- set reasoning_effort = reasoning_effort | default('xhigh', true) -%}
+{%- set reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512} -%}
+""")
+    support = model_controls.thinking_support(profile)
+    assert support["supported"] and support["required"]
+    assert support["efforts"] == ["low", "medium", "high", "xhigh"]
+    assert support["default_effort"] == "xhigh"
+    assert model_controls.thinking_kwargs(profile, True) == {"reasoning_effort": "xhigh"}
+    assert model_controls.thinking_kwargs(profile, False) == {"reasoning_effort": "low"}
+    for level in support["efforts"]:
+        assert model_controls.thinking_kwargs(profile, True, level) == {"reasoning_effort": level}
+    with pytest.raises(HTTPException):
+        model_controls.thinking_kwargs(profile, True, "none")
+
+
 def test_native_template_levels_and_toggle_only_models(profile, tmp_path):
     support = model_controls.thinking_support(profile)
     assert support["efforts"] == ["low", "medium", "xhigh"]
+    assert not support["required"]
     assert support["default_effort"] == "xhigh"
     assert model_controls.thinking_kwargs(profile, True, "low") == {
         "enable_thinking": True,

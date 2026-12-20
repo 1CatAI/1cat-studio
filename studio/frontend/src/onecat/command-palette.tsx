@@ -174,7 +174,7 @@ export function CommandPalette({
         group: navGroup,
         title: t("模型库", "Models"),
         subtitle: t("发现、下载并配置本地大模型", "Browse, download, and configure models"),
-        keywords: "models 模型库 inkling qwen loop dspark dflash",
+        keywords: "models 模型库 inkling qwen muse glimmer mistral nemochonk loop dspark dflash",
         icon: <Boxes size={16} />,
         run: () => {
           void navigate({ to: "/models" });

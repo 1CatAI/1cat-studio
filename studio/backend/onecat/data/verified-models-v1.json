@@ -7114,9 +7114,10 @@
       "vision": true,
       "vision_reason": "",
       "max_images": 4,
-      "draft_repo_id": null,
+      "draft_repo_id": "incoai/Qwen3.8-Flash-Next-DFlash2",
       "accelerators": [
-        "mtp"
+        "mtp",
+        "dflash"
       ],
       "default_speculative_config": {
         "method": "mtp",
@@ -7157,6 +7158,15 @@
         "served_model_name": "qwen3.8-flash-next-fp8",
         "tool_calling": true,
         "tool_parser": "qwen3_coder"
+      },
+      "draft_speculative_config": {
+        "method": "dflash",
+        "model": "",
+        "num_speculative_tokens": 7,
+        "kv_cache_dtype": "auto",
+        "attention_backend": "FLASH_ATTN_V100",
+        "draft_sample_method": "probabilistic",
+        "enforce_eager": false
       }
     },
     {
@@ -9291,9 +9301,10 @@
       "vision": true,
       "vision_reason": "",
       "max_images": 4,
-      "draft_repo_id": null,
+      "draft_repo_id": "incoai/Qwen3.8-Flash-Next-DFlash2",
       "accelerators": [
-        "mtp"
+        "mtp",
+        "dflash"
       ],
       "default_speculative_config": {
         "method": "mtp",
@@ -9334,6 +9345,15 @@
         "served_model_name": "qwen3.8-flash-next-nvfp4",
         "tool_calling": true,
         "tool_parser": "qwen3_coder"
+      },
+      "draft_speculative_config": {
+        "method": "dflash",
+        "model": "",
+        "num_speculative_tokens": 7,
+        "kv_cache_dtype": "auto",
+        "attention_backend": "FLASH_ATTN_V100",
+        "draft_sample_method": "probabilistic",
+        "enforce_eager": false
       }
     },
     {
@@ -13976,6 +13996,76 @@
         "tool_calling": true,
         "tool_parser": "hermes"
       }
+    },
+    {
+      "id": "incoai/Qwen3.8-Flash-Next-DFlash2",
+      "repo_id": "incoai/Qwen3.8-Flash-Next-DFlash2",
+      "name": "Qwen3.8-Flash-Next-DFlash2",
+      "family": "Qwen3.8",
+      "role": "draft",
+      "revision": "master",
+      "files": [
+        {
+          "path": ".gitattributes",
+          "bytes": 2075,
+          "sha256": "247a3cfc672484dd40bdf07af0f83ee7a4457e9a995dadb47eedc36c630103b6"
+        },
+        {
+          "path": "README.md",
+          "bytes": 5402,
+          "sha256": "296dfce04d501f313f4223a4ab2378f198ecb860e3b24a4689e66aff651f0477"
+        },
+        {
+          "path": "assets/dflash2-figure.png",
+          "bytes": 286889,
+          "sha256": "6d8dcc9a9472bddb644c881fe83050b5343d09bf5ffb0912e5598e55fe671e99"
+        },
+        {
+          "path": "config.json",
+          "bytes": 1236,
+          "sha256": "2409575986f9ea24d455343eb469c0e6940def5edab1d1be503bb8eb4cc3b1b9"
+        },
+        {
+          "path": "configuration.json",
+          "bytes": 73,
+          "sha256": "f888421726665e8a84b738eed42a64875aed79de8be7daade851ac8bf4c0cef9"
+        },
+        {
+          "path": "model.safetensors",
+          "bytes": 1206140008,
+          "sha256": "d6723f2a359eaf33ec0c95f22ae8edda896774020c552296a85e1913b4d3186f"
+        },
+        {
+          "path": "patches/qwen38-dflash2-capture.patch",
+          "bytes": 2642,
+          "sha256": "91708e18c67f1c0e8f6c19cfbe7cc9f59ff257c05d61bb30b407ae4c36354169"
+        }
+      ],
+      "architecture": "DFlash2DraftModel",
+      "quantization": "BF16",
+      "runtime_versions": [
+        "2.0.0"
+      ],
+      "gpu": {
+        "compute_capability": [
+          7,
+          0
+        ],
+        "count": 4,
+        "memory_mib": 32000,
+        "tp": 4,
+        "pp": 1
+      },
+      "evidence": [
+        "https://www.modelscope.cn/models/incoai/Qwen3.8-Flash-Next-DFlash2",
+        "https://github.com/1CatAI/1CatRT/pull/1900"
+      ],
+      "tool_parser": null,
+      "vision": false,
+      "vision_reason": "Companion DFlash2 draft checkpoint for Qwen3.8-Flash-Next.",
+      "max_images": 0,
+      "accelerators": [],
+      "recommended": {}
     }
   ],
   "audit": [
@@ -14503,7 +14593,8 @@
       "features": [
         "基础推理 / Base inference",
         "MTP",
-        "多模态 / Vision"
+        "多模态 / Vision",
+        "DFlash2"
       ],
       "note": "通义千问官方 Qwen3.8-Flash-Next FP8 旗舰 QSA MoE 模型，适合多卡 32GB/8卡部署。"
     },
@@ -14522,7 +14613,8 @@
       "features": [
         "基础推理 / Base inference",
         "MTP",
-        "多模态 / Vision"
+        "多模态 / Vision",
+        "DFlash2"
       ],
       "note": "RadixArk 量化版 Qwen3.8-Flash-Next NVFP4（4×V100 32GB 可直接运行，含 PLE N-gram 卸载与 MTP 加速）。"
     },

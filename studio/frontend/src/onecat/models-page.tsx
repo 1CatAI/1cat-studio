@@ -1186,8 +1186,15 @@ export function ProfileEditor({
 
 function localModelFamily(m: Model): string {
   const n = m.name || "";
-  const match = n.match(/^(Qwen4|Qwen3\.8|Qwen3\.6|Qwen3\.5|Qwen3-Coder|Qwen3|Gemma-?4|GLM-?[\d.]+|Inkling-?2|DeepSeek)/i);
-  if (match) return match[1].replace(/^Gemma-?4$/i, "Gemma4");
+  const match = n.match(
+    /^(Qwen4|Muse-Glimmer|Mistral-?5|NemoChonk|Qwen3\.8|Qwen3\.6|Qwen3\.5|Qwen3-Coder|Qwen3|Gemma-?4|GLM-?[\d.]+|Inkling-?2|DeepSeek)/i,
+  );
+  if (match) {
+    return match[1]
+      .replace(/^Gemma-?4$/i, "Gemma4")
+      .replace(/^(?:Mistral-?5|NemoChonk)$/i, "Mistral 5")
+      .replace(/^Muse-Glimmer$/i, "Muse-Glimmer");
+  }
   return (m.model_type || "MODEL").replace(/_moe$/i, "").toUpperCase();
 }
 

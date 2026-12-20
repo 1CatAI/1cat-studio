@@ -1204,9 +1204,11 @@ def capabilities(path, runtime_id):
         from .jobs import TERMINAL
         from .sm70_profiles import default_speculation, qualified_draft, release_profile
 
-        if (native_rt.is_native(runtime) and details.get("draft_repo_id")) or (
-            details.get("draft_repo_id") == QWEN4_35B_DRAFT_REPO or qwen4_35b_dflash
-        ):
+        release_draft_repo = release_profile(runtime)["draft"]["repo"]
+        if (
+            details.get("draft_repo_id")
+            and details.get("draft_repo_id") != release_draft_repo
+        ) or qwen4_35b_dflash:
             draft_id = details.get("draft_repo_id") or QWEN4_35B_DRAFT_REPO
             approved = entry(draft_id) or {}
             draft_bytes = sum(f.get("bytes", 0) for f in approved.get("files", [])) or None
