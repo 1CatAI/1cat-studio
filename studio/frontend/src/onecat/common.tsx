@@ -344,7 +344,11 @@ export function Modal({
   const origin = useRef<HTMLElement | null>(null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={"oc-dialog" + (footer ? " oc-dialog-fixed" : "")} onOpenAutoFocus={() => { origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }} onCloseAutoFocus={(event) => {
+      <DialogContent
+        className={"oc-dialog" + (footer ? " oc-dialog-fixed" : "")}
+        {...(description ? {} : { "aria-describedby": undefined })}
+        onOpenAutoFocus={() => { origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
+        onCloseAutoFocus={(event) => {
         const target = returnFocusRef?.current || origin.current;
         if (target?.isConnected && !target.matches(":disabled")) {
           event.preventDefault();
@@ -353,7 +357,7 @@ export function Modal({
       }}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription className={description ? undefined : "sr-only"}>{description || title}</DialogDescription>
+          {description ? <DialogDescription>{description}</DialogDescription> : null}
         </DialogHeader>
         {footer ? <><div className="oc-dialog-body">{children}</div><div className="oc-dialog-footer">{footer}</div></> : children}
       </DialogContent>

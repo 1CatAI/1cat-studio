@@ -53,6 +53,54 @@ def muse_pack_metadata(folder: Path) -> dict:
     return pack
 
 
+def _detect_quantization(folder: Path, config: dict) -> str:
+    text_cfg = config.get("text_config") if isinstance(config.get("text_config"), dict) else {}
+    quant = config.get("quantization_config") or text_cfg.get("quantization_config") or {}
+    if isinstance(quant, dict) and quant:
+        algo = str(quant.get("quant_algo") or "").strip().lower()
+        method = str(quant.get("quant_method") or "").strip().lower()
+        if algo in {"nvfp4", "mxfp4", "fp8", "fp8_pb_wo", "int8_wo", "w4a16", "w8a16"}:
+            return "fp8" if algo.startswith("fp8") else algo
+        if method in {"modelopt", "compressed-tensors"}:
+            # Inspect config_groups, hf_quant_config.json, or folder name for precise format.
+            hf_qc_path = folder / "hf_quant_config.json"
+            if hf_qc_path.is_file():
+                try:
+                    hf_qc = json.loads(hf_qc_path.read_text())
+                    q_algo = str((hf_qc.get("quantization") or {}).get("quant_algo") or "").lower()
+                    if "nvfp4" in q_algo:
+                        return "nvfp4"
+                    if "mxfp4" in q_algo:
+                        return "mxfp4"
+                    if "fp8" in q_algo:
+                        return "fp8"
+                except (OSError, ValueError):
+                    pass
+            raw_groups = json.dumps(quant.get("config_groups") or {}).lower()
+            name_low = folder.name.lower()
+            if "nvfp4" in raw_groups or "nvfp4" in name_low:
+                return "nvfp4"
+            if "mxfp4" in raw_groups or "mxfp4" in name_low:
+                return "mxfp4"
+            if "fp8" in raw_groups or "fp8" in name_low:
+                return "fp8"
+            if "w4a16" in name_low or "int4" in name_low or "4bit" in name_low:
+                return "w4a16"
+            if "w8a16" in name_low or "int8" in name_low or "8bit" in name_low:
+                return "w8a16"
+        if method and method not in {"unknown", "none"}:
+            return method
+    raw_dtype = (
+        config.get("torch_dtype")
+        or config.get("dtype")
+        or text_cfg.get("torch_dtype")
+        or text_cfg.get("dtype")
+    )
+    if isinstance(raw_dtype, str) and raw_dtype.strip():
+        return raw_dtype.strip().lower()
+    return "unknown"
+
+
 def inspect_model(path: str, source: str = "local", repo_id: str | None = None) -> dict:
     folder = Path(path).expanduser().resolve()
     if folder.is_file() and folder.suffix.lower() == ".gguf":
@@ -124,7 +172,6 @@ def inspect_model(path: str, source: str = "local", repo_id: str | None = None) 
             "No safetensors, PyTorch, .1cw, or .gguf model weights found"
         )
     existing = next((m for m in db.all_records("models") if m["path"] == str(folder)), None)
-    quant = config.get("quantization_config") or {}
     info = {
         "verified": bool(existing and existing.get("verified")),
         "catalog_id": existing.get("catalog_id") if existing else None,
@@ -144,7 +191,7 @@ def inspect_model(path: str, source: str = "local", repo_id: str | None = None) 
             )
             else "target"
         ),
-        "quantization": quant.get("quant_method", config.get("torch_dtype", "unknown")),
+        "quantization": _detect_quantization(folder, config),
         "max_context": config.get("max_position_embeddings")
         or config.get("text_config", {}).get("max_position_embeddings"),
         "bytes": sum(p.stat().st_size for p in folder.rglob("*") if p.is_file()),
@@ -152,12 +199,18 @@ def inspect_model(path: str, source: str = "local", repo_id: str | None = None) 
         "added_at": time.time(),
     }
     pack = muse_pack_metadata(folder)
+    rank_files = list(folder.glob("rank*.1cw"))
     if pack:
         source_name = Path(str(pack.get("source_model") or "")).name
         if source_name:
-            info["name"] = source_name
+            tp_suffix = f" (.1cw TP{len(rank_files)})" if rank_files else " (.1cw)"
+            info["name"] = f"{source_name}{tp_suffix}"
         if pack.get("is_nvfp4") is True:
             info["quantization"] = "nvfp4"
+        elif pack.get("is_nvfp4") is False and info["quantization"] == "unknown":
+            info["quantization"] = "bfloat16"
+    elif rank_files and ".1cw" not in info["name"].lower():
+        info["name"] = f"{info['name']} (.1cw TP{len(rank_files)})"
     db.put("models", info["id"], info)
     return info
 

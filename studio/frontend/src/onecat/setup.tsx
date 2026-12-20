@@ -35,7 +35,7 @@ export function SetupPage() {
   const hasRuntime = !!runtimes?.items.some((r) => r.validated);
   const hasModel = !!models?.items.length;
   const isReady = engine?.state === "ready";
-  const [name, setName] = useState("1Cat-vLLM"),
+  const [name, setName] = useState("1CatRT"),
     [python, setPython] = useState(""),
     [cwd, setCwd] = useState(""),
     [environment, setEnvironment] = useState("{}"),

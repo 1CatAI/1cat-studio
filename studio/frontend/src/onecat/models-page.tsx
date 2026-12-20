@@ -81,7 +81,7 @@ function gpuSelectionLabel(uuids: string[] | undefined, devices?: GPU[], tp?: nu
     : `TP${count}`;
 }
 
-export function newProfile(model: Model, runtimeId: string): Profile {
+export function newProfile(model: Model, runtimeId: string, isV2 = false): Profile {
   return {
     name: modelLabel(model.name),
     catalog_id: model.catalog_id || null,
@@ -101,7 +101,7 @@ export function newProfile(model: Model, runtimeId: string): Profile {
     max_model_len: Math.min(model.max_context || 32768, 262144),
     max_num_batched_tokens: 4096,
     max_num_seqs: 4,
-    gpu_memory_utilization: 0.8,
+    gpu_memory_utilization: isV2 ? 0.9 : 0.8,
     attention_backend: null,
     enforce_eager: false,
     enable_prefix_caching: true,
@@ -183,7 +183,7 @@ export function ProfileEditor({
   agent?: boolean;
 }) {
   const t = useText();
-  const draftKey = (modelId ? "onecat:model-settings:" : "onecat:profile-draft:") + (initial.id || initial.model_path || "new");
+  const draftKey = (modelId ? "onecat:model-settings:" : "onecat:profile-draft:") + (initial.id || initial.model_path || initial.catalog_id || "new");
   const [p, setP] = useBrowserState<Profile>(draftKey + ":profile", initial),
     [extras, setExtras] = useBrowserState(draftKey + ":extras", JSON.stringify(initial.extra_args, null, 2)),
     [hardware, setHardware] = useBrowserState(draftKey + ":hardware", initial.hardware_profile ? JSON.stringify(initial.hardware_profile, null, 2) : ""),
@@ -198,6 +198,9 @@ export function ProfileEditor({
   );
   const [caps, setCaps] = useState<{
     native_v2?: boolean;
+    runtime_compatible?: boolean;
+    runtime_mismatch_reason?: string;
+    bundled_dflash2?: boolean;
     verified: boolean;
     tool_parser?: string;
     vision: boolean;
@@ -237,6 +240,7 @@ export function ProfileEditor({
     mutation<typeof caps>("/api/profiles/capabilities", {
       model_path: p.model_path,
       runtime_id: p.runtime_id,
+      catalog_id: p.catalog_id || undefined,
     })
       .then((value) => {
         if (active) {
@@ -271,7 +275,7 @@ export function ProfileEditor({
     return () => {
       active = false;
     };
-  }, [p.model_path, p.runtime_id, capRevision]);
+  }, [p.model_path, p.runtime_id, p.catalog_id, capRevision]);
   const selectedRuntime = runtimes?.items.find((r) => r.id === p.runtime_id);
   const isNativeV2 =
     selectedRuntime?.kind === "native_v2" ||
@@ -288,7 +292,8 @@ export function ProfileEditor({
   }
   const offersEntMtp = adaptiveMtp(defaultMtp);
   const dynamic = adaptiveMtp(specValue);
-  const depthOptions = (caps?.mtp_token_options || [1, 2, 3, 4]).filter(count => !dynamic || count >= 3);
+  const rawMtpOptions = caps?.mtp_token_options ?? (caps?.accelerators.includes("mtp") ? [1, 2, 3, 4] : []);
+  const depthOptions = rawMtpOptions.filter(count => !dynamic || count >= 3);
   function chooseDepth(count: number) {
     setP((prev) => (prev.auto_profile ? { ...prev, auto_profile: false } : prev));
     const next = { ...specValue, num_speculative_tokens: count };
@@ -310,7 +315,21 @@ export function ProfileEditor({
     }
     if (method === "dflash") {
       setDraftError("");
-      setSpec(JSON.stringify({ method, kv_cache_dtype: "auto", draft_sample_method: "probabilistic",
+      if (caps?.bundled_dflash2) {
+        setSpec(
+          JSON.stringify(
+            caps.default_speculative_config || {
+              method: "dflash2",
+              num_speculative_tokens: 7,
+              dynamic: true,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      setSpec(JSON.stringify({ method: isNativeV2 ? "dflash2" : method, kv_cache_dtype: "auto", draft_sample_method: "probabilistic",
         ...caps?.draft_speculative_config, model: caps?.draft_local_path || "" }, null, 2));
       return;
     }
@@ -320,12 +339,15 @@ export function ProfileEditor({
       ? { ...mtp, sampling_policy: { adaptive_mtp: "off" } } : mtp;
     setSpec(JSON.stringify(chosen, null, 2));
   }
-  const supportsDflash = !!caps?.accelerators.includes("dflash");
+  const supportsDflash = !!caps?.accelerators.includes("dflash") || !!caps?.accelerators.includes("dflash2");
+  const hasBundledDraft = !!caps?.bundled_dflash2;
   const draftRepo = caps?.draft_repo_id;
   const revision = caps?.draft_download_revision;
   const draftPath = caps && "draft_local_path" in caps ? caps.draft_local_path : specValue?.model;
   const wantsDraft = specValue?.method === "dflash" || specValue?.method === "dflash2";
-  const needsDraft = wantsDraft && !!caps && !draftPath;
+  const needsDraft = wantsDraft && !!caps && !hasBundledDraft && !draftPath;
+  const runtimeIncompatible = caps?.runtime_compatible === false;
+  const v2InvalidTp = isNativeV2 && p.gpu_uuids.length > 0 && ![1, 2, 4, 8].includes(p.gpu_uuids.length);
   const [draftId, setDraftId] = useBrowserState<string | null>(
     "onecat:dflash-job:" + p.runtime_id + ":" + p.model_path, null);
   const [draftError, setDraftError] = useState("");
@@ -442,7 +464,7 @@ export function ProfileEditor({
     caps?.draft_bytes,
     caps?.draft_repo_id,
   ]);
-  const canSave = !saving && !!caps && !needsDraft && !!p.name && !!p.model_path && !!p.runtime_id && !!p.gpu_uuids.length;
+  const canSave = !saving && !!caps && !runtimeIncompatible && !v2InvalidTp && !needsDraft && !!p.name && !!p.model_path && !!p.runtime_id && !!p.gpu_uuids.length;
   const pleLabels: Record<string, string> = {
     auto: t("自动", "Auto"),
     ram: t("内存", "RAM"),
@@ -493,7 +515,7 @@ export function ProfileEditor({
     setSaving(true);
     try {
       const profile = await mutation<Profile>("/api/profiles", {
-        ...p, dtype: undefined, kv_cache_dtype: p.kv_cache_dtype || undefined, ple_offload: pleMode, speculative_config: specOverride === null ? undefined : wantsDraft ? { ...specValue, model: draftPath } : spec.trim() ? JSON.parse(spec) : null,
+        ...p, dtype: undefined, kv_cache_dtype: p.kv_cache_dtype || undefined, ple_offload: pleMode, speculative_config: specOverride === null ? undefined : wantsDraft ? (hasBundledDraft ? specValue : { ...specValue, model: draftPath }) : spec.trim() ? JSON.parse(spec) : null,
         extra_args: JSON.parse(extras), default_sampling: { ...p.default_sampling, max_tokens: null },
         max_num_batched_tokens: undefined, attention_backend: undefined, quantization: undefined,
         tool_calling: undefined, tool_parser: undefined,
@@ -544,6 +566,17 @@ export function ProfileEditor({
       }
     >
       {!!changed.length && <p className="oc-profile-change" role="status">{t("重启后应用", "Apply on restart")}: {changed.map(([label, before, after]) => `${label} ${before} → ${after}`).join(" · ")}</p>}
+      {runtimeIncompatible && (
+        <ErrorNotice
+          error={
+            caps?.runtime_mismatch_reason ||
+            t(
+              "当前所选运行环境与该模型不兼容，请在下方高级设置中切换匹配的运行环境。",
+              "The selected runtime is not compatible with this model. Choose a compatible runtime in Advanced settings.",
+            )
+          }
+        />
+      )}
       {supportsAutoProfile && (
         <div
           className="oc-autotune-bar"
@@ -581,8 +614,8 @@ export function ProfileEditor({
         >
           <span>
             {t(
-              "1Cat-vLLM V2 纯 Rust 引擎：首次加载自动预打包 .1cw 至本地持久化缓存，二次加载秒级就绪；开启「自动调优」时并发与上下文按显存自动最优分配。",
-              "1Cat-vLLM V2 pure-Rust engine: first launch auto-packs .1cw into persistent local cache for fast reloads; Auto-tune resolves VRAM-optimal concurrency & context.",
+              "1CatRT V2 纯 Rust 引擎：首次加载自动预打包 .1cw 至本地持久化缓存，二次加载秒级就绪；开启「自动调优」时并发与上下文按显存自动最优分配。",
+              "1CatRT V2 pure-Rust engine: first launch auto-packs .1cw into persistent local cache for fast reloads; Auto-tune resolves VRAM-optimal concurrency & context.",
             )}
           </span>
         </div>
@@ -684,31 +717,37 @@ export function ProfileEditor({
               onChange={e => chooseAcceleration(e.target.value)}
             >
               <option value="off">{t("关闭", "Off")}</option>
-              <option
-                value="mtp"
-                disabled={!caps?.accelerators.includes("mtp")}
-              >
-                {offersEntMtp ? `MTP${!dynamic && specValue?.method === "mtp" ? specValue.num_speculative_tokens : 5} · ${t("固定", "Fixed")}` : "MTP"}
-              </option>
+              {(caps?.accelerators.includes("mtp") || specValue?.method === "mtp") && (
+                <option
+                  value="mtp"
+                  disabled={!caps?.accelerators.includes("mtp")}
+                >
+                  {offersEntMtp ? `MTP${!dynamic && specValue?.method === "mtp" ? specValue.num_speculative_tokens : 5} · ${t("固定", "Fixed")}` : "MTP"}
+                </option>
+              )}
               {(offersEntMtp || dynamic) && <option value="entmtp" disabled={!offersEntMtp}>EntMTP · {t("动态", "Adaptive")}</option>}
               {(caps?.accelerators.includes("dspark") || specValue?.method === "dspark") && (
                 <option value="dspark" disabled={!caps?.accelerators.includes("dspark")}>
                   DSpark7 · {t("内置草稿", "Built-in")}
                 </option>
               )}
-              <option
-                value="dflash"
-                disabled={!supportsDflash}
-              >
-                {supportsDflash
-                  ? draftPath
-                    ? `DFlash2 · ${t("已就绪", "Ready")}`
-                    : `DFlash2 · ${t("需下载", "Download")}`
-                  : "DFlash2"}
-              </option>
+              {(supportsDflash || wantsDraft) && (
+                <option
+                  value="dflash"
+                  disabled={!supportsDflash}
+                >
+                  {supportsDflash
+                    ? hasBundledDraft
+                      ? `DFlash2 · ${t("已内置", "Built-in")}`
+                      : draftPath
+                        ? `DFlash2 · ${t("已就绪", "Ready")}`
+                        : `DFlash2 · ${t("需下载", "Download")}`
+                    : "DFlash2"}
+                </option>
+              )}
             </select>
           </Field>
-          {supportsDflash && !draftPath && !wantsDraft && !draftDownloading && (
+          {supportsDflash && !hasBundledDraft && !draftPath && !wantsDraft && !draftDownloading && (
             <div className="oc-dflash-card">
               <div className="oc-dflash-row">
                 <span className="oc-dflash-meta">
@@ -722,7 +761,7 @@ export function ProfileEditor({
               </div>
             </div>
           )}
-          {((wantsDraft && !!caps && !draftPath) || draftDownloading) && (
+          {((wantsDraft && !!caps && !hasBundledDraft && !draftPath) || draftDownloading) && (
             <div className="oc-dflash-card" role="status">
               <div className="oc-dflash-row">
                 <span className="oc-dflash-meta">
@@ -757,18 +796,20 @@ export function ProfileEditor({
                 : job?.state === "completed" && !draftPath ? t("校验中…", "Verifying…") : "")} />
             </div>
           )}
-          {wantsDraft && !!draftPath && (
+          {wantsDraft && (hasBundledDraft || !!draftPath) && (
             <div className="oc-dflash-card" data-ready="true">
               <div className="oc-dflash-row">
                 <span className="oc-dflash-meta">
                   <span className="oc-dflash-icon" aria-hidden="true"><Check size={14} /></span>
                   <strong>DFlash2</strong>
-                  <span className="oc-dflash-size">{t("已就绪", "Ready")}</span>
+                  <span className="oc-dflash-size">
+                    {hasBundledDraft ? t("已内置", "Built-in") : t("已就绪", "Ready")}
+                  </span>
                 </span>
               </div>
             </div>
           )}
-          {specValue?.method === "mtp" && (
+          {specValue?.method === "mtp" && depthOptions.length > 0 && (
             <Field
               label={t("MTP 预测 token 数", "MTP speculative tokens")}
               hint={t(
@@ -1151,7 +1192,14 @@ export function ProfileEditor({
             </p>
           );
         })()}
-        {p.gpu_uuids.length > 0 && (p.gpu_uuids.length & (p.gpu_uuids.length - 1)) !== 0 && (
+        {v2InvalidTp ? (
+          <p role="alert" style={{ margin: "6px 0 0", fontSize: 12, color: "var(--oc-danger, #f87171)" }}>
+            {t(
+              `1CatRT V2 要求张量并行显卡数量为 2 的幂（1 / 2 / 4 / 8 张），当前选择了 ${p.gpu_uuids.length} 张，请调整后再保存或启动。`,
+              `1CatRT V2 requires a power-of-two GPU count (1, 2, 4, or 8). Currently ${p.gpu_uuids.length} selected; adjust before saving or launching.`,
+            )}
+          </p>
+        ) : p.gpu_uuids.length > 0 && (p.gpu_uuids.length & (p.gpu_uuids.length - 1)) !== 0 && (
           <p className="oc-muted" style={{ margin: "6px 0 0", fontSize: 12 }}>
             {t(
               `当前选择了 ${p.gpu_uuids.length} 张显卡（非 2 的幂），部分模型可能无法按 TP${p.gpu_uuids.length} 均匀切分注意力头，建议选择 1 / 2 / 4 / 8 张。`,
@@ -1525,7 +1573,7 @@ export function ModelsPage() {
                   <h2>{modelLabel(m.name)}</h2>
                   <p className="oc-muted oc-path" title={m.path}>{m.path}</p>
                   <div className="oc-support-features">
-                    <span>{bytes(m.bytes)}</span>
+                    {m.role === "draft" && <span>{bytes(m.bytes)}</span>}
                     {m.role !== "draft" && (m.max_context || 0) >= 524288 && (
                       <span>{formatContextLen(m.max_context)} {t("上下文", "Context")}</span>
                     )}
@@ -1591,7 +1639,12 @@ export function ModelsPage() {
                                 if (!defaults.profile) throw Error(defaults.reasons.join(" · "));
                                 setEditor({ profile: defaults.profile, modelId: m.id });
                               } else {
-                                setEditor({ profile: newProfile(m, runtimes!.items[0].id), modelId: m.id });
+                                const rt = runtimes!.items[0];
+                                const rtIsV2 =
+                                  rt.kind === "native_v2" ||
+                                  rt.capabilities?.runtime_kind === "native_v2" ||
+                                  rt.capabilities?.runtime_kind === "1catrt";
+                                setEditor({ profile: newProfile(m, rt.id, rtIsV2), modelId: m.id });
                               }
                             }}
                           >

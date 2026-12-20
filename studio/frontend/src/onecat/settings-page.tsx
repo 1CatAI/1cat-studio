@@ -296,7 +296,7 @@ export function SettingsPage() {
                 </strong>
                 <p className="oc-muted">
                   {r.kind === "native_v2" || r.capabilities?.runtime_kind === "native_v2"
-                    ? `1Cat-vLLM V2 · ${r.capabilities?.engine_version || r.capabilities?.vllm_version || "native"}`
+                    ? `1CatRT · ${r.capabilities?.engine_version || r.capabilities?.vllm_version || "native"}`
                     : `vLLM ${r.capabilities?.vllm_version} · Torch ${r.capabilities?.torch_version}`}
                 </p>
               </div>
@@ -410,11 +410,11 @@ export function SettingsPage() {
       )}
       <GPUControls showWhen="incomplete" />
       <div className="oc-panel" id="settings-data">
-        <h2>{t("V2 本地预打包缓存 (.1cw)", "V2 Local Pre-Pack Cache (.1cw)")}</h2>
+        <h2>{t("1CatRT 本地预打包缓存 (.1cw)", "1CatRT Local Pre-Pack Cache (.1cw)")}</h2>
         <p className="oc-muted">
           {t(
-            "1Cat-vLLM V2 首次加载原始模型时会自动预打包 .1cw 分片到此持久化目录，二次加载可跳过打包步骤直接秒级就绪。",
-            "1Cat-vLLM V2 auto-packs raw checkpoints into .1cw shards here on first load so subsequent launches skip packing and start in seconds.",
+            "1CatRT 首次加载原始模型时会自动预打包 .1cw 分片到此持久化目录，二次加载可跳过打包步骤直接秒级就绪。",
+            "1CatRT auto-packs raw checkpoints into .1cw shards here on first load so subsequent launches skip packing and start in seconds.",
           )}
         </p>
         {packCache && (

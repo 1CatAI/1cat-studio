@@ -1088,7 +1088,11 @@ def create_app() -> FastAPI:
     def profile_capabilities(payload: dict):
         from .catalog import capabilities
 
-        return capabilities(str(payload.get("model_path", "")), str(payload.get("runtime_id", "")))
+        return capabilities(
+            str(payload.get("model_path", "")),
+            str(payload.get("runtime_id", "")),
+            catalog_id=payload.get("catalog_id") or None,
+        )
 
     @admin.post("/profiles/estimate-vram")
     def profile_estimate_vram(payload: dict):

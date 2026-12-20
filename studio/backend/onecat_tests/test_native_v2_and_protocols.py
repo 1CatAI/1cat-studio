@@ -1136,3 +1136,121 @@ def test_lora_adapter_proxy_routing_models_list_and_3000s_timeout(client, monkey
     assert "math-v2" not in models_final
 
 
+def test_v2_audit_fixes_speculative_ansi_quant_and_capabilities(tmp_path, monkeypatch):
+    from onecat import catalog, models
+
+    monkeypatch.setenv("ONECAT_STATE_DIR", str(tmp_path / "state"))
+
+    # 1. _clean_speculative_config drops runtime telemetry counters
+    raw_spec = {
+        "method": "dflash2",
+        "num_speculative_tokens": 7,
+        "dynamic": True,
+        "accepted_tokens": 1234,
+        "draft_tokens": 2000,
+        "rounds_by_k": [0, 12, 34, 56],
+        "mean_accepted_length": 4.2,
+    }
+    cleaned = engine._clean_speculative_config(raw_spec)
+    assert cleaned == {"method": "dflash2", "num_speculative_tokens": 7, "dynamic": True}
+    assert engine._clean_speculative_config({"accepted_tokens": 10}) is None
+
+    # 2. _strip_ansi strips terminal color codes from logs
+    colored = "\x1b[2m2026-12-20T00:00:00Z\x1b[0m \x1b[32m INFO\x1b[0m server ready\n"
+    assert engine._strip_ansi(colored) == "2026-12-20T00:00:00Z  INFO server ready\n"
+
+    # 3. _detect_quantization resolves dtype fallback and modelopt -> nvfp4
+    bf16_dir = tmp_path / "Muse-Glimmer-1.5-30B"
+    bf16_dir.mkdir()
+    (bf16_dir / "config.json").write_text(json.dumps({"model_type": "muse_glimmer", "dtype": "bfloat16"}))
+    (bf16_dir / "model.safetensors").write_bytes(b"0")
+    bf16_info = models.inspect_model(str(bf16_dir))
+    assert bf16_info["quantization"] == "bfloat16"
+
+    nvfp4_dir = tmp_path / "Muse-Glimmer-1.5-30B-NVFP4"
+    nvfp4_dir.mkdir()
+    (nvfp4_dir / "config.json").write_text(
+        json.dumps({"model_type": "muse_glimmer", "quantization_config": {"quant_method": "modelopt"}})
+    )
+    (nvfp4_dir / "hf_quant_config.json").write_text(
+        json.dumps({"quantization": {"quant_algo": "NVFP4"}})
+    )
+    (nvfp4_dir / "model.safetensors").write_bytes(b"0")
+    nvfp4_info = models.inspect_model(str(nvfp4_dir))
+    assert nvfp4_info["quantization"] == "nvfp4"
+
+    # Local precision-matched Muse-Glimmer draft links cleanly
+    draft_dir = tmp_path / "Muse-Glimmer-1.5-30B-NVFP4-assistant"
+    draft_dir.mkdir()
+    (draft_dir / "config.json").write_text(
+        json.dumps({"architectures": ["DFlash2DraftModel"], "dflash_config": {"target_layers": [0]}})
+    )
+    (draft_dir / "model.safetensors").write_bytes(b"0")
+    draft_info = models.inspect_model(str(draft_dir))
+    assert draft_info["role"] == "draft"
+
+    # 4. .1cw Muse pack gets distinct TP2 name & bundled_dflash2=True
+    pack_dir = tmp_path / "muse-glimmer-15-nvfp4-tp2-df2"
+    pack_dir.mkdir()
+    (pack_dir / "config.json").write_text(json.dumps({"model_type": "muse_glimmer"}))
+    (pack_dir / "pack_meta.json").write_text(
+        json.dumps(
+            {
+                "model_family": "muse_glimmer",
+                "source_model": "/nas/models/Muse-Glimmer-1.5-30B-NVFP4",
+                "is_nvfp4": True,
+                "has_dflash2": True,
+                "tp_size": 2,
+            }
+        )
+    )
+    (pack_dir / "rank0.1cw").write_bytes(b"0")
+    (pack_dir / "rank1.1cw").write_bytes(b"0")
+    pack_info = models.inspect_model(str(pack_dir))
+    assert pack_info["name"] == "Muse-Glimmer-1.5-30B-NVFP4 (.1cw TP2)"
+    assert pack_info["quantization"] == "nvfp4"
+
+    # Register native V2 runtime
+    rt = {
+        "id": "rt-v2-audit",
+        "name": "1CatRT 2.0.0",
+        "kind": "native_v2",
+        "python_path": "/usr/local/bin/onecat",
+        "validated": True,
+        "capabilities": {"runtime_kind": "native_v2", "engine_version": "2.0.0", "serve_flags": ["--model"]},
+    }
+    db.put("runtimes", rt["id"], rt)
+
+    pack_caps = catalog.capabilities(str(pack_dir), rt["id"])
+    assert pack_caps["bundled_dflash2"] is True
+    assert "dflash2" in pack_caps["accelerators"]
+    assert "dspark" not in pack_caps["accelerators"]
+
+    # Local Muse NVFP4 target links precision-matched local draft & has no bogus dspark
+    muse_caps = catalog.capabilities(str(nvfp4_dir), rt["id"])
+    assert muse_caps["draft_local_path"] == str(draft_dir.resolve())
+    assert "dspark" not in muse_caps["accelerators"]
+    assert "mtp" not in muse_caps["accelerators"]
+
+    # Local DeepSeek V4.1 does NOT get bogus dspark
+    ds_dir = tmp_path / "DeepSeek-V4.1-Flash"
+    ds_dir.mkdir()
+    (ds_dir / "config.json").write_text(json.dumps({"model_type": "deepseek_v32", "dtype": "bfloat16"}))
+    (ds_dir / "model.safetensors").write_bytes(b"0")
+    ds_caps = catalog.capabilities(str(ds_dir), rt["id"])
+    assert "dspark" not in ds_caps["accelerators"]
+    assert "dflash2" not in ds_caps["accelerators"]
+
+    # Undownloaded V1-only catalog model reports runtime_compatible=False on V2 and no bogus accels
+    v1_only_caps = catalog.capabilities(
+        "",
+        rt["id"],
+        catalog_id="okwinds/Qwen3-30B-A3B-Instruct-2507-Int8-W8A16",
+    )
+    assert v1_only_caps["runtime_compatible"] is False
+    assert "Python 1Cat-vLLM (1.x)" in v1_only_caps["runtime_mismatch_reason"]
+    assert "dspark" not in v1_only_caps["accelerators"]
+    assert "dflash2" not in v1_only_caps["accelerators"]
+
+
+

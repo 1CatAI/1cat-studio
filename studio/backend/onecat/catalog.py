@@ -170,7 +170,12 @@ def compatibility(item, runtime_id=None, devices=None):
     reasons = []
     runtimes = [db.get("runtimes", runtime_id, {})] if runtime_id else db.all_records("runtimes")
     if not any(runtime_matches(item, r) for r in runtimes):
-        required = "1CatRT (onecat)" if item.get("runtime_kind") == "1catrt" else "1Cat-vLLM"
+        if item.get("runtime_kind") == "1catrt":
+            required = "1CatRT (onecat)"
+        elif item.get("id") in V1_ONLY_CATALOG_IDS or item.get("family") in V1_ONLY_FAMILIES:
+            required = "Python 1Cat-vLLM (1.x)"
+        else:
+            required = "1CatRT / 1Cat-vLLM"
         reasons.append("需要运行环境 / Requires runtime: " + required)
     if item["gpu"]["pp"] != 1:
         reasons.append(
@@ -906,6 +911,8 @@ def create_auto_profile(
         profile_kwargs["max_num_batched_tokens"] = preflight_batched
     if preflight_seqs:
         profile_kwargs["max_num_seqs"] = preflight_seqs
+    if native_rt.is_native(runtime):
+        profile_kwargs["gpu_memory_utilization"] = 0.90
     rec_extras = (caps.get("recommended") or {}).get("extra_args")
     if rec_extras:
         profile_kwargs["extra_args"] = list(rec_extras)
@@ -1023,7 +1030,11 @@ def create_default_profile(model_id, *, max_model_len=None, ple_offload=None):
     if not model.get("default_profile_id"):
         db.patch("models", model_id, {"default_profile_id": id})
     if max_model_len is not None or ple_offload is not None:
-        caps = capabilities(profile["model_path"], profile["runtime_id"])
+        caps = capabilities(
+            profile["model_path"],
+            profile["runtime_id"],
+            catalog_id=profile.get("catalog_id") or None,
+        )
         selected = gpu.selected_devices(profile.get("gpu_uuids") or [])
         return _apply_launch_overrides(
             profile,
@@ -1213,10 +1224,19 @@ def _native_v2_family_hint(path: str | Path) -> str:
     return "generic"
 
 
-def capabilities(path, runtime_id):
-    runtime = db.get("runtimes", runtime_id, {})
+def _required_runtime_label(item: dict) -> str:
+    if item.get("runtime_kind") == "1catrt":
+        return "1CatRT (onecat)"
+    if item.get("id") in V1_ONLY_CATALOG_IDS or item.get("family") in V1_ONLY_FAMILIES:
+        return "Python 1Cat-vLLM (1.x)"
+    return "1CatRT / 1Cat-vLLM"
+
+
+def capabilities(path, runtime_id, catalog_id: str | None = None):
+    has_path = bool(str(path or "").strip())
+    runtime = db.get("runtimes", runtime_id, {}) if runtime_id else {}
     is_v2 = _is_native_v2(runtime)
-    details = _model_capabilities(path, runtime_id, runtime)
+    details = _model_capabilities(path, runtime_id, runtime, catalog_id=catalog_id)
     from .engine import _runtime_supports_ple_offload
     from .sm70_profiles import PROFILE_NAME
     from .vram import _host_ram_gb, model_ple_offload_bytes
@@ -1230,9 +1250,9 @@ def capabilities(path, runtime_id):
     )
     preferred = (details.get("recommended") or {}).get("kv_cache_dtype")
     if is_v2:
-        family_hint = _native_v2_family_hint(path)
+        family_hint = _native_v2_family_hint(path) if has_path else "generic"
         if not preferred:
-            target_name = Path(path).expanduser().name.lower()
+            target_name = (Path(path).expanduser().name if has_path else str(catalog_id or "")).lower()
             if family_hint == "deepseek_v41":
                 preferred = "int8"
             elif family_hint in {"mistral5", "muse_glimmer"}:
@@ -1241,7 +1261,7 @@ def capabilities(path, runtime_id):
                 preferred = "int8"
             else:
                 preferred = "fp16"
-    elif int8 and not preferred:
+    elif int8 and not preferred and has_path:
         # Flash-Next QSA stores host KV separately; Qwen4-35B uses FP16 KV by default
         # (with INT8 KV optionally selectable in the UI for ~2.2M token capacity).
         config_file = Path(path).expanduser() / "config.json"
@@ -1256,14 +1276,14 @@ def capabilities(path, runtime_id):
             if model_type in {"qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text", "inkling2", "inkling2_loop"}
             else "int8_per_token_head"
         )
-    spec = family_mtp(runtime, path)
+    spec = family_mtp(runtime, path) if has_path else None
     if spec:
         options = sorted(set(details.get("mtp_token_options", [])) | {1, 2, 3, 4, spec["num_speculative_tokens"]})
         if is_v2:
             options = list(range(1, spec["num_speculative_tokens"] + 1))
         details = {**details, "default_speculative_config": spec, "mtp_token_options": options,
                    "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "mtp"]))}
-    elif Path(path).expanduser().is_dir() and "mtp" in details.get("accelerators", []):
+    elif has_path and Path(path).expanduser().is_dir() and "mtp" in details.get("accelerators", []):
         # Checkpoint exists on disk without valid MTP head weights: do not advertise broken MTP.
         # Keep MTP option on pre-packed .1cw directories where weights live inside rank*.1cw.
         if not (is_v2 and list(Path(path).expanduser().glob("*.1cw"))):
@@ -1277,8 +1297,8 @@ def capabilities(path, runtime_id):
                 "mtp_token_options": [],
                 "default_speculative_config": default_spec,
             }
-    qwen38_27b_dflash = _is_qwen38_27b_dflash_eligible(path, runtime)
-    qwen4_35b_dflash = _is_qwen4_35b_dflash_eligible(path, runtime)
+    qwen38_27b_dflash = _is_qwen38_27b_dflash_eligible(path, runtime) if has_path else False
+    qwen4_35b_dflash = _is_qwen4_35b_dflash_eligible(path, runtime) if has_path else False
     if (qwen38_27b_dflash or qwen4_35b_dflash) and "dflash" not in details.get("accelerators", []):
         details = {
             **details,
@@ -1370,33 +1390,67 @@ def capabilities(path, runtime_id):
                     "draft_bytes": draft_bytes,
                     "draft_job_id": active_draft_job,
                 }
-    elif is_v2 and Path(path).expanduser().is_dir():
+    if is_v2 and has_path and Path(path).expanduser().is_dir() and not details.get("draft_local_path") and not details.get("bundled_dflash2"):
         target = Path(path).expanduser()
         tname = target.name.lower()
-        for m in db.all_records("models"):
-            if m.get("role") == "draft" and m.get("path"):
-                mname = str(m.get("name") or "").lower()
-                if ("flash-next" in tname or "flashnext" in tname) and ("flash" in mname and "dflash" in mname):
-                    details = {
-                        **details,
-                        "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "dflash", "dflash2"])),
-                        "draft_local_path": m["path"],
-                        "draft_speculative_config": {"method": "dflash2", "num_speculative_tokens": 7, "dynamic": True},
-                    }
+        is_verified_target = bool(model_entry(path))
+        if not is_verified_target and "muse" in tname and "glimmer" in tname:
+            want_nvfp4 = "nvfp4" in tname
+            muse_draft_repo = (
+                "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant"
+                if want_nvfp4
+                else "meta-models/Muse-Glimmer-1.5-30B-assistant"
+            )
+            matched_draft = None
+            for m in db.all_records("models"):
+                if m.get("role") != "draft" or not m.get("path"):
+                    continue
+                mname = str(m.get("name") or Path(m["path"]).name).lower()
+                if "muse" in mname and "glimmer" in mname and ("nvfp4" in mname) == want_nvfp4:
+                    matched_draft = m["path"]
                     break
-                if "inkling" in tname and ("dspark" in mname or "dflash" in mname):
-                    details = {
-                        **details,
-                        "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "dspark"])),
-                        "draft_local_path": m["path"],
-                        "draft_speculative_config": {"method": "dspark", "num_speculative_tokens": 7, "dynamic": True},
-                    }
-                    break
-    target_path = Path(path).expanduser()
-    verified_item = model_entry(path) if target_path.is_dir() else None
+            approved = entry(muse_draft_repo) or {}
+            draft_bytes = sum(f.get("bytes", 0) for f in approved.get("files", [])) or None
+            details = {
+                **details,
+                "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "dflash", "dflash2"])),
+                "draft_repo_id": details.get("draft_repo_id") or muse_draft_repo,
+                "draft_local_path": matched_draft,
+                "draft_speculative_config": {
+                    "method": "dflash",
+                    "model": matched_draft or "",
+                    "num_speculative_tokens": 7,
+                },
+                "draft_download_revision": approved.get("revision"),
+                "draft_bytes": details.get("draft_bytes") or draft_bytes,
+            }
+        elif not is_verified_target:
+            for m in db.all_records("models"):
+                if m.get("role") == "draft" and m.get("path"):
+                    mname = str(m.get("name") or "").lower()
+                    if ("flash-next" in tname or "flashnext" in tname) and ("flash" in mname and "dflash" in mname):
+                        details = {
+                            **details,
+                            "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "dflash", "dflash2"])),
+                            "draft_local_path": m["path"],
+                            "draft_speculative_config": {"method": "dflash2", "num_speculative_tokens": 7, "dynamic": True},
+                        }
+                        break
+                    if "inkling" in tname and ("dspark" in mname or "dflash" in mname):
+                        details = {
+                            **details,
+                            "accelerators": list(dict.fromkeys([*details.get("accelerators", []), "dspark"])),
+                            "draft_local_path": m["path"],
+                            "draft_speculative_config": {"method": "dspark", "num_speculative_tokens": 7, "dynamic": True},
+                        }
+                        break
+    target_path = Path(path).expanduser() if has_path else None
+    verified_item = (
+        model_entry(path) if (target_path and target_path.is_dir()) else (entry(catalog_id) if catalog_id else None)
+    )
     ple_bytes = (
         model_ple_offload_bytes(path, verified_item["id"] if verified_item else None)
-        if target_path.is_dir()
+        if (target_path and target_path.is_dir())
         else 0
     )
     has_ple_ngram = ple_bytes > 0
@@ -1408,10 +1462,12 @@ def capabilities(path, runtime_id):
             runtime, (runtime.get("capabilities") or {}).get("serve_flags")
         )
     )
-    max_context = _model_max_context(path, verified_item)
+    max_context = _model_max_context(path, verified_item) if has_path else (
+        verified_item.get("max_context") if verified_item else None
+    )
     v2_extra = {}
     if is_v2:
-        family_hint = _native_v2_family_hint(path)
+        family_hint = _native_v2_family_hint(path) if has_path else "generic"
         v2_extra = {
             "native_v2": True,
             "kv_codecs": (
@@ -1437,10 +1493,11 @@ def capabilities(path, runtime_id):
     }
 
 
-def _model_capabilities(path, runtime_id, runtime):
+def _model_capabilities(path, runtime_id, runtime, catalog_id: str | None = None):
     is_v2 = _is_native_v2(runtime)
-    target = Path(path).expanduser().resolve()
-    if is_v2:
+    has_path = bool(str(path or "").strip())
+    target = Path(path).expanduser().resolve() if has_path else None
+    if target and target.is_dir():
         from .models import muse_pack_metadata
 
         muse = muse_pack_metadata(target)
@@ -1448,12 +1505,19 @@ def _model_capabilities(path, runtime_id, runtime):
             draft = muse.get("has_dflash2") is True
             return {
                 "verified": True,
+                "runtime_compatible": is_v2,
+                "runtime_mismatch_reason": (
+                    ""
+                    if is_v2
+                    else "需要运行环境 / Requires runtime: 1CatRT (onecat)"
+                ),
                 "vision": False,
                 "max_images": 0,
                 "vision_reason": "当前 Muse 推理包仅支持文本 / Text-only Muse runtime",
                 "tool_parser": "muse_glimmer",
                 "tool_reason": "",
                 "accelerators": ["dflash", "dflash2"] if draft else [],
+                "bundled_dflash2": draft,
                 "mtp_token_options": [],
                 "default_speculative_config": (
                     {"method": "dflash2", "num_speculative_tokens": 7, "dynamic": True}
@@ -1463,73 +1527,134 @@ def _model_capabilities(path, runtime_id, runtime):
                 "reason": "",
                 "recommended": {},
             }
-    item = model_entry(path) if target.is_dir() else None
-    if item and runtime_matches(item, runtime):
-        from .sm70_profiles import MODEL_IDS, default_speculation, recommendation
+    item = (model_entry(path) if (target and target.is_dir()) else None) or (
+        entry(catalog_id) if (not has_path and catalog_id) else None
+    )
+    if item:
+        matched = bool(runtime and runtime_matches(item, runtime))
+        if matched or not has_path:
+            from .sm70_profiles import MODEL_IDS, default_speculation, recommendation
 
-        accelerators = list(item.get("accelerators", []))
-        if is_v2 and "dflash" in accelerators and "dflash2" not in accelerators:
-            accelerators.append("dflash2")
+            accelerators = list(item.get("accelerators", []))
+            if is_v2 and "dflash" in accelerators and "dflash2" not in accelerators:
+                accelerators.append("dflash2")
+            req_rt = _required_runtime_label(item)
+            return {
+                "verified": True,
+                "runtime_compatible": matched,
+                "runtime_mismatch_reason": (
+                    ""
+                    if matched
+                    else f"需要运行环境 / Requires runtime: {req_rt}"
+                ),
+                "tool_parser": item.get("tool_parser"),
+                "tool_reason": item.get("tool_reason")
+                or (
+                    ""
+                    if item.get("tool_parser")
+                    else (
+                        "当前检查点与运行环境没有已验证的工具解析器 / "
+                        "No validated tool parser for this checkpoint and runtime"
+                    )
+                ),
+                "vision": item.get("vision", False),
+                "vision_reason": item.get("vision_reason")
+                or (
+                    ""
+                    if item.get("vision")
+                    else (
+                        "当前检查点与运行环境尚未验证图片输入 / "
+                        "Image input is not validated for this checkpoint and runtime"
+                    )
+                ),
+                "max_images": item.get("max_images", 4),
+                "accelerators": accelerators,
+                "mtp_token_options": [1, 2, 3, 4] if "mtp" in accelerators else [],
+                "default_speculative_config": copy.deepcopy(item.get("default_speculative_config")),
+                "draft_repo_id": item.get("draft_repo_id"),
+                "recommended": recommendation(runtime)
+                if item["id"] in MODEL_IDS and not is_v2
+                else item.get("recommended", {}),
+                "draft_speculative_config": default_speculation(runtime, "")
+                if item["id"] in MODEL_IDS and not is_v2
+                else copy.deepcopy(item.get("draft_speculative_config")),
+                "reason": item.get("vision_reason", ""),
+                "evidence": item["evidence"],
+            }
+    if not has_path:
         return {
-            "verified": True,
-            "tool_parser": item.get("tool_parser"),
-            "tool_reason": item.get("tool_reason")
-            or (
-                ""
-                if item.get("tool_parser")
-                else (
-                    "当前检查点与运行环境没有已验证的工具解析器 / "
-                    "No validated tool parser for this checkpoint and runtime"
-                )
-            ),
-            "vision": item.get("vision", False),
-            "vision_reason": item.get("vision_reason")
-            or (
-                ""
-                if item.get("vision")
-                else (
-                    "当前检查点与运行环境尚未验证图片输入 / "
-                    "Image input is not validated for this checkpoint and runtime"
-                )
-            ),
-            "max_images": item.get("max_images", 4),
-            "accelerators": accelerators,
-            "mtp_token_options": [1, 2, 3, 4] if "mtp" in accelerators else [],
-            "default_speculative_config": copy.deepcopy(item.get("default_speculative_config")),
-            "draft_repo_id": item.get("draft_repo_id"),
-            "recommended": recommendation(runtime)
-            if item["id"] in MODEL_IDS and not is_v2
-            else item.get("recommended", {}),
-            "draft_speculative_config": default_speculation(runtime, "")
-            if item["id"] in MODEL_IDS and not is_v2
-            else copy.deepcopy(item.get("draft_speculative_config")),
-            "reason": item.get("vision_reason", ""),
-            "evidence": item["evidence"],
+            "verified": False,
+            "runtime_compatible": bool(runtime),
+            "runtime_mismatch_reason": "",
+            "vision": False,
+            "max_images": 0,
+            "tool_parser": None,
+            "tool_reason": "",
+            "accelerators": [],
+            "mtp_token_options": [],
+            "default_speculative_config": None,
+            "vision_reason": "",
+            "reason": "",
+            "recommended": {},
         }
     if is_v2:
+        runtime_compatible = True
+        runtime_mismatch_reason = ""
         if target.is_file():
             inferred_parser = "auto"
             inferred_vision, inferred_max_images = False, 0
-            local_accels = ["dflash", "dflash2", "dspark", "mtp"]
-            local_mtp = [1, 2, 3, 4, 5, 6, 7]
+            local_accels: list[str] = ["dflash", "dflash2"]
+            local_mtp: list[int] = []
         else:
             inferred_parser = _infer_local_tool_parser(target, runtime) or "auto"
             inferred_vision, inferred_max_images = _infer_local_vision(target, runtime)
             is_pack = bool(list(target.glob("*.1cw")))
             cfg_p = native_rt.config_path(target)
             is_mistral_tekken = cfg_p.name == "params.json"
-            if is_mistral_tekken:
+            model_type_lc = ""
+            archs_lc = ""
+            if cfg_p.is_file():
+                try:
+                    raw_cfg = native_rt.read_config(cfg_p)
+                    text_cfg = raw_cfg.get("text_config") if isinstance(raw_cfg.get("text_config"), dict) else raw_cfg
+                    model_type_lc = str(text_cfg.get("model_type") or raw_cfg.get("model_type") or "").lower()
+                    archs_lc = " ".join(str(a).lower() for a in (raw_cfg.get("architectures") or []))
+                except (OSError, ValueError):
+                    pass
+            if model_type_lc in {"glm4", "glm4_moe", "glm4_moe_lite", "glm_moe_dsa", "qwen3_moe"}:
+                runtime_compatible = False
+                runtime_mismatch_reason = "需要运行环境 / Requires runtime: Python 1Cat-vLLM (1.x)"
+            local_accels = []
+            local_mtp = []
+            if is_mistral_tekken or "mistral5" in model_type_lc:
                 # Let family_mtp decide real MTP3 eligibility from consolidated index.
-                local_accels = []
-                local_mtp = []
+                pass
             elif is_pack:
+                # Pre-packed .1cw directories may bundle DFlash2, DSpark, or MTP heads inside rank*.1cw.
                 local_accels = ["dflash", "dflash2", "dspark", "mtp"]
                 local_mtp = [1, 2, 3, 4, 5, 6, 7]
             else:
-                local_accels = ["dflash", "dflash2", "dspark", "mtp"]
-                local_mtp = [1, 2, 3, 4, 5, 6, 7]
+                if "inkling" in model_type_lc or "inkling" in archs_lc:
+                    local_accels.append("dspark")
+                if model_type_lc in {
+                    "muse_glimmer",
+                    "muse_glimmer_text",
+                    "qwen4_moe",
+                    "qwen4_moe_text",
+                    "qwen4_exp",
+                    "qwen4_exp_text",
+                    "qwen3_5",
+                    "qwen3_5_text",
+                    "qwen3_5_moe",
+                    "qwen3_5_moe_text",
+                    "qwen3_8",
+                    "qwen3_8_text",
+                }:
+                    local_accels.extend(["dflash", "dflash2"])
         return {
             "verified": True,
+            "runtime_compatible": runtime_compatible,
+            "runtime_mismatch_reason": runtime_mismatch_reason,
             "vision": inferred_vision,
             "max_images": inferred_max_images,
             "tool_parser": inferred_parser,
@@ -1773,7 +1898,16 @@ def validate_features(profile, *, default_fields=()):
     selected = gpu.selected_devices(profile["gpu_uuids"]) if profile["gpu_uuids"] else []
     runtime = db.get("runtimes", profile["runtime_id"], {})
     native_v2 = _is_native_v2(runtime)
-    caps = capabilities(profile["model_path"], profile["runtime_id"])
+    caps = capabilities(
+        profile["model_path"],
+        profile["runtime_id"],
+        catalog_id=profile.get("catalog_id") or None,
+    )
+    if caps.get("runtime_compatible") is False:
+        raise ValueError(
+            caps.get("runtime_mismatch_reason")
+            or "Selected runtime is not compatible with this checkpoint"
+        )
     if default_fields:
         settings = managed_settings(caps.get("recommended") or {}, caps.get("tool_parser"),
                                     caps.get("vision"), selected,
@@ -1822,24 +1956,27 @@ def validate_features(profile, *, default_fields=()):
             raise ValueError("Acceleration is not validated for this checkpoint and runtime")
         if native_v2:
             if spec.get("method") in {"dflash", "dflash2"}:
-                expected = caps.get("draft_repo_id")
-                if not spec.get("model") and not spec.get("dflash2_dir") and caps.get("draft_local_path"):
-                    spec["model"] = caps["draft_local_path"]
-                if expected and (entry(expected) or {}).get("runtime_kind") == "1catrt":
-                    draft = Path(str(spec.get("model") or spec.get("dflash2_dir") or "")).expanduser()
-                    if (
-                        not draft.is_absolute()
-                        or not (draft / "config.json").is_file()
-                        or not (list(draft.glob("*.safetensors")) or list(draft.glob("*.bin")))
-                    ):
-                        raise ValueError(
-                            "The matching DFlash2 draft must finish downloading and verification"
-                        )
-                    if (model_entry(draft) or {}).get("id") != expected:
-                        raise ValueError("Draft does not match the verified Muse-Glimmer recipe")
-                    width = (caps.get("draft_speculative_config") or {}).get("num_speculative_tokens", 7)
-                    if spec.get("num_speculative_tokens") != width:
-                        raise ValueError(f"Muse-Glimmer DFlash2 requires a draft width of {width}")
+                if caps.get("bundled_dflash2"):
+                    pass
+                else:
+                    expected = caps.get("draft_repo_id")
+                    if not spec.get("model") and not spec.get("dflash2_dir") and caps.get("draft_local_path"):
+                        spec["model"] = caps["draft_local_path"]
+                    if expected and (entry(expected) or {}).get("runtime_kind") == "1catrt":
+                        draft = Path(str(spec.get("model") or spec.get("dflash2_dir") or "")).expanduser()
+                        if (
+                            not draft.is_absolute()
+                            or not (draft / "config.json").is_file()
+                            or not (list(draft.glob("*.safetensors")) or list(draft.glob("*.bin")))
+                        ):
+                            raise ValueError(
+                                "The matching DFlash2 draft must finish downloading and verification"
+                            )
+                        if model_entry(profile["model_path"]) and (model_entry(draft) or {}).get("id") != expected:
+                            raise ValueError("Draft does not match the verified Muse-Glimmer recipe")
+                        width = (caps.get("draft_speculative_config") or {}).get("num_speculative_tokens", 7)
+                        if spec.get("num_speculative_tokens") != width:
+                            raise ValueError(f"Muse-Glimmer DFlash2 requires a draft width of {width}")
             elif spec.get("method") == "mtp":
                 count = spec.get("num_speculative_tokens")
                 if isinstance(count, bool) or count not in caps.get("mtp_token_options", []):

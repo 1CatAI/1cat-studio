@@ -302,7 +302,7 @@ def discover_native_v2_binaries(search_paths: list[str | Path] | None = None) ->
                 "kind": "native_v2",
                 "binary_path": key,
                 "version": version,
-                "name": f"1Cat-vLLM V2 ({version})",
+                "name": f"1CatRT {version}",
                 "lib_dir": lib_dir,
             }
         )
@@ -1187,7 +1187,7 @@ def import_offline(job: Job):
         job.update("validating", 90)
         record = inspect_runtime(
             {
-                "name": manifest.get("name", "Offline 1Cat-vLLM V2"),
+                "name": manifest.get("name", "Offline 1CatRT"),
                 "kind": "native_v2",
                 "binary_path": str(v2_bin),
                 "python_path": str(v2_bin),

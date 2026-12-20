@@ -333,8 +333,17 @@ export function ServicePage() {
                   )
                 }
               >
-                <RotateCcw size={15} />
-                {t("重试启动", "Retry startup")}
+                {engine.state === "stopped" && !engine.error ? (
+                  <>
+                    <Play size={15} />
+                    {t("启动模型", "Start model")}
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw size={15} />
+                    {t("重试启动", "Retry startup")}
+                  </>
+                )}
               </Action>
             )}
             {isReady && (
@@ -390,10 +399,9 @@ export function ServicePage() {
                   ? t("强制停止全部", "Force stop all")
                   : t("强制停止", "Force stop")}
               </Action>
-            ) : (
+            ) : engine?.actions?.stop || allInstances.length > 0 ? (
               <Action
                 variant="outline"
-                disabled={!engine?.actions?.stop && allInstances.length === 0}
                 run={() =>
                   mutation("/api/inference/unload", {
                     ...(allInstances.length > 1 ? { stop_all: true } : {}),
@@ -405,7 +413,7 @@ export function ServicePage() {
                   ? t("停止全部", "Stop all")
                   : t("停止模型", "Stop model")}
               </Action>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -467,9 +475,11 @@ export function ServicePage() {
                 <span>{t("本次启动阶段与硬件加速明细", "Startup stages & acceleration details")}</span>
                 {engine.acceleration?.compile_cache && (
                   <span className="oc-launch-drawer-tag">
-                    {engine.acceleration.compile_cache.enabled
-                      ? t("编译缓存已启用", "Compile cache on")
-                      : t("编译缓存未启用", "Compile cache off")}
+                    {engine.acceleration.compile_cache.reason === "native_aot_sm70_binary" || v2Status
+                      ? t("AOT SM70 原生算子已就绪", "AOT SM70 native kernels ready")
+                      : engine.acceleration.compile_cache.enabled
+                        ? t("编译缓存已启用", "Compile cache on")
+                        : t("编译缓存未启用", "Compile cache off")}
                   </span>
                 )}
               </span>

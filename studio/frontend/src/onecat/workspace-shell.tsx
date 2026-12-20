@@ -220,6 +220,7 @@ export function Shell() {
               }
             >
               <button
+                type="button"
                 className="oc-icon-button"
                 aria-label={
                   pinned
@@ -234,6 +235,7 @@ export function Shell() {
             </Hint>
           )}
           <button
+            type="button"
             className="oc-icon-button"
             aria-label={t("关闭历史", "Close history")}
             onClick={closeHistory}
@@ -465,6 +467,7 @@ export function Shell() {
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>
         <button
+          type="button"
           className="oc-icon-button oc-account-trigger"
           aria-label={t("设置与账户", "Settings and account")}
         >
@@ -507,6 +510,7 @@ export function Shell() {
         {navigation(true)}
         <Hint label={t("历史记录", "History")}>
           <button
+            type="button"
             ref={historyTrigger}
             className="oc-icon-button oc-history-trigger"
             aria-label={t("历史记录", "History")}
@@ -541,6 +545,7 @@ export function Shell() {
         >
           <div className="oc-header-model">
             <button
+              type="button"
               className="oc-mobile-menu oc-icon-button"
               ref={menuTrigger}
               onClick={() => setMobileOpen(true)}
@@ -706,6 +711,7 @@ export function Shell() {
             </header>
             {navigation(false)}
             <button
+              type="button"
               className="oc-mobile-history"
               onClick={() => {
                 setMobileOpen(false);

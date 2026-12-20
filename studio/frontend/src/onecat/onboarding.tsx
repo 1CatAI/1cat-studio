@@ -737,7 +737,7 @@ function MorphingVisualTheater({
         </svg>
         <div className="oc-ob-engine-pill">
           <span className="dot" data-ready={hasRuntime} />
-          <span>{hasRuntime ? t("1Cat-vLLM 已就绪", "1Cat-vLLM Ready") : "1Cat-vLLM · MTP4 / DFlash2"}</span>
+          <span>{hasRuntime ? t("1CatRT 已就绪", "1CatRT Ready") : "1CatRT · MTP / DFlash2"}</span>
         </div>
       </motion.div>
 
@@ -1275,8 +1275,8 @@ export function OnboardingExperience({
                 <h2>{t("零参数原生加速", "Zero-Config Acceleration")}</h2>
                 <p className="oc-ob-lead">
                   {t(
-                    "内置 1Cat-vLLM，自动调优并行策略与投机解码",
-                    "1Cat-vLLM automatically tunes parallelism and speculative decoding",
+                    "内置 1CatRT，自动调优并行策略与投机解码",
+                    "1CatRT automatically tunes parallelism and speculative decoding",
                   )}
                 </p>
               </motion.div>

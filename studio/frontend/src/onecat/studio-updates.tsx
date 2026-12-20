@@ -560,11 +560,11 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
   const stageLabel: Record<string, string> = {
     queued: t("正在连接更新节点…", "Connecting to update mirror…"),
     downloading: t("正在下载系统更新", "Downloading system update"),
-    downloading_runtime: t("正在下载 1Cat-vLLM 推理引擎", "Downloading 1Cat-vLLM runtime"),
+    downloading_runtime: t("正在下载 1CatRT 推理引擎", "Downloading 1CatRT runtime"),
     verifying: t("正在校验签名与完整性", "Verifying Ed25519 signature"),
     preparing: t("正在准备更新包", "Preparing release"),
     backing_up: t("正在创建安全快照", "Creating rollback snapshot"),
-    installing_runtime: t("正在部署 1Cat-vLLM 推理引擎", "Deploying 1Cat-vLLM runtime"),
+    installing_runtime: t("正在部署 1CatRT 推理引擎", "Deploying 1CatRT runtime"),
     installing: t("正在无中断安装系统更新", "Installing system update"),
     restarting: t("正在平滑重启服务", "Restarting Studio"),
     rolling_back: t("校验未通过，正在自动回滚", "Rolling back safely"),
@@ -668,10 +668,10 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
     {
       icon: ShieldCheck,
       tag: t("整机一体化 OTA", "Unified System OTA"),
-      title: t("Studio 与推理引擎一次升级，模型零中断", "Studio + 1Cat-vLLM in one signed OTA"),
+      title: t("Studio 与推理引擎一次升级，模型零中断", "Studio + 1CatRT in one signed OTA"),
       body: t(
-        "单次 Ed25519 签名校验同步覆盖控制面与 1Cat-vLLM 推理引擎，香港/德国双节点断点续传，升级期间在线推理服务不掉线。",
-        "One Ed25519-signed update covers both Studio and 1Cat-vLLM with resumable mirrors and zero model downtime.",
+        "单次 Ed25519 签名校验同步覆盖控制面与 1CatRT 推理引擎，香港/德国双节点断点续传，升级期间在线推理服务不掉线。",
+        "One Ed25519-signed update covers both Studio and 1CatRT with resumable mirrors and zero model downtime.",
       ),
     },
     {
@@ -909,7 +909,7 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                   <div className="oc-ota-runtime-pill oc-ota-runtime-action">
                     <Cpu size={14} aria-hidden="true" />
                     <span style={{ flex: 1 }}>
-                      <strong>{t("同步升级推理引擎", "Includes 1Cat-vLLM upgrade")}</strong>
+                      <strong>{t("同步升级推理引擎", "Includes 1CatRT upgrade")}</strong>
                       {" · "}
                       {release?.runtime_update?.current_version
                         ? `v${release.runtime_update.current_version} → v${release.runtime_update.version}`

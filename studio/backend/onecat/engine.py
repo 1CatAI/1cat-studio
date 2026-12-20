@@ -28,6 +28,35 @@ from .schemas import Profile
 
 logger = logging.getLogger(__name__)
 
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_SPECULATIVE_CONFIG_KEYS = frozenset(
+    {
+        "method",
+        "num_speculative_tokens",
+        "dynamic",
+        "model",
+        "dflash2_dir",
+        "dspark_dir",
+        "kv_cache_dtype",
+        "attention_backend",
+        "draft_sample_method",
+        "enforce_eager",
+    }
+)
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_CSI_RE.sub("", text)
+
+
+def _clean_speculative_config(raw: dict | None) -> dict | None:
+    """Keep only launch configuration keys from runtime status; never persist live telemetry counters."""
+    if not isinstance(raw, dict) or not raw.get("method"):
+        return None
+    cleaned = {k: v for k, v in raw.items() if k in _SPECULATIVE_CONFIG_KEYS and v is not None}
+    return cleaned or None
+
+
 _ENGINE_FAILURE_MARKERS = re.compile(
     r"(?i)(cuda out of memory|outofmemoryerror|cuda error|cuda_error_|nccl|illegal memory access|"
     r"bus error|segmentation fault|sig(?:abrt|bus|kill|segv)|killed process|"
@@ -886,6 +915,8 @@ def runtime_env(runtime: dict, profile: dict) -> dict:
 
     env = runtime_environment(runtime)
     env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+    env.setdefault("NO_COLOR", "1")
+    env.setdefault("CLICOLOR", "0")
     # PR417 parses CUDA_VISIBLE_DEVICES as integers. Preserve UUIDs in profiles
     # and resolve the current driver numbering immediately before execution.
     devices = gpu.selected_devices(profile["gpu_uuids"]) if profile["gpu_uuids"] else []
@@ -2137,7 +2168,17 @@ def start(job: Job, profile_id: str):
                         if isinstance(m.get("kv_cache_dtype"), str) and m["kv_cache_dtype"]:
                             resolved_profile["kv_cache_dtype"] = m["kv_cache_dtype"]
                         if isinstance(m.get("speculative"), dict) and m["speculative"].get("method"):
-                            resolved_profile["speculative_config"] = m["speculative"]
+                            clean_spec = _clean_speculative_config(m["speculative"])
+                            if clean_spec:
+                                existing_spec = resolved_profile.get("speculative_config")
+                                if isinstance(existing_spec, dict):
+                                    merged_spec = {
+                                        **{k: v for k, v in existing_spec.items() if k in _SPECULATIVE_CONFIG_KEYS},
+                                        **clean_spec,
+                                    }
+                                    resolved_profile["speculative_config"] = merged_spec
+                                else:
+                                    resolved_profile["speculative_config"] = clean_spec
                         if isinstance(m.get("enable_prefix_caching"), bool):
                             resolved_profile["enable_prefix_caching"] = m["enable_prefix_caching"]
                         if profile.get("auto_profile") and profile.get("source") == "auto-default":
@@ -2203,4 +2244,4 @@ def read_log_tail(path: Path, max_bytes: int = 16000) -> str:
         return ""
     with path.open("rb") as stream:
         stream.seek(max(0, path.stat().st_size - max_bytes))
-        return stream.read().decode(errors="replace")
+        return _strip_ansi(stream.read().decode(errors="replace"))
