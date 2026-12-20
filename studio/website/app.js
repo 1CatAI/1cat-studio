@@ -70,8 +70,8 @@
       url: "1cat-studio.local:8888/models",
       imgLight: "/assets/model-config.png",
       title: "按架构与真实权重自动解锁推测解码",
-      desc: "统一管理 39 款实测验证模型与多卡张量并行，自动识别 DFlash2、MTP、DSpark 加速及 32K–256K 上下文配置。",
-      badge: "DFlash2 · MTP · NVFP4"
+      desc: "统一管理 48 款实测验证模型（43 款主模型 + 5 款草稿）与多卡张量并行，原生适配 1CatRT 2.0.0、DFlash2 / MTP / DSpark 加速及 32K–256K 上下文配置。",
+      badge: "1CatRT 2.0 · NVFP4 / MXFP4"
     },
     {
       id: "gpu",
@@ -98,8 +98,8 @@
       tps: 112.4, accept: "1.0 tok/step", speedup: "1.0×",
       burstMin: 1, burstMax: 1, intervalMs: 92, gpuBase: 62,
       tokens: [
-        "def ", "serve_local_model", "(cfg):\n", "    # 常规逐 Token 解码\n",
-        "    engine = ", "OneCatVLLM(", "tp=4, ", "dtype='nvfp4')\n",
+        "def ", "serve_local_model", "(cfg):\n", "    # 1CatRT 常规逐 Token 解码\n",
+        "    engine = ", "OneCatRT(", "tp=4, ", "dtype='nvfp4')\n",
         "    return ", "engine.stream(", "prompt, ", "max_ctx=262144)\n",
         "# 输出稳定，但每步仅产出 1 个 token，长代码生成耗时较长。"
       ]
@@ -108,8 +108,8 @@
       tps: 236.8, accept: "2.4 tok/step", speedup: "2.1×",
       burstMin: 2, burstMax: 3, intervalMs: 74, gpuBase: 76,
       tokens: [
-        "def ", "serve_with_mtp", "(cfg):\n", "    # 原生 MTP 多词预测头（权重自动校验）\n",
-        "    engine = ", "OneCatVLLM(", "tp=4, ", "spec='mtp', ", "k=4)\n",
+        "def ", "serve_with_mtp", "(cfg):\n", "    # 1CatRT 原生 MTP 多词预测头（权重自动校验）\n",
+        "    engine = ", "OneCatRT(", "tp=4, ", "spec='mtp', ", "k=4)\n",
         "    return ", "engine.stream(", "prompt, ", "max_ctx=262144)\n",
         "# 无需外部草稿模型，每步并行验证 2~3 个 token，延迟直接腰斩。"
       ]
@@ -118,18 +118,18 @@
       tps: 328.5, accept: "3.7 tok/step", speedup: "2.9×",
       burstMin: 3, burstMax: 4, intervalMs: 62, gpuBase: 84,
       tokens: [
-        "def ", "serve_with_dflash2", "(cfg):\n", "    # Qwen3.8 / DaisyRose-27B 架构自动匹配 DFlash2 草稿\n",
-        "    engine = ", "OneCatVLLM(", "tp=4, ", "spec='dflash2', ", "quant='nvfp4')\n",
-        "    return ", "engine.stream(", "prompt, ", "kv_cache='fp8')\n",
-        "# 草稿块高命中并行验收，27B 大模型在 4×V100 上丝滑飙升 300+ tok/s。"
+        "def ", "serve_with_dflash2", "(cfg):\n", "    # 1CatRT 自动匹配 Qwen4 / Muse-Glimmer / Qwen3.8 DFlash2 草稿\n",
+        "    engine = ", "OneCatRT(", "tp=4, ", "spec='dflash2', ", "quant='nvfp4')\n",
+        "    return ", "engine.stream(", "prompt, ", "kv_cache='int8')\n",
+        "# 草稿块高命中并行验收，30B 级大模型在 4×V100 上丝滑飙升 300+ tok/s。"
       ]
     },
     dspark: {
       tps: 447.0, accept: "5.4 tok/step", speedup: "3.8×",
       burstMin: 4, burstMax: 6, intervalMs: 48, gpuBase: 91,
       tokens: [
-        "def ", "serve_inkling_dspark", "(cfg):\n", "    # Inkling-2-Mini Loop + DSpark-7 极速推测解码\n",
-        "    engine = ", "OneCatVLLM(", "tp=4, ", "spec='dspark', ", "tokens=7)\n",
+        "def ", "serve_inkling_dspark", "(cfg):\n", "    # 1CatRT Inkling-2-Mini Loop + DSpark-7 极速推测解码\n",
+        "    engine = ", "OneCatRT(", "tp=4, ", "spec='dspark', ", "tokens=7)\n",
         "    return ", "engine.stream(", "prompt, ", "effort='high')\n",
         "# 实测 4×V100 峰值 447 tok/s，Agent 写代码与多步工具调用近乎瞬时完成！"
       ]
@@ -719,7 +719,7 @@
     }
 
     if (clRuntime && activeRelease.runtime) {
-      clRuntime.innerHTML = `<div><strong>推荐运行时：${escapeHtml(activeRelease.runtime.name || "1Cat-vLLM")}</strong> · ${escapeHtml(activeRelease.runtime.notes || "")}</div><span class="tag green">在线 OTA 零中断升级</span>`;
+      clRuntime.innerHTML = `<div><strong>推荐运行时：${escapeHtml(activeRelease.runtime.name || "1CatRT 2.0.0")}</strong> · ${escapeHtml(activeRelease.runtime.notes || "")}</div><span class="tag green">在线 OTA 零中断升级</span>`;
     }
 
     renderTerminal();
@@ -738,7 +738,7 @@
 
     let catalog;
     try {
-      const res = await fetch("/data/models.json");
+      const res = await fetch("/data/models.json?v=1.0.0", { cache: "no-store" });
       catalog = await res.json();
     } catch { return; }
 
@@ -746,7 +746,7 @@
     if (row1 && row2 && Array.isArray(catalog.items)) {
       const chipHtml = (m) => {
         const accel = (m.accelerators || [])[0];
-        const tag = accel === "dflash" ? "DFlash2" : accel === "dspark" ? "DSpark" : accel ? accel.toUpperCase() : m.quant || m.family;
+        const tag = m.runtime ? m.runtime : accel === "dflash" ? "DFlash2" : accel === "dspark" ? "DSpark" : accel ? accel.toUpperCase() : m.quant || m.family;
         return `<span class="marquee-chip"><span>${escapeHtml(m.name)}</span><small>${escapeHtml(tag)}</small></span>`;
       };
       const half = Math.ceil(catalog.items.length / 2);
@@ -772,7 +772,13 @@
       const filtered = catalog.items.filter((m) => {
         if (currentFamily !== "ALL" && m.family !== currentFamily) return false;
         if (!q) return true;
-        return m.name.toLowerCase().includes(q) || m.repo_id.toLowerCase().includes(q) || m.family.toLowerCase().includes(q) || m.quant.toLowerCase().includes(q);
+        return (
+          m.name.toLowerCase().includes(q) ||
+          m.repo_id.toLowerCase().includes(q) ||
+          m.family.toLowerCase().includes(q) ||
+          m.quant.toLowerCase().includes(q) ||
+          String(m.runtime || "").toLowerCase().includes(q)
+        );
       });
 
       const limit = expanded || q ? filtered.length : 12;
@@ -780,7 +786,7 @@
 
       grid.innerHTML = visible.map((m) => {
         const badges = [];
-        if (m.runtime) badges.push(`<span class="tag">${escapeHtml(m.runtime)}</span>`);
+        if (m.runtime) badges.push(`<span class="tag violet">${escapeHtml(m.runtime)}</span>`);
         if (m.quant) badges.push(`<span class="tag">${escapeHtml(m.quant)}</span>`);
         (m.accelerators || []).forEach((a) => {
           const label = a === "dflash" ? "DFlash2" : a === "dspark" ? "DSpark" : a.toUpperCase();

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>1Cat Studio — 本地大模型、Agent 与视觉创作工作台</title>
-  <meta name="description" content="1Cat Studio 是面向个人开发者与自托管团队的 Linux NVIDIA GPU 本地 AI 工作台：1Cat-vLLM 推测解码加速、DeepSeek Harness 本地 Agent、实时代码沙箱预览、Z-Image / H3 创作画布与多卡能效监测。" />
+  <meta name="description" content="1Cat Studio 是面向个人开发者与自托管团队的 Linux NVIDIA GPU 本地 AI 工作台：1CatRT 纯 Rust 原生推理加速、DeepSeek Harness 本地 Agent、实时代码沙箱预览、Z-Image / H3 创作画布与多卡能效监测。" />
   <link rel="icon" type="image/jpeg" href="/assets/onecat.jpg" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -136,24 +136,24 @@
         <div class="container">
           <div class="metrics-grid reveal">
             <div class="metric-card">
-              <div class="metric-value"><span class="count-up" data-target="39">0</span><em>+</em></div>
+              <div class="metric-value"><span class="count-up" data-target="48">0</span><em>+</em></div>
               <div class="metric-label">实测验证模型目录</div>
-              <div class="metric-note">覆盖 Qwen3.8、Gemma4、Inkling-2、GLM、DeepSeek 等 9 大系列</div>
+              <div class="metric-note">覆盖 Qwen4、Mistral 5、Muse-Glimmer、Qwen3.8、Gemma4、Inkling-2 等 12 大系列</div>
             </div>
             <div class="metric-card">
               <div class="metric-value"><span class="count-up" data-target="447">0</span><em> tok/s</em></div>
               <div class="metric-label">4×V100 推测解码实测</div>
-              <div class="metric-note">按架构与真实权重自动解锁 DFlash2、MTP 与 DSpark 加速</div>
+              <div class="metric-note">1CatRT 纯 Rust 原生算子，自动解锁 DFlash2、MTP 与 DSpark 加速</div>
             </div>
             <div class="metric-card">
               <div class="metric-value"><em>0</em> 中断</div>
               <div class="metric-label">管理端平滑在线升级</div>
-              <div class="metric-note">Studio 升级期间已运行的 vLLM 推理服务与长连接零掉线</div>
+              <div class="metric-note">Studio 升级期间已运行的 1CatRT 推理服务与长连接零掉线</div>
             </div>
             <div class="metric-card">
               <div class="metric-value"><span class="count-up" data-target="100">0</span><em>%</em></div>
               <div class="metric-label">本地权重与隐私掌控</div>
-              <div class="metric-note">所有模型、代码项目、对话与 OpenAI API 均运行在自有硬件</div>
+              <div class="metric-note">所有模型、代码项目、对话与多协议 API 均运行在自有硬件</div>
             </div>
           </div>
         </div>
@@ -165,7 +165,7 @@
           <div class="section-header reveal">
             <span class="section-kicker">INTERACTIVE LAB</span>
             <h2>别只看文字介绍，直接感受引擎的丝滑</h2>
-            <p>亲自切换 1Cat-vLLM 推测解码引擎与 DeepSeek Harness 任务流，直观看到本地算力如何被榨干。</p>
+            <p>亲自切换 1CatRT 纯 Rust 推测解码引擎与 DeepSeek Harness 任务流，直观看到本地算力如何被榨干。</p>
           </div>
 
           <div class="live-lab-grid reveal">
@@ -173,7 +173,7 @@
             <div class="lab-card">
               <div class="lab-head">
                 <div>
-                  <h3>1Cat-vLLM 推测解码实时对比</h3>
+                  <h3>1CatRT 推测解码实时对比</h3>
                   <p>点击切换加速模式，橙色高亮代表单步并行验收的草稿 Token 块</p>
                 </div>
                 <span class="tag accent">4× V100 · NVFP4</span>
@@ -286,8 +286,8 @@
               <div class="bento-icon amber">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
               </div>
-              <h3>多卡 GPU 监测与功耗调控</h3>
-              <p>0.5 秒高频采样整机与单卡功率、显存与温度；内置省电 / 均衡 / 性能三档功耗策略，安装 <code>.deb</code> 自动授权并支持 <code>authorize-gpu</code> 一键重绑。</p>
+              <h3>多卡 GPU 监测与浏览器远程授权</h3>
+              <p>0.5 秒高频采样整机与单卡功率、显存与温度；内置省电 / 均衡 / 性能三档功耗策略，支持安装自动授权与远程无桌面服务器浏览器弹窗一次性 sudo 授权。</p>
               <div class="bento-visual">
                 <svg class="sparkline-svg" viewBox="0 0 360 54" fill="none">
                   <defs>
@@ -311,12 +311,12 @@
               <div class="bento-icon blue">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
               </div>
-              <h3>架构与权重级加速自动探测</h3>
-              <p>不再死板匹配模型名。Studio 直接解析本地 <code>config.json</code> 与 Safetensors 权重张量，为社区后训练变体（如 DaisyRose-27B）自动开放 DFlash2 与 MTP 加速。</p>
+              <h3>1CatRT 纯 Rust 引擎与加速自动探测</h3>
+              <p>原生驱动 1CatRT 2.0.0（纯 Rust + SM70 AOT 算子），支持 <code>.1cw</code> 分片秒级冷启动、多精度 KV Cache 与显存休眠，并按真实权重自动开放 DFlash2 / MTP / DSpark 加速。</p>
               <div class="feature-tags">
-                <span class="tag accent">DFlash2 / MTP / DSpark</span>
-                <span class="tag blue">NVFP4 / W8A16</span>
-                <span class="tag">256K 上下文</span>
+                <span class="tag accent">1CatRT 2.0.0</span>
+                <span class="tag blue">NVFP4 / MXFP4</span>
+                <span class="tag">显存休眠 · 256K</span>
               </div>
             </article>
 
@@ -338,12 +338,12 @@
               <div class="bento-icon violet">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="7" rx="2"/><rect x="2" y="13" width="20" height="7" rx="2"/><line x1="6" y1="7.5" x2="6.01" y2="7.5"/><line x1="6" y1="16.5" x2="6.01" y2="16.5"/></svg>
               </div>
-              <h3>标准 OpenAI 兼容 API 与密钥体系</h3>
-              <p>原生暴露 <code>/v1/models</code>、<code>/v1/chat/completions</code> 与 <code>/v1/completions</code> 接口，支持多 API Key 管理、实时并发统计与 AI 日志自动诊断，无缝接入 Cursor、Continue 等任意客户端。</p>
+              <h3>OpenAI / Anthropic / Responses 三协议 API 网关</h3>
+              <p>原生暴露 OpenAI <code>/v1/chat/completions</code>、Anthropic <code>/v1/messages</code> 与 OpenAI Responses 三协议接口，支持多 API Key、实时吞吐遥测与 AI 日志诊断，Claude Code / Codex CLI / Cursor 开箱即用。</p>
               <div class="feature-tags">
                 <span class="tag">OpenAI /v1</span>
-                <span class="tag">API Key 鉴权</span>
-                <span class="tag">AI 日志诊断</span>
+                <span class="tag accent">Anthropic Messages</span>
+                <span class="tag blue">Responses API</span>
               </div>
             </article>
 
@@ -368,8 +368,8 @@
         <div class="container">
           <div class="section-header reveal">
             <span class="section-kicker">VERIFIED ECOSYSTEM</span>
-            <h2>39 款精选验证模型，覆盖主流与社区神模</h2>
-            <p>支持 ModelScope / Hugging Face 一键下载与任意本地权重目录导入，自动匹配最适合当前显卡的量化与加速方案。</p>
+            <h2>48 款精选验证模型，覆盖 12 大主流与旗舰系列</h2>
+            <p>内置 Qwen4、NemoChonk-95B、Muse-Glimmer-30B、Qwen3.8、Gemma4、Inkling-2 等实测模型，支持魔搭一键下载、多盘统一存储管理与本地权重导入，自动匹配 1CatRT 加速方案。</p>
           </div>
         </div>
 
@@ -522,23 +522,23 @@
           <div class="faq-grid reveal">
             <div class="faq-item">
               <h3>安装后需要手动授权显卡控制吗？</h3>
-              <p>通常不需要。安装 <code>.deb</code> 时会自动检测并授权本机 NVIDIA GPU。如果您是先装 Studio 后装驱动，或在无桌面服务器更换了显卡，在 SSH 终端执行一次 <code>sudo onecat-studio authorize-gpu</code> 即可完成绑定。若系统自动更新驱动后提示 NVML 版本不匹配，重启服务器即可恢复。</p>
+              <p>通常不需要。安装 <code>.deb</code> 时会自动检测并授权本机 NVIDIA GPU。若先装 Studio 后装驱动或在远程无桌面服务器换卡，可直接在浏览器界面弹窗一次性输入 sudo 密码完成授权（不落盘、不记日志），也可在终端执行 <code>sudo onecat-studio authorize-gpu</code>。</p>
             </div>
             <div class="faq-item">
               <h3>安装包里包含大模型权重吗？</h3>
-              <p>不包含。<code>.deb</code> 安装包仅约 180 MB，包含 Studio 管理端、Web 界面与 DeepSeek Harness 组件。启动后你可以在模型库按显卡显存一键下载适配模型，或直接导入机器上已有的本地模型目录。</p>
+              <p>不包含。<code>.deb</code> 安装包仅约 156 MB，包含 Studio 管理端、Web 界面与 DeepSeek Harness 组件。启动后可在「设置 → 存储与磁盘」选择大容量数据盘，再从模型库一键下载适配模型或导入已有权重目录。</p>
             </div>
             <div class="faq-item">
               <h3>Tesla V100（16GB / 32GB）能顺畅运行吗？</h3>
-              <p>可以，V100 / SM70 正是 1Cat Studio 与 1Cat-vLLM 的核心优化目标之一。4×V100 16GB 即可流畅运行 Qwen3.8-27B NVFP4（含 DFlash2 / MTP 加速）及 Inkling-2-Mini NVFP4（含 DSpark 加速）。</p>
+              <p>可以，V100 / SM70 正是 1Cat Studio 与 1CatRT 纯 Rust 引擎的核心优化目标。4×V100 16GB 可流畅运行 Qwen4-35B-A3B / Qwen3.8-27B / Inkling-2-Mini NVFP4；4×V100 32GB 还可直接运行 NemoChonk-Nano-95B-A7B-Preview 与 Muse-Glimmer-1.5-30B（支持双开并行）。</p>
             </div>
             <div class="faq-item">
               <h3>后续升级 Studio 会中断正在服务的模型吗？</h3>
-              <p>不会。Studio 管理进程与 vLLM 推理引擎完全解耦，通过 <code>.deb</code> 或界面内 OTA 升级时，已加载运行的模型服务与 OpenAI API 接口保持零中断。</p>
+              <p>不会。Studio 管理进程与 1CatRT 推理引擎完全解耦，通过 <code>.deb</code> 或界面内 OTA 升级时，已加载运行的模型服务与外部 API 长连接保持零中断。</p>
             </div>
             <div class="faq-item">
               <h3>如何从外部客户端调用本地部署的模型？</h3>
-              <p>在 Studio「服务」页创建 API Key 后，直接将客户端 Base URL 指向 <code>http://你的服务器IP:8888/v1</code> 即可，完整兼容 OpenAI Chat Completions、流式输出与工具调用协议。</p>
+              <p>在 Studio「服务」页创建 API Key 后，即可按 OpenAI（<code>/v1</code>）、Anthropic（<code>/v1/messages</code>）或 OpenAI Responses 协议接入 Claude Code、Codex CLI、Cursor 等任意客户端，完整支持流式输出与工具调用。</p>
             </div>
             <div class="faq-item">
               <h3>支持导入社区后训练模型与多卡并行吗？</h3>
