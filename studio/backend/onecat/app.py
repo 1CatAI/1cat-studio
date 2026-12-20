@@ -682,6 +682,17 @@ def create_app() -> FastAPI:
             raise ValueError("GPU 控制组件或 NVIDIA GPU 不可用 / GPU component or NVIDIA GPUs unavailable")
         return scheduled_job("configure_gpu_helper", binding_request(payload or {}))
 
+    @admin.post("/gpu/control/authorize")
+    def authorize_gpu_control(payload: dict | None = None):
+        from .gpu_setup import authorize_with_sudo, status
+
+        current = status()
+        if current["available"] and not (payload or {}).get("rebind"):
+            return current
+        if not current["bundled"] or not current["gpu_count"]:
+            raise ValueError("GPU 控制组件或 NVIDIA GPU 不可用 / GPU component or NVIDIA GPUs unavailable")
+        return authorize_with_sudo(payload or {})
+
     @admin.get("/settings")
     def get_settings():
         return {

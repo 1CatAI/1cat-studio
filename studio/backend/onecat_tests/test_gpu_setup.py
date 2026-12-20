@@ -296,3 +296,46 @@ def test_bundle_upgrade_installs_helper_without_ignoring_hardware_hold(hold, ins
     assert len(calls) == (2 if recover else 1)
     if recover:
         assert calls[1][0][2] == "from onecat.gpu_control import reconcile_saved; reconcile_saved()"
+
+
+def test_authorize_with_sudo_passes_password_via_stdin_and_scrubs_errors(monkeypatch):
+    monkeypatch.setattr(gpu_setup.gpu, "snapshot", lambda: {"gpus": [board(U1)]})
+    monkeypatch.setattr(gpu_setup.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(gpu_setup.getpass, "getuser", lambda: "ymzx")
+    monkeypatch.setattr(gpu_setup.shutil, "which", lambda name: "/usr/bin/sudo" if name == "sudo" else None)
+    monkeypatch.setattr(gpu_setup, "_has_passwordless_sudo", lambda: False)
+
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        seen["input"] = kwargs.get("input")
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(gpu_setup.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        gpu_setup,
+        "helper_check",
+        lambda: {"available": True, "protocol": gpu_setup.HELPER_PROTOCOL, "allowed_uuids": [U1], "mode": "class"},
+    )
+    from onecat import gpu_control
+    reconciled = []
+    monkeypatch.setattr(gpu_control, "reconcile_saved", lambda: reconciled.append(True))
+
+    result = gpu_setup.authorize_with_sudo({"mode": "class", "sudo_password": "secret-pw"})
+    assert result["available"] is True
+    assert reconciled == [True]
+    assert seen["cmd"][:4] == ["/usr/bin/sudo", "-S", "-k", "-p"]
+    assert "secret-pw" not in " ".join(seen["cmd"])
+    assert seen["input"] == "secret-pw\n"
+
+    # Wrong password returns clean bilingual message without leaking password
+    monkeypatch.setattr(
+        gpu_setup.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="sudo: 1 incorrect password attempt secret-pw"),
+    )
+    with pytest.raises(ValueError, match="管理员密码错误") as exc:
+        gpu_setup.authorize_with_sudo({"mode": "class", "sudo_password": "secret-pw"})
+    assert "secret-pw" not in str(exc.value)
+
