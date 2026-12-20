@@ -2168,6 +2168,8 @@ def start(job: Job, profile_id: str):
         db.put("engine_instances", job.id, data)
         # Preserve an already-ready peer as primary engine/active while the new instance loads.
         sync_primary_active(preferred=data if not ready_instances() else None)
+        from .runtimes import is_native_v2_runtime
+
         deadline = time.monotonic() + 1800
         fatal_seen_at: float | None = None
         last_log_size = -1

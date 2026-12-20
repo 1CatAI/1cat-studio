@@ -1287,5 +1287,84 @@ def test_unified_storage_disk_selector_and_pack_cache_dir(tmp_path, monkeypatch)
     assert env["ONECAT_CACHE_DIR"] == str((nvme_root / "cache" / "packs").resolve())
 
 
+def test_engine_start_imports_is_native_v2_runtime_and_reaches_ready(tmp_path, monkeypatch):
+    from onecat import gpu_control, jobs, runtimes
+    from onecat.creative import services as creative_services
+
+    monkeypatch.setenv("ONECAT_STUDIO_HOME", str(tmp_path / "state"))
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text('{"model_type":"qwen3"}')
+
+    rt = {
+        "id": "rt-v2-start",
+        "kind": "native_v2",
+        "binary_path": "/usr/local/bin/onecat",
+        "python_path": "/usr/local/bin/onecat",
+        "capabilities": {"runtime_kind": "native_v2"},
+    }
+    profile = {
+        "id": "prof-start",
+        "name": "TestModel",
+        "runtime_id": "rt-v2-start",
+        "model_path": str(model_dir),
+        "served_model_name": "test-model",
+        "gpu_uuids": [],
+        "tensor_parallel_size": 1,
+        "max_model_len": 4096,
+        "max_num_seqs": 4,
+    }
+    db.put("runtimes", rt["id"], rt)
+    db.put("profiles", profile["id"], profile)
+
+    monkeypatch.setattr(engine, "validate_profile", lambda p: (p, rt))
+    monkeypatch.setattr(creative_services, "release_overlapping", lambda j, uuids: None)
+    monkeypatch.setattr(runtimes, "with_serve_flags", lambda r: r)
+    monkeypatch.setattr(engine, "build_argv", lambda p, r, port, key: ["onecat", "serve"])
+    monkeypatch.setattr(gpu_control, "ensure_saved", lambda uuids: None)
+    monkeypatch.setattr(
+        engine,
+        "launch",
+        lambda cmd, r, p, logfile: {"pid": os.getpid(), "pgid": os.getpgrp(), "process_created": 123.0},
+    )
+    monkeypatch.setattr(engine, "same_process", lambda pid, created: True)
+    monkeypatch.setattr(engine, "sync_primary_active", lambda preferred=None: None)
+    monkeypatch.setattr(engine, "ready_instances", lambda: [])
+    monkeypatch.setattr(engine, "running_instances", lambda: [])
+    monkeypatch.setattr(engine, "overlapping_instances", lambda uuids, profile_id=None: [])
+    monkeypatch.setattr(engine, "read_acceleration", lambda data, client: {"engine": "1catrt"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "test-model"}]})
+        if request.url.path == "/v1/onecat/status":
+            return httpx.Response(200, json={"version": "2.0.0", "model": {"max_model_len": 4096}})
+        return httpx.Response(200, json={})
+
+    orig_client = httpx.Client
+    monkeypatch.setattr(
+        engine.httpx,
+        "Client",
+        lambda *a, **kw: orig_client(*a, transport=httpx.MockTransport(handler), **kw),
+    )
+
+    db.put(
+        "jobs",
+        "job-start-v2",
+        {"id": "job-start-v2", "kind": "start_model", "state": "running", "payload": {"profile_id": profile["id"]}},
+    )
+    job = jobs.Job("job-start-v2")
+    monkeypatch.setattr(job, "check_cancelled", lambda: None)
+    monkeypatch.setattr(job, "update", lambda *a, **kw: None)
+
+    result = engine.start(job, profile["id"])
+    assert result["profile_id"] == profile["id"]
+    assert result["instance_id"] == "job-start-v2"
+    inst = db.get("engine_instances", "job-start-v2")
+    assert inst["state"] == "ready"
+    assert inst["runtime_id"] == rt["id"]
+
+
+
 
 

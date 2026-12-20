@@ -94,13 +94,16 @@ def _probe_writable(directory: Path) -> None:
 
 
 def _is_mount_writable(mount: Path, is_state_disk: bool) -> bool:
-    if is_state_disk:
-        target = _nearest_existing(state_root())
-        return os.access(target, os.W_OK | os.X_OK)
-    studio_sub = mount / "onecat-studio"
-    if studio_sub.exists():
-        return os.access(studio_sub, os.W_OK | os.X_OK)
-    return os.access(mount, os.W_OK | os.X_OK)
+    try:
+        if is_state_disk:
+            target = _nearest_existing(state_root())
+            return os.access(target, os.W_OK | os.X_OK)
+        studio_sub = mount / "onecat-studio"
+        if studio_sub.exists():
+            return os.access(studio_sub, os.W_OK | os.X_OK)
+        return os.access(mount, os.W_OK | os.X_OK)
+    except OSError:
+        return False
 
 
 def effective_pack_cache_dir() -> Path:
