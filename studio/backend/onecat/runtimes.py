@@ -26,7 +26,7 @@ from packaging.tags import platform_tags
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
-from . import db
+from . import db, native_rt
 from .config import state_root
 from .jobs import Job
 from .runtime_environment import runtime_environment
@@ -183,12 +183,29 @@ def with_serve_flags(record: dict) -> dict:
 
 
 def inspect_runtime(record: dict) -> dict:
-    python = Path(record["python_path"]).expanduser().absolute()
-    if not python.is_file() or not os.access(python, os.X_OK):
-        raise ValueError("Python executable does not exist or is not executable")
+    # Keep the existing runtime import field for both kinds of executable.
+    executable = Path(record["python_path"]).expanduser().absolute()
+    if not executable.is_file() or not os.access(executable, os.X_OK):
+        raise ValueError("Runtime executable does not exist or is not executable")
     env = {**runtime_environment(record), "PYTHONNOUSERSITE": "1"}
     if "PYTHONPATH" not in record.get("environment", {}):
         env.pop("PYTHONPATH", None)
+    if executable.name == "onecat":
+        capabilities = native_rt.inspect_cli(executable, record.get("working_directory"), env)
+    else:
+        capabilities = _inspect_python(record, executable, env)
+    record.update(
+        id=record.get("id") or db.uid(),
+        python_path=str(executable),
+        validated=True,
+        capabilities=capabilities,
+        validated_at=time.time(),
+    )
+    db.put("runtimes", record["id"], record)
+    return record
+
+
+def _inspect_python(record: dict, python: Path, env: dict) -> dict:
     result = subprocess.run(
         [str(python), "-c", INSPECT],
         cwd=record.get("working_directory") or None,
@@ -226,17 +243,7 @@ def inspect_runtime(record: dict) -> dict:
         and fingerprints.get("python_tree_sha256") == PR417_PYTHON_TREE_SHA256
     ):
         capabilities["source_snapshot"] = "pr417-a09e332bcd"
-    record.update(
-        {
-            "id": record.get("id") or db.uid(),
-            "python_path": str(python),
-            "validated": True,
-            "capabilities": capabilities,
-            "validated_at": time.time(),
-        }
-    )
-    db.put("runtimes", record["id"], record)
-    return record
+    return capabilities
 
 
 def _needs_studio_bridge_refresh(capabilities: dict) -> bool:
@@ -254,7 +261,7 @@ def refresh_incomplete_metadata() -> list[str]:
     refreshed = []
     for record in db.all_records("runtimes"):
         capabilities = record.get("capabilities", {})
-        if not record.get("validated") or (
+        if not record.get("validated") or native_rt.is_native(record) or (
             capabilities.get("distribution_version")
             and "prompt_token_details" in capabilities
             and "sm70_profiles" in capabilities

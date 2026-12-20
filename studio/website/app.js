@@ -778,6 +778,7 @@
 
       grid.innerHTML = visible.map((m) => {
         const badges = [];
+        if (m.runtime) badges.push(`<span class="tag">${escapeHtml(m.runtime)}</span>`);
         if (m.quant) badges.push(`<span class="tag">${escapeHtml(m.quant)}</span>`);
         (m.accelerators || []).forEach((a) => {
           const label = a === "dflash" ? "DFlash2" : a === "dspark" ? "DSpark" : a.toUpperCase();
@@ -797,7 +798,7 @@
       }).join("");
 
       if (countLabel) {
-        countLabel.textContent = `显示 ${visible.length} / ${filtered.length} 款可运行验证模型（含 1 款配套草稿共 ${catalog.total_verified} 条）`;
+        countLabel.textContent = `显示 ${visible.length} / ${filtered.length} 款主模型（另有 ${catalog.total_verified - catalog.runnable_count} 款配套草稿）`;
       }
       if (toggleBtn) {
         if (filtered.length > 12 && !q) {

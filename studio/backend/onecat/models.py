@@ -15,7 +15,7 @@ from pathlib import Path
 
 from modelscope_hub import HubApi, HubConfig, ProgressCallback
 
-from . import db
+from . import db, native_rt
 from .config import state_root
 from .jobs import Job
 
@@ -41,8 +41,8 @@ def search(query: str, runtime_id=None, all_verified=False) -> list[dict]:
 
 def inspect_model(path: str, source: str = "local", repo_id: str | None = None) -> dict:
     folder = Path(path).expanduser().resolve()
-    config_file = folder / "config.json"
     try:
+        config_file = native_rt.config_path(folder)
         has_config = config_file.is_file()
     except PermissionError:
         has_config = False
@@ -65,9 +65,7 @@ def inspect_model(path: str, source: str = "local", repo_id: str | None = None) 
                 )
             parent = parent.parent
         raise ValueError("未找到 config.json，请选择完整的模型目录 / Select a model directory containing config.json")
-    if config_file.stat().st_size > 10 * 1024 * 1024:
-        raise ValueError("Model configuration is unexpectedly large")
-    config = json.loads(config_file.read_text())
+    config = native_rt.read_config(config_file)
     weights = list(folder.glob("*.safetensors")) or list(folder.glob("*.bin"))
     if not weights:
         raise ValueError("目录中未找到 .safetensors 或 .bin 权重文件 / No safetensors or PyTorch model weights found")
@@ -347,7 +345,11 @@ def download(job: Job):
         )
     if not any(f["path"].endswith((".safetensors", ".bin")) for f in manifest):
         raise ValueError("ModelScope repository has no runnable weights")
-    if not any(f["path"] == "config.json" for f in manifest):
+    names = {f["path"] for f in manifest}
+    if approved.get("architecture") == "Mistral5ForConditionalGeneration":
+        if not {"params.json", "tekken.json", "consolidated.safetensors.index.json"} <= names:
+            raise ValueError("Incomplete Mistral 5 checkpoint: missing params.json, tekken.json or weight index")
+    elif "config.json" not in names:
         raise ValueError("ModelScope repository is missing config.json")
     identity = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
     model_root = Path(db.settings()["model_directory"]).expanduser().resolve()

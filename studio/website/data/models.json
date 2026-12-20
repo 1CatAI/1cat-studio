@@ -1,6 +1,6 @@
 {
-  "total_verified": 40,
-  "runnable_count": 40,
+  "total_verified": 47,
+  "runnable_count": 43,
   "families": [
     "Qwen4",
     "Qwen3.8",
@@ -11,7 +11,9 @@
     "Qwen3-Coder",
     "DeepSeek",
     "GLM",
-    "Inkling-2"
+    "Inkling-2",
+    "Mistral 5",
+    "Muse-Glimmer"
   ],
   "items": [
     {
@@ -45,6 +47,54 @@
       "recommended": true,
       "min_gpus": 4,
       "vram_gb": 31
+    },
+    {
+      "name": "NemoChonk-Nano-95B-A7B-Preview · MXFP4",
+      "family": "Mistral 5",
+      "publisher": "mistralai",
+      "repo_id": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "quant": "MXFP4",
+      "accelerators": [
+        "mtp"
+      ],
+      "vision": true,
+      "tools": true,
+      "recommended": true,
+      "min_gpus": 4,
+      "vram_gb": 32,
+      "runtime": "1CatRT"
+    },
+    {
+      "name": "Muse-Glimmer-1.5-30B · NVFP4",
+      "family": "Muse-Glimmer",
+      "publisher": "meta-models",
+      "repo_id": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+      "quant": "NVFP4",
+      "accelerators": [
+        "dflash"
+      ],
+      "vision": false,
+      "tools": true,
+      "recommended": true,
+      "min_gpus": 2,
+      "vram_gb": 32,
+      "runtime": "1CatRT"
+    },
+    {
+      "name": "Muse-Glimmer-1.5-30B · BF16",
+      "family": "Muse-Glimmer",
+      "publisher": "meta-models",
+      "repo_id": "meta-models/Muse-Glimmer-1.5-30B",
+      "quant": "BF16",
+      "accelerators": [
+        "dflash"
+      ],
+      "vision": false,
+      "tools": true,
+      "recommended": true,
+      "min_gpus": 4,
+      "vram_gb": 32,
+      "runtime": "1CatRT"
     },
     {
       "name": "Qwen3.8-27B · NVFP4",

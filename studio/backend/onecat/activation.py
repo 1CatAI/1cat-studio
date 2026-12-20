@@ -211,11 +211,12 @@ def _runtime_version(record: dict):
         return Version("0")
 
 
-def best_runtime(family: str) -> dict | None:
+def best_runtime(family: str, catalog_id: str | None = None) -> dict | None:
     """The runtime a preset should use now: same family first, then newest install."""
-    from .catalog import runtime_family
+    from .catalog import entry, runtime_family, runtime_matches
 
-    available = validated_runtimes()
+    checkpoint = entry(catalog_id) or {}
+    available = [r for r in validated_runtimes() if runtime_matches(checkpoint, r)]
     if not available:
         return None
     same = [record for record in available if family and runtime_family(record) == family]
@@ -239,7 +240,7 @@ def ensure_runtime(profile: dict, *, apply: bool = True) -> dict | None:
     current = db.get("runtimes", profile.get("runtime_id") or "")
     if current and current.get("validated"):
         return None
-    chosen = best_runtime(runtime_family(current or profile.get("runtime_id")))
+    chosen = best_runtime(runtime_family(current or profile.get("runtime_id")), profile.get("catalog_id"))
     if not chosen:
         return None
     if apply:
@@ -269,7 +270,7 @@ def rebind_runtimes(*, apply: bool = True) -> dict:
         if current and current.get("validated"):
             report["kept"] += 1
             continue
-        chosen = best_runtime(runtime_family(current or profile.get("runtime_id")))
+        chosen = best_runtime(runtime_family(current or profile.get("runtime_id")), profile.get("catalog_id"))
         entry = {
             "id": profile["id"],
             "name": profile.get("name"),

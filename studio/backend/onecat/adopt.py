@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 import psutil
 
-from . import db, engine, gpu, models, runtimes
+from . import db, engine, gpu, models, native_rt, runtimes
 from .schemas import DEFAULT_MAX_NUM_SEQS, Profile
 
 
@@ -241,7 +241,7 @@ def attach_from_env() -> dict | None:
             pid = 0
 
     display_name = Path(model_path).name or served_name
-    if Path(model_path).is_dir() and (Path(model_path) / "config.json").is_file():
+    if Path(model_path).is_dir() and native_rt.config_path(Path(model_path)).is_file():
         try:
             models.inspect_model(model_path)
         except Exception:
