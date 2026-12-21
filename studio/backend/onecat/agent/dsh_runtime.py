@@ -156,22 +156,23 @@ def prepare(project: dict, task: dict) -> tuple[list[str], dict[str, str], str, 
     )
     try:
         model_id = str(task["model"])
+        from .. import engine
+
+        inst = (
+            engine.find_instance(
+                instance_id=task.get("engine_instance"),
+                model=task.get("model"),
+            )
+            or engine.private_state()
+        )
         raw_ctx = task.get("context_window")
         if not raw_ctx:
-            from .. import engine
-
-            inst = (
-                engine.find_instance(
-                    instance_id=task.get("engine_instance"),
-                    model=task.get("model"),
-                )
-                or engine.private_state()
-            )
             raw_ctx = (
                 ((inst.get("onecat_status") or {}).get("model") or {}).get("max_model_len")
                 or (inst.get("profile") or {}).get("max_model_len")
             )
         context_window = int(raw_ctx or 32768)
+        vision_enabled = bool((inst.get("profile") or {}).get("vision_enabled"))
         base_url = _studio_internal_base_url()
 
         # JSON is valid YAML 1.2 and safely escapes arbitrary model identifiers/URLs.
@@ -193,6 +194,7 @@ def prepare(project: dict, task: dict) -> tuple[list[str], dict[str, str], str, 
                                 {
                                     "id": model_id,
                                     "name": model_id,
+                                    "input": ["text", "image"] if vision_enabled else ["text"],
                                     "contextWindow": context_window,
                                     "maxTokens": context_window,
                                 }
