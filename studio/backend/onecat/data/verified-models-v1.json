@@ -1393,15 +1393,16 @@
           "8192",
           "--reasoning-parser",
           "qwen3",
-          "--default-chat-template-kwargs",
-          "{\"enable_thinking\":false}",
           "--seed",
           "0"
         ],
         "enable_prefix_caching": true,
         "served_model_name": "qwen3.8-27b-dflash2",
         "tool_calling": true,
-        "tool_parser": "qwen3_coder"
+        "tool_parser": "qwen3_coder",
+        "default_chat_template_kwargs": {
+          "enable_thinking": false
+        }
       }
     },
     {
@@ -1703,15 +1704,16 @@
           "8192",
           "--reasoning-parser",
           "qwen3",
-          "--default-chat-template-kwargs",
-          "{\"enable_thinking\":false}",
           "--seed",
           "0"
         ],
         "enable_prefix_caching": true,
         "served_model_name": "qwen3.8-27b-dflash2",
         "tool_calling": true,
-        "tool_parser": "qwen3_coder"
+        "tool_parser": "qwen3_coder",
+        "default_chat_template_kwargs": {
+          "enable_thinking": false
+        }
       }
     },
     {
@@ -7139,8 +7141,6 @@
           "float32",
           "--reasoning-parser",
           "qwen3",
-          "--default-chat-template-kwargs",
-          "{\"enable_thinking\":false}",
           "--seed",
           "0",
           "--block-size",
@@ -7157,7 +7157,10 @@
         "enable_prefix_caching": true,
         "served_model_name": "qwen3.8-flash-next-fp8",
         "tool_calling": true,
-        "tool_parser": "qwen3_coder"
+        "tool_parser": "qwen3_coder",
+        "default_chat_template_kwargs": {
+          "enable_thinking": false
+        }
       },
       "draft_speculative_config": {
         "method": "dflash",
@@ -9326,8 +9329,6 @@
           "float32",
           "--reasoning-parser",
           "qwen3",
-          "--default-chat-template-kwargs",
-          "{\"enable_thinking\":false}",
           "--seed",
           "0",
           "--block-size",
@@ -9344,7 +9345,10 @@
         "enable_prefix_caching": true,
         "served_model_name": "qwen3.8-flash-next-nvfp4",
         "tool_calling": true,
-        "tool_parser": "qwen3_coder"
+        "tool_parser": "qwen3_coder",
+        "default_chat_template_kwargs": {
+          "enable_thinking": false
+        }
       },
       "draft_speculative_config": {
         "method": "dflash",
@@ -9671,8 +9675,6 @@
           "float32",
           "--reasoning-parser",
           "qwen3",
-          "--default-chat-template-kwargs",
-          "{\"enable_thinking\":false}",
           "--seed",
           "0",
           "--block-size",
@@ -9689,7 +9691,10 @@
         "enable_prefix_caching": true,
         "served_model_name": "qwen3.8-flash-next-awq-int4",
         "tool_calling": true,
-        "tool_parser": "qwen3_coder"
+        "tool_parser": "qwen3_coder",
+        "default_chat_template_kwargs": {
+          "enable_thinking": false
+        }
       }
     },
     {
@@ -10102,8 +10107,6 @@
           "float32",
           "--reasoning-parser",
           "qwen3",
-          "--default-chat-template-kwargs",
-          "{\"enable_thinking\":false}",
           "--seed",
           "0",
           "--block-size",
@@ -10120,7 +10123,10 @@
         "enable_prefix_caching": true,
         "served_model_name": "swift-1.5-qwen3.8-flash-next-w4a16-awq",
         "tool_calling": true,
-        "tool_parser": "qwen3_coder"
+        "tool_parser": "qwen3_coder",
+        "default_chat_template_kwargs": {
+          "enable_thinking": false
+        }
       }
     },
     {
@@ -12293,8 +12299,6 @@
           "float32",
           "--reasoning-parser",
           "qwen3",
-          "--default-chat-template-kwargs",
-          "{\"enable_thinking\":false}",
           "--seed",
           "0",
           "--block-size",
@@ -12311,7 +12315,10 @@
         "enable_prefix_caching": true,
         "served_model_name": "qwen3.8-flash-next-cybersecurity-nvfp4",
         "tool_calling": true,
-        "tool_parser": "qwen3_coder"
+        "tool_parser": "qwen3_coder",
+        "default_chat_template_kwargs": {
+          "enable_thinking": false
+        }
       }
     },
     {

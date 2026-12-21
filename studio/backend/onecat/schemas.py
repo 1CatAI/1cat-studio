@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 from __future__ import annotations
 
+import json
 import re
 from typing import Literal
 from urllib.parse import urlsplit
@@ -79,6 +80,61 @@ class RuntimeImport(StrictModel):
 DEFAULT_MAX_NUM_SEQS = 4
 
 
+def migrate_legacy_extra_args(
+    extra_args: list[str] | None,
+    current_kwargs: dict | None = None,
+) -> tuple[list[str], dict | None, bool]:
+    """Move legacy `--default-chat-template-kwargs` entries out of extra_args.
+
+    Studio 0.7.x stored `--default-chat-template-kwargs <json>` inside `extra_args`
+    for Qwen3.8-27B / Qwen3.8-Flash-Next presets. Studio 1.0 promoted it to the
+    structured `default_chat_template_kwargs` field and added the flag to `owned`.
+    """
+    if not extra_args:
+        return list(extra_args or []), current_kwargs, False
+    cleaned: list[str] = []
+    migrated_kwargs = current_kwargs
+    changed = False
+    i = 0
+    items = list(extra_args)
+    while i < len(items):
+        tok = items[i]
+        if isinstance(tok, str) and tok == "--default-chat-template-kwargs" and i + 1 < len(items):
+            raw = items[i + 1]
+            parsed = None
+            if isinstance(raw, str):
+                try:
+                    candidate = json.loads(raw)
+                    if isinstance(candidate, dict):
+                        parsed = candidate
+                except ValueError:
+                    parsed = None
+            if parsed is not None:
+                if not migrated_kwargs:
+                    migrated_kwargs = parsed
+                changed = True
+                i += 2
+                continue
+        elif isinstance(tok, str) and tok.startswith("--default-chat-template-kwargs="):
+            raw = tok.split("=", 1)[1]
+            parsed = None
+            try:
+                candidate = json.loads(raw)
+                if isinstance(candidate, dict):
+                    parsed = candidate
+            except ValueError:
+                parsed = None
+            if parsed is not None:
+                if not migrated_kwargs:
+                    migrated_kwargs = parsed
+                changed = True
+                i += 1
+                continue
+        cleaned.append(tok)
+        i += 1
+    return cleaned, migrated_kwargs, changed
+
+
 class Profile(StrictModel):
     id: str | None = None
     name: str = Field(min_length=1, max_length=120)
@@ -136,6 +192,25 @@ class Profile(StrictModel):
     # Number of images the recipe was verified with; requests are not limited to it.
     max_images: int = Field(default=4, ge=1)
     vision_processor_kwargs: dict = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_legacy_args(cls, data):
+        if not isinstance(data, dict):
+            return data
+        extra = data.get("extra_args")
+        if not isinstance(extra, list):
+            return data
+        cleaned, migrated_kwargs, changed = migrate_legacy_extra_args(
+            extra, data.get("default_chat_template_kwargs")
+        )
+        if not changed:
+            return data
+        updated = dict(data)
+        updated["extra_args"] = cleaned
+        if migrated_kwargs is not None and not updated.get("default_chat_template_kwargs"):
+            updated["default_chat_template_kwargs"] = migrated_kwargs
+        return updated
 
     @field_validator("gpu_uuids")
     @classmethod

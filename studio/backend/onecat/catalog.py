@@ -913,9 +913,13 @@ def create_auto_profile(
         profile_kwargs["max_num_seqs"] = preflight_seqs
     if native_rt.is_native(runtime):
         profile_kwargs["gpu_memory_utilization"] = 0.90
-    rec_extras = (caps.get("recommended") or {}).get("extra_args")
+    rec = caps.get("recommended") or {}
+    rec_extras = rec.get("extra_args")
     if rec_extras:
         profile_kwargs["extra_args"] = list(rec_extras)
+    rec_tpl_kwargs = rec.get("default_chat_template_kwargs")
+    if isinstance(rec_tpl_kwargs, dict) and rec_tpl_kwargs:
+        profile_kwargs["default_chat_template_kwargs"] = dict(rec_tpl_kwargs)
     profile = Profile(
         id=profile_id,
         name=model["name"] + " · 自动配置",
@@ -1049,11 +1053,22 @@ def create_default_profile(model_id, *, max_model_len=None, ple_offload=None):
 def backfill_default_profiles() -> list[str]:
     """Create defaults for downloads completed before a compatible runtime appeared."""
     from .runtimes import _deduplicate_managed_profiles
+    from .schemas import migrate_legacy_extra_args
 
     _deduplicate_managed_profiles()
-    # Auto-heal catalog-default Inkling-2-Mini profiles created with the pre-0.6.3 256K/0.85 setting
-    # that exceeded 4x16GB V100 KV headroom (~5.85 GiB needed vs 5.26 GiB available).
+    # Auto-heal legacy extra_args flags promoted to structured Profile fields
+    # (e.g. --default-chat-template-kwargs on 0.7.x Qwen3.8-Flash-Next / 27B presets)
+    # and Inkling-2-Mini / Qwen4-35B catalog defaults.
     for prof in db.all_records("profiles"):
+        prof_changed = False
+        cleaned_extra, migrated_tpl, migrated = migrate_legacy_extra_args(
+            prof.get("extra_args"), prof.get("default_chat_template_kwargs")
+        )
+        if migrated:
+            prof["extra_args"] = cleaned_extra
+            if migrated_tpl is not None and not prof.get("default_chat_template_kwargs"):
+                prof["default_chat_template_kwargs"] = migrated_tpl
+            prof_changed = True
         if (
             prof.get("source") == "catalog-default"
             and prof.get("catalog_id") == "thinkingmachines/Inkling-2-Mini"
@@ -1063,16 +1078,15 @@ def backfill_default_profiles() -> list[str]:
             prof["max_model_len"] = 131072
             prof["gpu_memory_utilization"] = 0.88
             prof["max_num_seqs"] = min(int(prof.get("max_num_seqs") or 4), 4)
-            db.put("profiles", prof["id"], prof)
+            prof_changed = True
         elif (
             prof.get("source") == "catalog-default"
             and prof.get("catalog_id") in QWEN4_35B_MODEL_IDS
         ):
-            changed = False
             extra = list(prof.get("extra_args") or [])
             if "--enable-prompt-tokens-details" in extra:
                 prof["extra_args"] = [a for a in extra if a != "--enable-prompt-tokens-details"]
-                changed = True
+                prof_changed = True
             spec = prof.get("speculative_config")
             if (
                 isinstance(spec, dict)
@@ -1087,15 +1101,15 @@ def backfill_default_profiles() -> list[str]:
                     "attention_backend": "FLASH_ATTN_V100",
                     "use_local_argmax_reduction": True,
                 }
-                changed = True
+                prof_changed = True
             selected_gpus = gpu.selected_devices(prof.get("gpu_uuids") or []) if prof.get("gpu_uuids") else []
             if _is_32gb_tier(selected_gpus) and prof.get("max_num_batched_tokens") == 2048:
                 prof["max_num_batched_tokens"] = 8192
                 if prof.get("max_num_seqs") == 4:
                     prof["max_num_seqs"] = 8
-                changed = True
-            if changed:
-                db.put("profiles", prof["id"], prof)
+                prof_changed = True
+        if prof_changed:
+            db.put("profiles", prof["id"], prof)
     created = []
     for model in db.all_records("models"):
         if not model.get("catalog_id") or not model_entry(model.get("path", "")):

@@ -1691,6 +1691,13 @@ def build_argv(profile: dict, runtime: dict, port: int, api_key: str | None) -> 
             command.append("--enable-prompt-tokens-details")
         if p.tool_calling and p.tool_parser:
             command += ["--enable-auto-tool-choice", "--tool-call-parser", p.tool_parser]
+        if p.default_chat_template_kwargs and (
+            flags is None or "--default-chat-template-kwargs" in flags
+        ):
+            command += [
+                "--default-chat-template-kwargs",
+                json.dumps(p.default_chat_template_kwargs, separators=(",", ":")),
+            ]
         if flags and "--disable-uvicorn-access-log" in flags:
             command.append("--disable-uvicorn-access-log")
         return command + supported_extra_args(extra_args_clean, flags)
@@ -1749,6 +1756,13 @@ def build_argv(profile: dict, runtime: dict, port: int, api_key: str | None) -> 
     ]
     if p.vision_enabled and p.vision_processor_kwargs:
         command += ["--mm-processor-kwargs", json.dumps(p.vision_processor_kwargs)]
+    if p.default_chat_template_kwargs and (
+        flags is None or "--default-chat-template-kwargs" in flags
+    ):
+        command += [
+            "--default-chat-template-kwargs",
+            json.dumps(p.default_chat_template_kwargs, separators=(",", ":")),
+        ]
     if flags and "--disable-uvicorn-access-log" in flags:
         command.append("--disable-uvicorn-access-log")
     return command + supported_extra_args(extra_args_clean, flags)

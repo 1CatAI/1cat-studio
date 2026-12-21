@@ -1365,6 +1365,134 @@ def test_engine_start_imports_is_native_v2_runtime_and_reaches_ready(tmp_path, m
     assert inst["runtime_id"] == rt["id"]
 
 
+def test_legacy_default_chat_template_kwargs_migration_and_verified_catalog_clean(client, monkeypatch):
+    from onecat import catalog
+    from onecat.schemas import Profile
+
+    # 1. Every verified catalog entry must pass Profile validation without hitting
+    # `Extra arguments cannot override managed fields` (regression for Qwen3.8-Flash-Next / 27B).
+    data_path = Path(catalog.__file__).resolve().parent / "data" / "verified-models-v1.json"
+    entries = json.loads(data_path.read_text(encoding="utf-8"))["entries"]
+    assert entries
+    for entry in entries:
+        rec = entry.get("recommended") or {}
+        if not rec:
+            continue
+        extras = rec.get("extra_args") or []
+        assert not any(a.split("=", 1)[0] == "--default-chat-template-kwargs" for a in extras), (
+            f"{entry['id']} still ships --default-chat-template-kwargs in recommended.extra_args"
+        )
+        # Validate directly via Profile schema
+        payload = {
+            "name": entry["name"],
+            "model_path": "/models/placeholder",
+            "runtime_id": "rt-test",
+            **rec,
+        }
+        validated = Profile.model_validate(payload)
+        assert "--default-chat-template-kwargs" not in validated.extra_args
+
+    # 2. Legacy 0.7.x profiles with `--default-chat-template-kwargs` in extra_args
+    # must transparently migrate into `default_chat_template_kwargs` (both space and `=` forms).
+    legacy_space = Profile.model_validate(
+        {
+            "name": "Qwen3.8-Flash-Next · NVFP4",
+            "model_path": "/models/flash-next",
+            "runtime_id": "rt-v2",
+            "extra_args": [
+                "--trust-remote-code",
+                "--default-chat-template-kwargs",
+                '{"enable_thinking":false}',
+                "--seed",
+                "0",
+            ],
+        }
+    )
+    assert legacy_space.extra_args == ["--trust-remote-code", "--seed", "0"]
+    assert legacy_space.default_chat_template_kwargs == {"enable_thinking": False}
+
+    legacy_eq = Profile.model_validate(
+        {
+            "name": "Qwen3.8-27B · NVFP4",
+            "model_path": "/models/qwen38-27b",
+            "runtime_id": "rt-v2",
+            "extra_args": ['--default-chat-template-kwargs={"enable_thinking":true}'],
+        }
+    )
+    assert legacy_eq.extra_args == []
+    assert legacy_eq.default_chat_template_kwargs == {"enable_thinking": True}
+
+    # Explicit structured field takes precedence over legacy extra_args value.
+    explicit_wins = Profile.model_validate(
+        {
+            "name": "Explicit Wins",
+            "model_path": "/models/flash-next",
+            "runtime_id": "rt-v2",
+            "default_chat_template_kwargs": {"enable_thinking": True},
+            "extra_args": ["--default-chat-template-kwargs", '{"enable_thinking":false}'],
+        }
+    )
+    assert explicit_wins.extra_args == []
+    assert explicit_wins.default_chat_template_kwargs == {"enable_thinking": True}
+
+    # Other managed flags and malformed JSON remain strictly rejected.
+    with pytest.raises(ValueError, match="Extra arguments cannot override managed fields"):
+        Profile.model_validate(
+            {
+                "name": "Bad Managed Flag",
+                "model_path": "/models/flash-next",
+                "runtime_id": "rt-v2",
+                "extra_args": ["--host", "0.0.0.0"],
+            }
+        )
+    with pytest.raises(ValueError, match="Extra arguments cannot override managed fields"):
+        Profile.model_validate(
+            {
+                "name": "Malformed Template Kwargs",
+                "model_path": "/models/flash-next",
+                "runtime_id": "rt-v2",
+                "extra_args": ["--default-chat-template-kwargs", "not-json"],
+            }
+        )
+
+    # 3. Startup backfill auto-heals legacy persisted DB profiles in place.
+    db.put(
+        "profiles",
+        "prof-legacy-flash",
+        {
+            "id": "prof-legacy-flash",
+            "name": "Qwen3.8-Flash-Next · NVFP4 · 默认",
+            "model_path": "/models/flash-next",
+            "runtime_id": "rt-v2",
+            "source": "catalog-default",
+            "catalog_id": "RadixArk/Qwen3.8-Flash-Next-NVFP4",
+            "extra_args": [
+                "--trust-remote-code",
+                "--default-chat-template-kwargs",
+                '{"enable_thinking":false}',
+            ],
+        },
+    )
+    catalog.backfill_default_profiles()
+    healed = db.get("profiles", "prof-legacy-flash")
+    assert healed["extra_args"] == ["--trust-remote-code"]
+    assert healed["default_chat_template_kwargs"] == {"enable_thinking": False}
+
+    # 4. V1 build_argv also forwards default_chat_template_kwargs when supported.
+    v1_rt = {
+        "id": "rt-v1",
+        "python_path": "/opt/venv/bin/python",
+        "capabilities": {
+            "serve_flags": ["--model", "--default-chat-template-kwargs"],
+        },
+    }
+    v1_argv = engine.build_argv(legacy_space.model_dump(), v1_rt, 18000, None)
+    assert "--default-chat-template-kwargs" in v1_argv
+    idx = v1_argv.index("--default-chat-template-kwargs")
+    assert json.loads(v1_argv[idx + 1]) == {"enable_thinking": False}
+
+
+
 
 
 
