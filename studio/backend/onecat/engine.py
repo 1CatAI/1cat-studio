@@ -990,6 +990,12 @@ def runtime_env(runtime: dict, profile: dict) -> dict:
             env["ONECAT_CACHE_DIR"] = cache_dir
         else:
             env.setdefault("ONECAT_CACHE_DIR", cache_dir)
+        # 1CatRT (PR #2001) enables native vision by default when a checkpoint
+        # ships a vision encoder and honors ONECAT_VISION=0 as the opt-out.
+        if profile.get("vision_enabled") is False:
+            env["ONECAT_VISION"] = "0"
+        elif "ONECAT_VISION" not in runtime.get("environment", {}):
+            env.pop("ONECAT_VISION", None)
         env.pop("PYTHONPATH", None)
         return env
     env["PYTHONNOUSERSITE"] = "1"

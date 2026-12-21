@@ -484,6 +484,23 @@ def stop_owned(identity: str):
         raise ValueError(
             "模型进程尚未退出，请重试卸载 / Model processes have not exited; retry unloading"
         )
+    # Wait briefly for NVML to clear exited PIDs so an immediately following LLM
+    # or creative launch does not race against driver-side VRAM teardown.
+    stopped_pids = set(tracked.keys())
+    if stopped_pids:
+        settle_deadline = time.monotonic() + 3.0
+        while time.monotonic() < settle_deadline:
+            with contextlib.suppress(Exception):
+                snap = gpu.snapshot()
+                active_gpu_pids = {
+                    int(p["pid"])
+                    for dev in snap.get("gpus") or []
+                    for p in dev.get("processes") or []
+                    if isinstance(p, dict) and p.get("pid") is not None
+                }
+                if not (stopped_pids & active_gpu_pids):
+                    break
+            time.sleep(0.2)
     db.patch(
         "creative_instances",
         identity,

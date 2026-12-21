@@ -1824,6 +1824,8 @@ def _infer_local_vision(folder: Path, runtime: dict) -> tuple[bool, int]:
     if model_type == "mistral5":
         return (True, 4) if bool(cfg.get("vision_encoder")) else (False, 0)
     if model_type in {"muse_glimmer", "muse_glimmer_text"}:
+        if _is_native_v2(runtime) and isinstance(cfg.get("vision_config"), dict):
+            return True, 4
         return False, 0
     if not isinstance(cfg.get("vision_config"), dict):
         return False, 0

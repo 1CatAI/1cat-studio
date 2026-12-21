@@ -1,4 +1,5 @@
 import { LaunchProgress } from "./launch-progress";
+import { useH3ImageStatus } from "./creative/h3-image-loader";
 import { RequestHistory } from "./request-history";
 import { TokenUsage } from "./token-usage";
 import { accelerationLabel, formatContextLen, modelLabel, modelPublisher } from "./model-label";
@@ -30,6 +31,7 @@ import {
   Server,
   Moon,
   Sun,
+  Image as ImageIcon,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { Segments, SPRING, SpringNumber } from "./motion";
@@ -43,6 +45,7 @@ import {
   useQuery,
   copyText,
   mutation,
+  refreshData,
   type Engine,
   type GPU,
   type Job,
@@ -68,6 +71,12 @@ export function ServicePage() {
   const { data: engine, error } = useQuery<Engine>(
     "/api/inference/status",
     2000,
+  );
+  const { data: creativeStatus, refresh: refreshCreative } = useH3ImageStatus(true);
+  const creativeService = creativeStatus?.active_service || null;
+  const creativeState = creativeService?.instance?.state || "stopped";
+  const creativeActive = Boolean(
+    creativeService && ["ready", "loading", "stopping"].includes(creativeState),
   );
   const { data: gpuSnap } = useQuery<{ gpus: GPU[] }>("/api/gpu", 5000);
   const allInstances = engine?.instances || [];
@@ -135,7 +144,7 @@ export function ServicePage() {
       preview: string;
     } | null>(null);
   const log = useQuery<{ text: string }>(
-    logName ? "/api/logs/" + logName : null,
+    logName ? (logName.startsWith("/api/") ? logName : "/api/logs/" + logName) : null,
     2000,
   );
   const currentEndpoint = window.location.origin + "/v1";
@@ -203,9 +212,110 @@ export function ServicePage() {
   const accelText = accelerationLabel(engine?.profile);
   const ctxText = formatContextLen(engine?.profile?.max_model_len);
 
+  const creativeKind =
+    creativeState === "ready"
+      ? "ready"
+      : creativeState === "loading" || creativeState === "stopping"
+        ? "loading"
+        : "idle";
+  const creativePct = creativeService?.instance?.phase_progress?.percent;
+  const creativeStatusText =
+    creativeState === "ready"
+      ? t("生图服务运行中", "Image service running")
+      : creativeState === "loading"
+        ? `${t("生图加载中", "Loading image model")}${typeof creativePct === "number" ? ` ${Math.round(creativePct)}%` : ""}`
+        : t("正在卸载", "Unloading");
+  const creativeGpuTag = formatGpuTag(creativeService?.gpu_uuids);
+  const creativeGpuCount = creativeService?.gpu_uuids?.length || 0;
+  const creativeTitle =
+    creativeService?.checkpoint === "h3-image-nvfp4"
+      ? "MiniMax-H3-Image · NVFP4"
+      : creativeService?.checkpoint === "h3-image-int8"
+        ? "MiniMax-H3-Image · INT8"
+        : creativeService?.name || "MiniMax-H3-Image";
+
+  const creativeHeroCard = creativeActive && creativeService ? (
+    <div
+      className="oc-panel oc-service-hero"
+      data-state={creativeKind}
+      style={{ marginBottom: !isReady && !isLoading ? 14 : 0, marginTop: isReady || isLoading ? 14 : 0 }}
+    >
+      <div className="oc-service-hero-main">
+        <div className="oc-service-hero-info">
+          <div className="oc-service-status-row">
+            <span className="oc-service-pill" data-state={creativeKind}>
+              <span className="oc-service-dot" aria-hidden="true" />
+              {creativeStatusText}
+            </span>
+            <span className="oc-service-publisher">MiniMax</span>
+            <span className="oc-spec-chip">
+              <ImageIcon size={12} aria-hidden="true" />
+              {t("图像生成", "Image generation")}
+            </span>
+          </div>
+          <h2 className="oc-service-title">{creativeTitle}</h2>
+          <div className="oc-service-specs">
+            {creativeGpuTag && (
+              <span className="oc-spec-chip">
+                <Cpu size={12} aria-hidden="true" />
+                {creativeGpuTag}
+              </span>
+            )}
+            <span className="oc-spec-chip oc-spec-chip-accent">
+              <Zap size={12} aria-hidden="true" />
+              {creativeGpuCount === 4
+                ? t("4卡全速", "4×V100 Full")
+                : creativeGpuCount === 2
+                  ? t("2卡紧凑", "2×V100 Compact")
+                  : `${creativeGpuCount} GPU`}
+            </span>
+            <span className="oc-spec-chip">
+              {creativeService.checkpoint === "h3-image-nvfp4" ? "NVFP4" : "ConvRot INT8"}
+            </span>
+            {creativeService.low_vram && (
+              <span className="oc-spec-chip">{t("低显存模式", "Low VRAM")}</span>
+            )}
+            {creativeState === "loading" && creativeService.instance.detail && (
+              <span className="oc-muted" style={{ fontSize: 12 }}>
+                {creativeService.instance.detail}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="oc-service-hero-actions">
+          <Button asChild>
+            <Link to="/creative">
+              <ImageIcon size={15} />
+              {t("打开创作工作台", "Open creative")}
+            </Link>
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => setLogName(`/api/creative/services/${creativeService.id}/log`)}
+          >
+            <FileText size={14} />
+            {t("日志", "Logs")}
+          </Button>
+          <Action
+            variant="outline"
+            run={async () => {
+              await mutation("/api/creative/h3-image/unload", {});
+              refreshCreative();
+              refreshData();
+            }}
+          >
+            <Square size={14} />
+            {t("停止模型", "Stop model")}
+          </Action>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   return (
     <Page title={t("服务", "Service")}>
       <ErrorNotice error={error} />
+      {!isReady && !isLoading && creativeHeroCard}
       <div className="oc-panel oc-service-hero" data-state={statusKind}>
         <div className="oc-service-hero-main">
           <div className="oc-service-hero-info">
@@ -525,6 +635,8 @@ export function ServicePage() {
           </div>
         )}
       </div>
+
+      {(isReady || isLoading) && creativeHeroCard}
 
       {allInstances.length >= 2 && (
         <div className="oc-panel" style={{ marginTop: 14 }}>

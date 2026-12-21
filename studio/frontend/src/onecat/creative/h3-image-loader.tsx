@@ -11,9 +11,11 @@ import {
   Square,
 } from "lucide-react";
 import { Button, Switch } from "@/onecat/ui";
-import { api, mutation, refreshData, useQuery } from "../api";
+import { api, mutation, refreshData, useQuery, type Engine } from "../api";
 import { ErrorNotice, Modal, bytes, useText } from "../common";
 import { ModelPublisherAvatar } from "../model-card";
+import { modelLabel } from "../model-label";
+import { readyInstancesOf } from "../selected-model";
 import "./style.css";
 
 export type H3ImageModelInfo = {
@@ -89,6 +91,9 @@ export function CreativeModelPicker() {
   const t = useText();
   const { data, refresh } = useH3ImageStatus(true);
   const [open, setOpen] = useState(false);
+  const { data: engine } = useQuery<Engine>("/api/inference/status", open ? 2000 : 5000);
+  const runningLlms = readyInstancesOf(engine, false);
+  const [stoppingLlmId, setStoppingLlmId] = useState<string | null>(null);
   const [modelId, setModelId] = useState<"h3-image-int8" | "h3-image-nvfp4">(
     "h3-image-int8",
   );
@@ -204,6 +209,21 @@ export function CreativeModelPicker() {
     }
   }
 
+  async function handleStopLlm(instanceId: string) {
+    if (stoppingLlmId) return;
+    setStoppingLlmId(instanceId);
+    setError("");
+    try {
+      await mutation("/api/inference/unload", { instance_id: instanceId });
+      refresh();
+      refreshData();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setStoppingLlmId(null);
+    }
+  }
+
   const activeGpuCount = active?.gpu_uuids?.length || 0;
   const pct = active?.instance?.phase_progress?.percent;
   const activeTag =
@@ -293,6 +313,46 @@ export function CreativeModelPicker() {
                 <Square size={12} />
                 {t("卸载释放显存", "Unload")}
               </Button>
+            </div>
+          )}
+
+          {runningLlms.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {runningLlms.map((inst) => {
+                const alias = inst.profile?.served_model_name || "";
+                const llmGpus = (inst.profile?.gpu_uuids || [])
+                  .map((u) => gpus.find((g) => g.uuid === u)?.index)
+                  .filter((n): n is number => n != null)
+                  .sort((a, b) => a - b);
+                return (
+                  <div key={inst.instance_id} className="oc-h3img-active-banner" data-state="ready">
+                    <div className="oc-h3img-active-banner-info">
+                      <span className="oc-h3img-dot oc-h3img-dot-ready" />
+                      <div>
+                        <strong>{modelLabel(inst.model?.name || inst.profile || alias)}</strong>
+                        <small>
+                          {t("文本模型运行中", "LLM running")}
+                          {llmGpus.length ? ` · GPU ${llmGpus.join(",")}` : ""}
+                        </small>
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={stoppingLlmId === inst.instance_id}
+                      onClick={() => void handleStopLlm(inst.instance_id)}
+                    >
+                      {stoppingLlmId === inst.instance_id ? (
+                        <LoaderCircle size={12} className="animate-spin" />
+                      ) : (
+                        <Square size={12} />
+                      )}
+                      {t("停止文本模型", "Stop LLM")}
+                    </Button>
+                  </div>
+                );
+              })}
             </div>
           )}
 

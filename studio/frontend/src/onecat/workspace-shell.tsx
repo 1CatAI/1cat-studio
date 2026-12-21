@@ -112,10 +112,11 @@ export function Shell() {
   const headerProfile = activeHeaderInstance?.profile || engine?.profile;
   const readyCount = engine?.ready_count ?? (engine?.state === "ready" ? 1 : 0);
   const isCreativeRoute = path === "/canvas" || path === "/creative";
-  const { data: creativeStatus } = useH3ImageStatus(isCreativeRoute);
+  const { data: creativeStatus } = useH3ImageStatus(true);
   const creativeActive = creativeStatus?.active_service || null;
   const creativeState = creativeActive?.instance?.state || "stopped";
   const creativeGpus = creativeActive?.gpu_uuids?.length || 0;
+  const creativeRunning = creativeState === "ready" || creativeState === "loading";
   const { data: devices, error: deviceError } = useQuery<{
     gpus: GPU[];
     available: boolean;
@@ -564,12 +565,22 @@ export function Shell() {
             ) : (
               <>
                 <ModelPicker agent={conversation.mode === "agent"} />
-                {headerProfile && (
+                {!activeHeaderInstance && creativeRunning ? (
+                  <span className="oc-header-tag">
+                    {creativeState === "ready"
+                      ? creativeGpus === 4
+                        ? t("4卡全速", "4×V100 Full")
+                        : creativeGpus === 2
+                          ? t("2卡紧凑", "2×V100 Compact")
+                          : t("生图就绪", "Image ready")
+                      : t("生图加载中", "Image loading")}
+                  </span>
+                ) : headerProfile ? (
                   <span className="oc-header-tag">
                     {accelerationLabel(headerProfile) ||
                       t("基础推理", "Target only")}
                   </span>
-                )}
+                ) : null}
               </>
             )}
           </div>
@@ -599,7 +610,7 @@ export function Shell() {
                   ? creativeState === "ready"
                     ? "true"
                     : undefined
-                  : !engineError && engine?.state === "ready"
+                  : (!engineError && engine?.state === "ready") || (!engineError && !activeHeaderInstance && creativeState === "ready")
                     ? "true"
                     : undefined
               }
@@ -617,7 +628,11 @@ export function Shell() {
                   ? t(`${readyCount} 个就绪`, `${readyCount} ready`)
                   : engine?.state === "ready"
                     ? t("就绪", "Ready")
-                    : jobLabel(engine?.state || "", t) || "—"}
+                    : creativeState === "ready"
+                      ? t(`生图就绪 · ${creativeGpus}卡`, `Image ready · ${creativeGpus} GPU`)
+                      : creativeState === "loading"
+                        ? t("生图加载中", "Image loading")
+                        : jobLabel(engine?.state || "", t) || "—"}
             </span>
             <DecodeStatus />
             <span
