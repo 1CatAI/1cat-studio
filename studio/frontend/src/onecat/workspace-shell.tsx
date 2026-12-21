@@ -1,4 +1,5 @@
 import { CreativeModes } from "./creative/modes";
+import { CreativeModelPicker, useH3ImageStatus } from "./creative/h3-image-loader";
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
@@ -110,6 +111,11 @@ export function Shell() {
     || resolveActiveInstance(engine, selectedAlias, false);
   const headerProfile = activeHeaderInstance?.profile || engine?.profile;
   const readyCount = engine?.ready_count ?? (engine?.state === "ready" ? 1 : 0);
+  const isCreativeRoute = path === "/canvas" || path === "/creative";
+  const { data: creativeStatus } = useH3ImageStatus(isCreativeRoute);
+  const creativeActive = creativeStatus?.active_service || null;
+  const creativeState = creativeActive?.instance?.state || "stopped";
+  const creativeGpus = creativeActive?.gpu_uuids?.length || 0;
   const { data: devices, error: deviceError } = useQuery<{
     gpus: GPU[];
     available: boolean;
@@ -553,10 +559,8 @@ export function Shell() {
             >
               <Menu size={20} />
             </button>
-            {(path === "/canvas" || path === "/creative") ? (
-              <span className="oc-header-tag">
-                {t("创作工作台", "Creative workspace")}
-              </span>
+            {isCreativeRoute ? (
+              <CreativeModelPicker />
             ) : (
               <>
                 <ModelPicker agent={conversation.mode === "agent"} />
@@ -591,13 +595,23 @@ export function Shell() {
             <span
               className="oc-header-engine-state"
               data-ready={
-                path !== "/canvas" && path !== "/creative" && !engineError && engine?.state === "ready"
-                  ? "true"
-                  : undefined
+                isCreativeRoute
+                  ? creativeState === "ready"
+                    ? "true"
+                    : undefined
+                  : !engineError && engine?.state === "ready"
+                    ? "true"
+                    : undefined
               }
             >
-              {(path === "/canvas" || path === "/creative")
-                ? t("整机 GPU", "All GPUs")
+              {isCreativeRoute
+                ? creativeState === "ready"
+                  ? t(`就绪 · ${creativeGpus}卡`, `Ready · ${creativeGpus} GPU`)
+                  : creativeState === "loading"
+                    ? t("加载中", "Loading")
+                    : creativeState === "stopping"
+                      ? t("卸载中", "Unloading")
+                      : t("未加载", "Idle")
                 : engineError ? t("连接中断", "Disconnected")
                 : readyCount >= 2
                   ? t(`${readyCount} 个就绪`, `${readyCount} ready`)

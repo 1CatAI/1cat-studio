@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
   Cpu,
   Download,
   LoaderCircle,
   Play,
-  SlidersHorizontal,
   Square,
-  CheckCircle2,
-  AlertTriangle,
 } from "lucide-react";
 import { Button, Switch } from "@/onecat/ui";
 import { api, mutation, refreshData, useQuery } from "../api";
 import { ErrorNotice, Modal, bytes, useText } from "../common";
+import { ModelPublisherAvatar } from "../model-card";
+import "./style.css";
 
 export type H3ImageModelInfo = {
   id: "h3-image-int8" | "h3-image-nvfp4";
@@ -70,21 +72,25 @@ export type H3ImageStatusResponse = {
 
 type Impact = { kind: string; id: string; name: string };
 
-export function H3ImageLoaderBar({
-  selectedModel,
-  onSelectModel,
-}: {
-  selectedModel: string;
-  onSelectModel: (modelId: "h3-image-int8" | "h3-image-nvfp4") => void;
-}) {
-  const t = useText();
-  const { data, refresh } = useQuery<H3ImageStatusResponse>(
-    "/api/creative/h3-image/status",
+export const CREATIVE_MODEL_EVENT = "onecat:creative-model-selected";
+
+export function useH3ImageStatus(enabled = true) {
+  return useQuery<H3ImageStatusResponse>(
+    enabled ? "/api/creative/h3-image/status" : null,
     2500,
   );
+}
+
+/**
+ * Top-left unified creative model picker matching Chat's LLM ModelPicker.
+ * Lives in workspace-shell.tsx header on /creative and /canvas.
+ */
+export function CreativeModelPicker() {
+  const t = useText();
+  const { data, refresh } = useH3ImageStatus(true);
   const [open, setOpen] = useState(false);
   const [modelId, setModelId] = useState<"h3-image-int8" | "h3-image-nvfp4">(
-    selectedModel === "h3-image-nvfp4" ? "h3-image-nvfp4" : "h3-image-int8",
+    "h3-image-int8",
   );
   const [runtimeId, setRuntimeId] = useState("");
   const [gpuUuids, setGpuUuids] = useState<string[]>([]);
@@ -93,11 +99,17 @@ export function H3ImageLoaderBar({
   const [error, setError] = useState("");
   const [impacts, setImpacts] = useState<Impact[] | null>(null);
 
+  const active = data?.active_service || null;
+  const activeState = active?.instance?.state || "stopped";
+
   useEffect(() => {
-    if (selectedModel === "h3-image-int8" || selectedModel === "h3-image-nvfp4") {
-      setModelId(selectedModel);
+    if (
+      active?.checkpoint === "h3-image-int8" ||
+      active?.checkpoint === "h3-image-nvfp4"
+    ) {
+      setModelId(active.checkpoint);
     }
-  }, [selectedModel]);
+  }, [active?.checkpoint]);
 
   useEffect(() => {
     if (!data) return;
@@ -117,8 +129,6 @@ export function H3ImageLoaderBar({
     }
   }, [data, runtimeId, gpuUuids.length]);
 
-  const active = data?.active_service || null;
-  const activeState = active?.instance?.state || "stopped";
   const chosenModel = data?.models.find((m) => m.id === modelId);
   const gpus = data?.gpus || [];
   const chosenRuntime =
@@ -166,7 +176,9 @@ export function H3ImageLoaderBar({
         throw new Error(msg);
       }
       setImpacts(null);
-      onSelectModel(modelId);
+      window.dispatchEvent(
+        new CustomEvent(CREATIVE_MODEL_EVENT, { detail: modelId }),
+      );
       setOpen(false);
       refresh();
       refreshData();
@@ -184,6 +196,7 @@ export function H3ImageLoaderBar({
       await api("/api/creative/h3-image/unload", { method: "POST" });
       refresh();
       refreshData();
+      setOpen(false);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -192,75 +205,56 @@ export function H3ImageLoaderBar({
   }
 
   const activeGpuCount = active?.gpu_uuids?.length || 0;
-  const activeModeLabel =
-    activeGpuCount === 4
-      ? t("4卡全速", "4×V100 Full")
-      : activeGpuCount === 2
-        ? t("2卡紧凑", "2×V100 Compact")
-        : "";
   const pct = active?.instance?.phase_progress?.percent;
+  const activeTag =
+    activeState === "ready"
+      ? activeGpuCount === 4
+        ? t("4卡全速", "4×V100 Full")
+        : activeGpuCount === 2
+          ? t("2卡紧凑", "2×V100 Compact")
+          : t("生图就绪", "Ready")
+      : activeState === "loading"
+        ? `${t("加载中", "Loading")}${typeof pct === "number" ? ` ${Math.round(pct)}%` : ""}`
+        : activeState === "stopping"
+          ? t("卸载中", "Unloading")
+          : t("创作模型", "Creative model");
+
+  const displayName =
+    active?.checkpoint === "h3-image-nvfp4"
+      ? "MiniMax-H3-Image · NVFP4"
+      : active?.checkpoint === "h3-image-int8"
+        ? "MiniMax-H3-Image · INT8"
+        : active?.name || t("选择生图模型", "Select image model");
 
   return (
     <>
-      <div className="oc-h3img-bar" data-state={activeState}>
-        <div className="oc-h3img-bar-info">
-          <span className={`oc-h3img-dot oc-h3img-dot-${activeState}`} />
-          <div className="oc-h3img-bar-text">
-            <strong>
-              {active
-                ? active.name
-                : t("MiniMax-H3-Image · 未加载", "MiniMax-H3-Image · Not loaded")}
-            </strong>
-            <small>
-              {activeState === "ready"
-                ? `${t("常驻显存就绪", "Resident in VRAM")} · ${activeModeLabel} · ${t("单图 3.6–8.9 秒", "3.6–8.9s/img")}`
-                : activeState === "loading"
-                  ? `${active?.instance?.detail || t("正在加载权重…", "Loading weights…")}${typeof pct === "number" ? ` (${Math.round(pct)}%)` : ""}`
-                  : activeState === "stopping"
-                    ? t("正在卸载并释放显存…", "Unloading and releasing VRAM…")
-                    : t(
-                        "像 LLM 一样预先加载到显存（支持 2 卡紧凑与 LLM 双开，或 4 卡全速），之后每次生图秒出。",
-                        "Preload into VRAM like an LLM (2-GPU compact coexists with LLM, or 4-GPU full speed) for instant renders.",
-                      )}
-            </small>
-          </div>
-        </div>
-        <div className="oc-h3img-bar-actions">
-          <Button
-            type="button"
-            variant={activeState === "ready" ? "outline" : "default"}
-            size="sm"
-            onClick={() => {
-              setError("");
-              setImpacts(null);
-              setOpen(true);
-            }}
-          >
-            {activeState === "loading" ? (
-              <LoaderCircle size={14} className="animate-spin" />
-            ) : activeState === "ready" ? (
-              <SlidersHorizontal size={14} />
-            ) : (
-              <Play size={14} />
-            )}
-            {activeState === "ready"
-              ? t("切换 / 配置", "Switch / Configure")
-              : t("加载生图模型", "Load image model")}
-          </Button>
-          {(activeState === "ready" || activeState === "loading") && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => void handleUnload()}
-            >
-              <Square size={13} />
-              {t("卸载", "Unload")}
-            </Button>
-          )}
-        </div>
-      </div>
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        className="oc-model-trigger"
+        onClick={() => {
+          setError("");
+          setImpacts(null);
+          setOpen(true);
+        }}
+      >
+        <span className="oc-header-model-avatar" aria-hidden="true">
+          <ModelPublisherAvatar repo="MiniMax/MiniMax-H3-Image" />
+          <span
+            className={
+              "oc-status-dot" + (activeState === "ready" ? " ready" : "")
+            }
+          />
+        </span>
+        <span>{displayName}</span>
+        {activeState === "loading" ? (
+          <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+        ) : (
+          <ChevronDown size={14} aria-hidden="true" />
+        )}
+      </button>
+      <span className="oc-header-tag">{activeTag}</span>
 
       <Modal
         open={open}
@@ -270,12 +264,44 @@ export function H3ImageLoaderBar({
             if (!v) setImpacts(null);
           }
         }}
-        title={t("加载 MiniMax-H3-Image 生图模型", "Load MiniMax-H3-Image")}
+        title={t("生图模型管理 · MiniMax-H3-Image", "Image Model · MiniMax-H3-Image")}
       >
         <div className="oc-h3img-modal">
+          {active && (activeState === "ready" || activeState === "loading") && (
+            <div className="oc-h3img-active-banner" data-state={activeState}>
+              <div className="oc-h3img-active-banner-info">
+                <span className={`oc-h3img-dot oc-h3img-dot-${activeState}`} />
+                <div>
+                  <strong>{active.name}</strong>
+                  <small>
+                    {activeState === "ready"
+                      ? t(
+                          `常驻显存就绪 · ${activeGpuCount}×V100`,
+                          `Resident in VRAM · ${activeGpuCount}×V100`,
+                        )
+                      : `${active.instance.detail || t("正在加载权重…", "Loading weights…")}${typeof pct === "number" ? ` (${Math.round(pct)}%)` : ""}`}
+                  </small>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => void handleUnload()}
+              >
+                <Square size={12} />
+                {t("卸载释放显存", "Unload")}
+              </Button>
+            </div>
+          )}
+
           <div className="oc-h3img-section">
             <span className="oc-h3img-label">
-              {t("模型精度（整套切换：DiT + 文本编码器）", "Model precision (DiT + Text Encoder)")}
+              {t(
+                "选择模型精度（整套切换：DiT + 文本编码器）",
+                "Model precision (DiT + Text Encoder)",
+              )}
             </span>
             <div className="oc-h3img-model-cards">
               {(data?.models || []).map((m) => {
@@ -323,12 +349,12 @@ export function H3ImageLoaderBar({
                     <p>
                       {m.nvfp4
                         ? t(
-                            "NVFP4 轻量化权重（27.4 GB），2 卡/4 卡显存占用更低，速度极快。",
-                            "NVFP4 lightweight weights (27.4 GB), lower VRAM and fast 6-step renders.",
+                            "NVFP4 轻量化权重（27.4 GB），显存更省，6 步极速出图。",
+                            "NVFP4 lightweight (27.4 GB), lower VRAM, fast 6-step renders.",
                           )
                         : t(
-                            "ConvRot INT8 推荐精度（45.9 GB），画质与文字细节更稳健。",
-                            "ConvRot INT8 recommended precision (45.9 GB), strongest detail & typography.",
+                            "ConvRot INT8 推荐精度（45.9 GB），画质与中英文字细节更稳健。",
+                            "ConvRot INT8 recommended (45.9 GB), strongest detail & text.",
                           )}
                     </p>
                     {!m.downloaded && !m.downloading && (
@@ -343,7 +369,10 @@ export function H3ImageLoaderBar({
                         }}
                       >
                         <Download size={13} />
-                        {t(`从 ModelScope 下载 (${bytes(m.download_bytes)})`, `Download (${bytes(m.download_bytes)})`)}
+                        {t(
+                          `从 ModelScope 下载 (${bytes(m.download_bytes)})`,
+                          `Download (${bytes(m.download_bytes)})`,
+                        )}
                       </Button>
                     )}
                   </div>
@@ -376,7 +405,7 @@ export function H3ImageLoaderBar({
                     setImpacts(null);
                   }}
                 >
-                  {t("前 2 卡（紧凑）", "First 2 GPUs (Compact)")}
+                  {t("前 2 卡（紧凑）", "First 2 GPUs")}
                 </button>
               )}
               {gpus.length >= 4 && (
@@ -394,7 +423,7 @@ export function H3ImageLoaderBar({
                     setImpacts(null);
                   }}
                 >
-                  {t("后 2 卡（紧凑 · 可与 LLM 双开）", "Last 2 GPUs (Coexist w/ LLM)")}
+                  {t("后 2 卡（可与 LLM 双开）", "Last 2 GPUs (Coexist w/ LLM)")}
                 </button>
               )}
               {gpus.length >= 4 && (
@@ -406,7 +435,7 @@ export function H3ImageLoaderBar({
                     setImpacts(null);
                   }}
                 >
-                  {t("全部 4 卡（全速 3.6s）", "All 4 GPUs (Full 3.6s)")}
+                  {t("全部 4 卡（全速 ~3.6s）", "All 4 GPUs (~3.6s)")}
                 </button>
               )}
             </div>
@@ -430,7 +459,7 @@ export function H3ImageLoaderBar({
                     <span>GPU {g.index}</span>
                     <small>
                       {g.llm_owner
-                        ? `${t("LLM", "LLM")}: ${g.llm_owner.slice(0, 14)}`
+                        ? `LLM: ${g.llm_owner.slice(0, 14)}`
                         : g.busy_external
                           ? t("外部占用", "External")
                           : t("空闲", "Free")}
@@ -444,10 +473,12 @@ export function H3ImageLoaderBar({
           {gpuUuids.length === 4 && (
             <div className="oc-h3img-toggle-row">
               <div>
-                <strong>{t("4 卡低显存打包模式（--low-vram）", "4-GPU packed low-VRAM mode")}</strong>
+                <strong>
+                  {t("4 卡低显存打包模式（--low-vram）", "4-GPU packed low-VRAM")}
+                </strong>
                 <small>
                   {t(
-                    "保持量化权重常驻，显存更宽裕（耗时约 +0.2 秒）。",
+                    "保持量化权重常驻，显存更宽裕（单图约 +0.2 秒）。",
                     "Keep quantized weights packed for extra headroom (~+0.2s).",
                   )}
                 </small>
@@ -527,7 +558,7 @@ export function H3ImageLoaderBar({
                 <Play size={14} />
               )}
               {impacts?.length
-                ? t("确认释放并加载模型", "Unload & load model")
+                ? t("确认释放并加载", "Unload & load")
                 : t("加载模型", "Load model")}
             </Button>
           </div>

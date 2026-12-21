@@ -375,7 +375,10 @@ def read_asset(identity: str, download: bool = False):
         path,
         media_type=asset["mime"],
         filename=asset["name"] if download else None,
-        headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"},
+        headers={
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -385,7 +388,10 @@ def thumbnail(identity: str):
     return FileResponse(
         path,
         media_type="image/jpeg" if asset.get("thumbnail") else asset["mime"],
-        headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"},
+        headers={
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

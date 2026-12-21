@@ -677,10 +677,14 @@ def _lifecycle(job: Job):
         job.update("loading_weights", detail="正在启动模型进程 / Starting model process", phase_progress=None)
         logfile = state_root() / "logs" / f"creative-{record['id']}.log"
         engine.archive_engine_log(logfile, current.get("job_id"))
+        proc_env = engine.runtime_env(runtime, record)
+        if is_h3_image:
+            # Allow V100 to reach full 1530 MHz SM boost clocks during 6-step diffusion bursts.
+            proc_env.pop("CUDA_DISABLE_PERF_BOOST", None)
         with logfile.open("wb") as log:
             proc = subprocess.Popen(
                 argv,
-                env=engine.runtime_env(runtime, record),
+                env=proc_env,
                 cwd=runtime.get("working_directory") or None,
                 stdout=log,
                 stderr=subprocess.STDOUT,

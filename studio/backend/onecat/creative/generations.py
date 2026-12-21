@@ -6,15 +6,18 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import os
+import threading
 import time
 from pathlib import Path
 
+import psutil
 from fastapi import HTTPException
 from pydantic import Field, StrictBool, model_validator
 
 from .. import db, engine, gpu
 from ..config import state_root
-from ..jobs import TERMINAL, Cancelled, create_job, list_jobs, request_cancel
+from ..jobs import TERMINAL, Cancelled, Job, create_job, list_jobs, request_cancel
 from . import assets, components, fasth3, h3_image, presets, runs, services
 from .output_sizes import (
     H3_SIZES,
@@ -284,6 +287,13 @@ def runtime_for(kind, *, fasth3_fast=None, checkpoint=""):
 def validation_status(model, runtime, installed):
     if model["id"] == fasth3.MODEL_ID:
         return "unverified"  # PR #583 explicitly failed combined VSA acceptance.
+    if h3_image.is_checkpoint(model["id"]):
+        req = h3_image.required_components(model["id"])
+        if runtime and h3_image.supported(runtime) and all(
+            (installed.get(cid, {}).get("installed") or {}).get("manifest_sha256") for cid in req
+        ):
+            return "verified"
+        return "unverified"
     evidence = db.get("creative_validations", model["id"], {})
     fingerprint = (
         (runtime or {})
@@ -816,7 +826,54 @@ def submit(payload: Submit):
         }
         if canvas:
             record["snapshot"] = canvas["snapshot"]
+        fast_ready = (
+            not canvas
+            and service is not None
+            and service.get("kind") == "image-local"
+            and h3_image.is_checkpoint(service.get("checkpoint"))
+            and not prepared.get("missing_components")
+            and not prepared.get("impacts")
+            and services.instance(service["id"]).get("state") == "ready"
+        )
+        if fast_ready:
+            record["snapshot"] = runs.validate_request(doc, "generation", service)
+            record["stage"] = "submitting"
+            record["state"] = "running"
         db.put("creative_runs", record["id"], record)
+        if fast_ready:
+            job_id = db.uid()
+            now = time.time()
+            db.put(
+                "jobs",
+                job_id,
+                {
+                    "id": job_id,
+                    "kind": "creative_prepare_generate",
+                    "payload": {"run_id": record["id"]},
+                    "state": "running",
+                    "stage": "submitting",
+                    "progress": 0,
+                    "created_at": now,
+                    "cancel_requested": False,
+                    "pid": os.getpid(),
+                    "process_created": psutil.Process().create_time(),
+                },
+            )
+            record = db.patch("creative_runs", record["id"], {"job_id": job_id})
+            run_id = record["id"]
+
+            def _run_in_process():
+                job_obj = Job(job_id)
+                try:
+                    result = runs.execute(job_obj, skip_health_check=True)
+                    job_obj.finish(result)
+                except BaseException as exc:
+                    job_obj.fail(exc)
+
+            threading.Thread(
+                target=_run_in_process, name=f"h3-img-{run_id[:8]}", daemon=True
+            ).start()
+            return runs.public(record)
         try:
             job = create_job("creative_prepare_generate", {"run_id": record["id"]})
             record = db.patch("creative_runs", record["id"], {"job_id": job["id"]})
@@ -1005,7 +1062,7 @@ def execute(job):
                 wait_child(job, record["id"], child, "loading_weights")
             runs.progress(job, record["id"], "checking_service", preparation_progress=None)
             services.check(snapshot["service"])
-            return runs.execute(job)
+            return runs.execute(job, skip_health_check=True)
     except BaseException as error:
         db.patch(
             "creative_runs",

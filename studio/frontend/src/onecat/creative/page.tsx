@@ -32,7 +32,8 @@ import { RunStatus } from "./status";
 import { elapsed, totalSeconds } from "./timing";
 import { aspectRatio, sizeForRatio } from "./output-sizes";
 import { CreativePrompt, OutputFields, type CreativeModel, type ModelVariant } from "./form";
-import { H3ImageLoaderBar } from "./h3-image-loader";
+import { CREATIVE_MODEL_EVENT } from "./h3-image-loader";
+import { CreationLightbox, prefetchAssetImage } from "./lightbox";
 import { CreationError } from "./error";
 import "./style.css";
 
@@ -180,6 +181,20 @@ export default function CreativePage() {
       alive.current = false;
     };
   }, []);
+  useEffect(() => {
+    const onHeaderSelect = (e: Event) => {
+      const nextId = (e as CustomEvent<string>).detail;
+      if (typeof nextId === "string" && nextId.startsWith("h3-image-")) {
+        setKind("image");
+        setImageDraft((prev) => ({
+          ...restoreDraft(prev, "image"),
+          model: nextId,
+        }));
+      }
+    };
+    window.addEventListener(CREATIVE_MODEL_EVENT, onHeaderSelect);
+    return () => window.removeEventListener(CREATIVE_MODEL_EVENT, onHeaderSelect);
+  }, [setKind, setImageDraft]);
   const hasAnyActiveRun =
     hasActiveHistory ||
     submitted.some((r) => !terminal(r.state)) ||
@@ -452,22 +467,6 @@ export default function CreativePage() {
           )}
         </p>
       </div>
-      {kind === "image" && (
-        <H3ImageLoaderBar
-          selectedModel={draft.model}
-          onSelectModel={(nextModel) => {
-            const found = models.find((m) => m.id === nextModel);
-            const sizes = found?.variants?.[partition]?.sizes || found?.sizes || [];
-            const size = sizes.some(([w, h]) => w === draft.width && h === draft.height)
-              ? [draft.width, draft.height]
-              : sizes[0];
-            update({
-              model: nextModel,
-              ...(size ? { width: size[0], height: size[1] } : {}),
-            });
-          }}
-        />
-      )}
       <form
         className="oc-generation-composer"
         onSubmit={(event) => {
@@ -697,7 +696,7 @@ export default function CreativePage() {
           )}
         </div>
         {model && !supportedSize && <p role="alert" className="oc-generation-reference-note">{t("请选择当前工作流支持的分辨率。", "Choose a resolution supported by this workflow.")}</p>}
-        {variant && (
+        {variant && !draft.model.startsWith("h3-image-") && (
           <details className="oc-generation-model-files">
             <summary>{t("模型文件与工作流", "Model files and workflow")}</summary>
             <p>{t(variant.name, variant.name_en)} · {variant.denoise_steps == null ? t("跟随模型工作流", "Model workflow defaults") : `${variant.denoise_steps} ${t("步", "steps")}`}</p>
@@ -764,6 +763,14 @@ export default function CreativePage() {
               className="oc-generation-card"
               key={run.id}
               data-run-id={run.id}
+              onMouseEnter={() => {
+                const first = run.assets[0];
+                if (first?.kind === "image") prefetchAssetImage(first.url);
+              }}
+              onFocus={() => {
+                const first = run.assets[0];
+                if (first?.kind === "image") prefetchAssetImage(first.url);
+              }}
             >
               {run.assets.length ? (
                 <div className="oc-generation-media">
@@ -782,6 +789,7 @@ export default function CreativePage() {
                         src={asset.thumbnail_url || asset.url}
                         alt={run.prompt}
                         loading="lazy"
+                        decoding="async"
                       /></button>
                     ),
                   )}
@@ -805,10 +813,19 @@ export default function CreativePage() {
                       : ""}
                   </button>
                 </div>
-                <button className="oc-generation-duration" onClick={() => setDetail(run)} title={t("包含等待、加载模型、生成和保存", "Includes waiting, model loading, generation and saving")}>
+                <button className="oc-generation-duration" onClick={() => setDetail(run)} title={t("点击查看详细耗时拆分与原图", "View detailed timing breakdown and full image")}>
                   <Clock3 size={13} />
-                  {terminal(run.state) ? t("总耗时", "Total time") : t("已用时间", "Elapsed")}
-                  <span>{elapsed(totalSeconds(run, now))}</span>
+                  {terminal(run.state) && run.timing?.generation_source === "native" && run.timing.generation_seconds != null ? (
+                    <>
+                      {t("推理", "Render")}
+                      <span>{run.timing.generation_seconds.toFixed(1)} s</span>
+                    </>
+                  ) : (
+                    <>
+                      {terminal(run.state) ? t("总耗时", "Total time") : t("已用时间", "Elapsed")}
+                      <span>{elapsed(totalSeconds(run, now))}</span>
+                    </>
+                  )}
                 </button>
                 {(run.intent as Partial<Draft> | undefined)?.fast && <span className="oc-generation-fast-result">Fast · VSA · {t("实验性", "Experimental")}</span>}
                 <div className="oc-generation-card-actions">
@@ -910,60 +927,16 @@ export default function CreativePage() {
           </Button>
         </div>
       </Modal>
-      <Modal
-        open={!!detail}
-        onOpenChange={(open) => {
-          if (!open) setDetail(null);
-        }}
-        title={t("作品详情", "Creation details")}
-      >
-        {liveDetail && (
-          <>
-            {liveDetail.assets.map((asset) =>
-              asset.kind === "video" ? (
-                <video key={asset.id} controls playsInline src={asset.url} />
-              ) : (
-                <img
-                  key={asset.id}
-                  style={{ maxHeight: "55vh", objectFit: "contain" }}
-                  src={asset.url}
-                  alt={liveDetail.prompt}
-                />
-              ),
-            )}
-            <p>{liveDetail.prompt}</p>
-            <RunStatus run={liveDetail} now={now} />
-            <dl className="oc-generation-details">
-              <dt>{t("总耗时", "Total time")}</dt>
-              <dd>{elapsed(totalSeconds(liveDetail, now))}</dd>
-              <dt>{t("等待与准备", "Waiting and preparation")}</dt>
-              <dd>{elapsed(liveDetail.timing?.preparation_seconds)}</dd>
-              <dt>{liveDetail.timing?.generation_source === "native" ? t("模型生成耗时", "Native generation time") : t("生成与保存", "Generation and saving")}</dt>
-              <dd>{elapsed(liveDetail.timing?.generation_seconds)}</dd>
-              <dt>{t("任务 ID", "Task ID")}</dt>
-              <dd>{liveDetail.id}</dd>
-              <dt>{t("模型", "Model")}</dt>
-              <dd>{liveDetail.model}</dd>
-              <dt>{t("实际规格", "Actual output")}</dt>
-              <dd>
-                {liveDetail.assets
-                  .map(
-                    (a) =>
-                      `${a.width} × ${a.height}${a.duration ? ` · ${a.duration.toFixed(3)} s` : ""}`,
-                  )
-                  .join(", ") || "—"}
-              </dd>
-              <dt>Seed</dt>
-              <dd>{liveDetail.parameters.seed}</dd>
-            </dl>
-            <CreationError
-              error={
-                liveDetail.state === "failed" ? liveDetail.error : undefined
-              }
-            />
-          </>
-        )}
-      </Modal>
+      <CreationLightbox
+        run={liveDetail}
+        records={records}
+        now={now}
+        onClose={() => setDetail(null)}
+        onSelect={(next) => setDetail(next)}
+        onReuse={(target, vary) => reuse(target, vary)}
+        onAsFirstFrame={(asset) => asFirstFrame(asset)}
+        onToCanvas={(target) => toCanvas(target)}
+      />
     </section>
   );
 }

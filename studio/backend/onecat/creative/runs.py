@@ -488,7 +488,7 @@ def track_native(job, run, http, meter, prefix, identity, mime, filename):
             native_updated_at=data.get("updated_at"),
             telemetry=meter.sample(),
         )
-        time.sleep(1)
+        time.sleep(0.15 if prefix == "/v1/images/jobs" else 1)
     progress(job, run["id"], "saving", telemetry=meter.sample())
     with http.stream("GET", endpoint + "/content") as response:
         return [capture_response(response, run["id"], mime, filename)]
@@ -549,7 +549,7 @@ def image(job: Job, run: dict, http: httpx.Client) -> list[dict]:
         path.unlink(missing_ok=True)
 
 
-def execute(job: Job):
+def execute(job: Job, *, skip_health_check: bool = False):
     run = require("creative_runs", job.payload["run_id"])
     if run["state"] == "completed":
         return {"run_id": run["id"]}
@@ -574,11 +574,12 @@ def execute(job: Job):
                     except BlockingIOError:
                         pass
                 progress(job, run["id"], "queued")
-                time.sleep(0.5)
+                time.sleep(0.2)
             # Refuse an edited service so queued tasks keep their original configuration.
             if require("creative_services", service["id"]) != service:
                 raise ValueError("Service configuration changed while this task was queued")
-            services.check(service)
+            if not skip_health_check:
+                services.check(service)
             meter = Meter(service.get("gpu_uuids", []))
             db.patch(
                 "creative_runs",
