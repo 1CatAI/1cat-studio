@@ -53,27 +53,47 @@ def endpoint(value: str) -> str:
 
 
 def runtime_support(runtime: dict, kind: str = "h3-local") -> bool:
-    source = Path(runtime.get("capabilities", {}).get("source_path", ""))
+    from . import h3_image
+
+    if kind == "image-local" and h3_image.supported(runtime):
+        return True
+    raw_source = str(runtime.get("capabilities", {}).get("source_path") or "").strip()
+    if not raw_source:
+        return False
+    source = Path(raw_source)
     if source.name == "__init__.py":
         source = source.parent
-    if kind == "image-local":
-        return bool(runtime.get("validated") and (source / "image" / "server.py").is_file()
-                    and (source / "model_executor" / "models" / "z_image" / "pipeline.py").is_file())
-    return (
-        runtime.get("validated", False)
-        and (source / "video" / "server.py").is_file()
-        and (source / "video" / "protocol.py").is_file()
-    )
+    try:
+        if kind == "image-local":
+            return bool(
+                runtime.get("validated")
+                and (source / "image" / "server.py").is_file()
+                and (source / "model_executor" / "models" / "z_image" / "pipeline.py").is_file()
+            )
+        return (
+            runtime.get("validated", False)
+            and (source / "video" / "server.py").is_file()
+            and (source / "video" / "protocol.py").is_file()
+        )
+    except OSError:
+        return False
 
 
 def local_paths(record: dict):
+    from . import h3_image
+
     root = Path(record["model"]).expanduser().resolve()
     if not root.is_dir():
         raise ValueError(
             "Download or import the local H3 model first; remote model IDs are not accepted"
         )
     if record["kind"] == "image-local":
-        if record.get("checkpoint") not in {"z-image-turbo", "z-image"}:
+        checkpoint = record.get("checkpoint", "")
+        if h3_image.is_checkpoint(checkpoint):
+            h3_image.validate_root(root, checkpoint)
+            record["model"] = str(root)
+            return
+        if checkpoint not in {"z-image-turbo", "z-image"}:
             raise ValueError("Choose a supported native image checkpoint")
         for folder in ("transformer", "text_encoder", "tokenizer", "vae", "scheduler"):
             if not (root / folder).is_dir():
@@ -134,13 +154,26 @@ def save(value: Service) -> dict:
         ):
             raise ValueError("This service has pending creative tasks")
     if value.kind in {"h3-local", "image-local"}:
+        from . import h3_image
+
         runtime = require("runtimes", value.runtime_id)
-        if not runtime_support(runtime, record["kind"]):
+        if value.kind == "image-local" and h3_image.is_checkpoint(value.checkpoint):
+            if not h3_image.supported(runtime):
+                raise ValueError(
+                    "Import a 1CatRT runtime with native MiniMax-H3-Image support in Setup."
+                )
+        elif not runtime_support(runtime, record["kind"]):
             raise ValueError(
-                "Import a development runtime with the native H3 media API in Setup."
+                "Import a runtime with the required native media API in Setup."
             )
-        if value.kind == "image-local" and len(value.gpu_uuids) != 1:
-            raise ValueError("Native Z-Image requires exactly one GPU")
+        if value.kind == "image-local":
+            if h3_image.is_checkpoint(value.checkpoint):
+                if len(value.gpu_uuids) not in {2, 4}:
+                    raise ValueError(
+                        "MiniMax-H3-Image requires 2 GPUs (compact mode) or 4 GPUs (full speed)"
+                    )
+            elif len(value.gpu_uuids) != 1:
+                raise ValueError("Native Z-Image requires exactly one GPU")
         if not value.gpu_uuids or len(value.gpu_uuids) != len(set(value.gpu_uuids)):
             raise ValueError("Select an explicit set of GPUs")
         known = {g["uuid"] for g in gpu.snapshot()["gpus"]}
@@ -540,14 +573,22 @@ def _lifecycle(job: Job):
             raise ServiceBusy(
                 "An owned service is still starting or stopping; inspect its existing task"
             )
+        from . import h3_image
+
         runtime = require("runtimes", record["runtime_id"])
-        if not runtime_support(runtime, record["kind"]):
-            raise ValueError("The runtime no longer provides the H3 media API")
+        is_h3_image = record["kind"] == "image-local" and h3_image.is_checkpoint(
+            record.get("checkpoint")
+        )
+        if is_h3_image:
+            if not h3_image.supported(runtime):
+                raise ValueError("The runtime no longer provides native MiniMax-H3-Image support")
+        elif not runtime_support(runtime, record["kind"]):
+            raise ValueError("The runtime no longer provides the required native media API")
         from .fasth3 import is_service, supported
 
         if is_service(record) and not supported(runtime, record["attention_backend"] == "FASTVIDEO_VSA"):
             raise ValueError("The runtime no longer provides the required FastH3 kernels")
-        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        if record["kind"] == "h3-local" and (not shutil.which("ffmpeg") or not shutil.which("ffprobe")):
             raise ValueError("H3 needs FFmpeg and FFprobe on the server before loading")
         local_paths(record)
         if job.payload.get("generation_run_id"):
@@ -561,11 +602,20 @@ def _lifecycle(job: Job):
                 "所选 GPU 被外部程序占用，请释放后重试 / Selected GPUs are in use by an external program; release them first."
             )
         release_overlapping(job, record["gpu_uuids"], keep=record["id"])
-        text = engine.private_state()
-        if set(record["gpu_uuids"]).intersection((text.get("profile") or {}).get("gpu_uuids", [])):
+        overlapping_llms = engine.overlapping_instances(record["gpu_uuids"])
+        if overlapping_llms:
             job.update("releasing_model", detail="释放文本模型 / Unloading text model")
             with engine.text_maintenance(job):
-                engine.stop(job)
+                for inst in overlapping_llms:
+                    engine.stop(job, instance_id=engine.instance_id_of(inst))
+        else:
+            text = engine.private_state()
+            if text.get("pid") and set(record["gpu_uuids"]).intersection(
+                (text.get("profile") or {}).get("gpu_uuids", [])
+            ):
+                job.update("releasing_model", detail="释放文本模型 / Unloading text model")
+                with engine.text_maintenance(job):
+                    engine.stop(job)
         job.check_cancelled()
         from ..gpu_control import ensure_saved
 
@@ -575,38 +625,55 @@ def _lifecycle(job: Job):
             port = sock.getsockname()[1]
         output = state_root() / "jobs" / "creative-output" / record["id"]
         output.mkdir(parents=True, exist_ok=True)
-        argv = [
-            runtime["python_path"],
-            "-m",
-            "vllm.entrypoints.cli.video",
-            "video",
-            "serve",
-            "--model",
-            record["model"],
-            "--partition",
-            record["partition"],
-            "--tensor-parallel-size",
-            str(len(devices)),
-            "--attention-backend",
-            record["attention_backend"],
-            "--output-dir",
-            str(output),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ]
-        if record["kind"] == "image-local":
-            argv = [runtime["python_path"], "-m", "vllm.entrypoints.cli.image", "image",
-                    "--model", record["model"], "--checkpoint", record["checkpoint"],
-                    "--output-dir", str(output), "--host", "127.0.0.1", "--port", str(port)]
-        for key in ("transformer_path", "lora_path"):
-            if record.get(key):
-                argv += ["--" + key.replace("_", "-"), record[key]]
-        from .fastpath import launch_options
+        fast_options: list[str] = []
+        if is_h3_image:
+            argv = h3_image.build_argv(runtime, record, output, port, len(devices))
+        elif record["kind"] == "image-local":
+            argv = [
+                runtime["python_path"],
+                "-m",
+                "vllm.entrypoints.cli.image",
+                "image",
+                "--model",
+                record["model"],
+                "--checkpoint",
+                record["checkpoint"],
+                "--output-dir",
+                str(output),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ]
+        else:
+            argv = [
+                runtime["python_path"],
+                "-m",
+                "vllm.entrypoints.cli.video",
+                "video",
+                "serve",
+                "--model",
+                record["model"],
+                "--partition",
+                record["partition"],
+                "--tensor-parallel-size",
+                str(len(devices)),
+                "--attention-backend",
+                record["attention_backend"],
+                "--output-dir",
+                str(output),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ]
+            for key in ("transformer_path", "lora_path"):
+                if record.get(key):
+                    argv += ["--" + key.replace("_", "-"), record[key]]
+            from .fastpath import launch_options
 
-        fast_options = launch_options(runtime, record, devices)
-        argv.extend(fast_options)
+            fast_options = launch_options(runtime, record, devices)
+            argv.extend(fast_options)
         job.update("loading_weights", detail="正在启动模型进程 / Starting model process", phase_progress=None)
         logfile = state_root() / "logs" / f"creative-{record['id']}.log"
         engine.archive_engine_log(logfile, current.get("job_id"))

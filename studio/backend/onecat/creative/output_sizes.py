@@ -119,12 +119,14 @@ def h3_sizes(model, partition, base=False):
 
 def service_sizes(service):
     """Canvas services keep their actual loaded adapter, unlike auto preparation."""
-    from . import components
+    from . import components, h3_image
     from .fasth3 import SIZES, is_service
 
     if is_service(service):
         return SIZES
     if service["kind"] == "image-local":
+        if h3_image.is_checkpoint(service.get("checkpoint")):
+            return h3_image.H3_IMAGE_SIZES
         return IMAGE_SIZES
     filename = Path(service.get("lora_path") or "").name
     for item in components.catalog():

@@ -374,13 +374,16 @@ def native_image(job: Job, run: dict, http: httpx.Client, meter: Meter) -> list[
     if not identity:
         job.check_cancelled()
         progress(job, run["id"], "submitting")
+        body = {
+            "model": snap["service"]["checkpoint"],
+            "prompt": snap["prompt"],
+            **{k: snap["parameters"][k] for k in ("width", "height", "seed")},
+        }
+        if snap["parameters"].get("min_generation_area") is not None:
+            body["min_generation_area"] = snap["parameters"]["min_generation_area"]
         response = http.post(
             "/v1/images/jobs",
-            json={
-                "model": snap["service"]["checkpoint"],
-                "prompt": snap["prompt"],
-                **{k: snap["parameters"][k] for k in ("width", "height", "seed")},
-            },
+            json=body,
             headers={"Idempotency-Key": run["id"]},
         )
         response.raise_for_status()
@@ -598,12 +601,15 @@ def execute(job: Job):
             # Remove only this managed service's finished staging output, after
             # the permanent Studio asset and completed run have been committed.
             latest = require("creative_runs", run["id"])
-            if service["kind"] == "h3-local" and latest.get("upstream_id"):
+            if service["kind"] in {"h3-local", "image-local"} and latest.get("upstream_id"):
+                endpoint = (
+                    "/v1/images/jobs/" if service["kind"] == "image-local" else "/v1/videos/"
+                ) + safe_video_id(latest["upstream_id"])
                 with (
                     contextlib.suppress(httpx.HTTPError, ValueError),
                     services.client(service) as http,
                 ):
-                    http.delete("/v1/videos/" + safe_video_id(latest["upstream_id"]))
+                    http.delete(endpoint)
             return {"run_id": run["id"], "assets": [a["id"] for a in output]}
     except BaseException as error:
         db.patch(

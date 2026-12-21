@@ -32,6 +32,7 @@ import { RunStatus } from "./status";
 import { elapsed, totalSeconds } from "./timing";
 import { aspectRatio, sizeForRatio } from "./output-sizes";
 import { CreativePrompt, OutputFields, type CreativeModel, type ModelVariant } from "./form";
+import { H3ImageLoaderBar } from "./h3-image-loader";
 import { CreationError } from "./error";
 import "./style.css";
 
@@ -48,6 +49,7 @@ type Draft = {
   height: number;
   num_frames: number;
   seed: number;
+  min_generation_area: number;
   references: Ref[];
   fast: boolean;
 };
@@ -59,12 +61,13 @@ type Prepared = {
 };
 type Pending = { prepared: Prepared; requestKey: string };
 const initial = (kind: Kind): Draft => ({
-  model: kind === "video" ? "h3-fasth3" : "z-image-turbo",
+  model: kind === "video" ? "h3-fasth3" : "h3-image-int8",
   prompt: "",
   width: kind === "video" ? 1280 : 1024,
   height: kind === "video" ? 736 : 1024,
   num_frames: kind === "video" ? 120 : 107,
   seed: 42,
+  min_generation_area: 4194304,
   references: [],
   fast: false,
 });
@@ -77,6 +80,9 @@ const intent = (draft: Draft) => ({
   height: draft.height,
   num_frames: draft.num_frames,
   seed: draft.seed,
+  ...(draft.model.startsWith("h3-image-")
+    ? { min_generation_area: draft.min_generation_area }
+    : {}),
   fast: draft.fast === true,
   references: draft.references.map(({ asset_id, role }) => ({
     asset_id,
@@ -97,6 +103,7 @@ function restoreDraft(raw: unknown, kind: Kind): Draft {
     height: number(value.height, fallback.height),
     num_frames: number(value.num_frames, 107),
     seed: number(value.seed, 42),
+    min_generation_area: number(value.min_generation_area, 4194304),
     fast: kind === "video" && value.fast === true,
     references:
       kind === "video" && Array.isArray(value.references)
@@ -445,6 +452,22 @@ export default function CreativePage() {
           )}
         </p>
       </div>
+      {kind === "image" && (
+        <H3ImageLoaderBar
+          selectedModel={draft.model}
+          onSelectModel={(nextModel) => {
+            const found = models.find((m) => m.id === nextModel);
+            const sizes = found?.variants?.[partition]?.sizes || found?.sizes || [];
+            const size = sizes.some(([w, h]) => w === draft.width && h === draft.height)
+              ? [draft.width, draft.height]
+              : sizes[0];
+            update({
+              model: nextModel,
+              ...(size ? { width: size[0], height: size[1] } : {}),
+            });
+          }}
+        />
+      )}
       <form
         className="oc-generation-composer"
         onSubmit={(event) => {
@@ -586,6 +609,43 @@ export default function CreativePage() {
             legacySizes={outputSizes}
             loading={!catalog}
           />
+          {kind === "image" && draft.model.startsWith("h3-image-") && (
+            <>
+              <label>
+                <span>{t("生成画质", "Render tier")}</span>
+                <select
+                  aria-label={t("生成画质", "Render tier")}
+                  value={draft.min_generation_area}
+                  onChange={(e) => update({ min_generation_area: Number(e.target.value) })}
+                >
+                  <option value={4194304}>{t("2K 精绘（推荐）", "2K High Detail")}</option>
+                  <option value={1048576}>{t("1K 极速预览", "1K Fast Preview")}</option>
+                </select>
+              </label>
+              <label className="oc-generation-seed">
+                <span>{t("随机种子", "Seed")}</span>
+                <div className="oc-generation-seed-row">
+                  <input
+                    type="number"
+                    min={0}
+                    max={2147483647}
+                    value={draft.seed}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      if (Number.isFinite(n) && n >= 0 && n <= 2147483647) update({ seed: Math.floor(n) });
+                    }}
+                  />
+                  <button
+                    type="button"
+                    title={t("随机种子", "Randomize seed")}
+                    onClick={() => update({ seed: newSeed() })}
+                  >
+                    <RefreshCw size={13} />
+                  </button>
+                </div>
+              </label>
+            </>
+          )}
           {kind === "video" && (
             <div className="oc-generation-fast">
               <label htmlFor="creative-fast">{t("Fast · 实验性", "Fast · Experimental")}</label>
