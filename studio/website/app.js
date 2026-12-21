@@ -1,18 +1,18 @@
 (() => {
   const FALLBACK_RELEASE = {
-    version: "1.0.1-add0c2d9c9",
-    deb_version: "1.0.1+1797782083.add0c2d9c9",
-    display_name: "1Cat Studio 1.0.1",
-    headline: "修复 1.0.0 启动模型 NameError 漏导入 · 修复异常挂载盘扫描报错 · 完整支持 1CatRT 2.0.0 纯 Rust 引擎",
-    url: "/releases/onecat-studio_1.0.1+1797782083.add0c2d9c9_amd64.deb",
-    mirrors: ["http://156.226.174.161:8089/onecat/studio/onecat-studio_1.0.1+1797782083.add0c2d9c9_amd64.deb"],
-    sha256: "561b9694dbfb090226cd27b9d89a8bcf418d32c9ba676442780e56d157aa5f10",
-    size: 163631612,
-    release_date: "2026-12-20T16:00:00Z",
+    version: "1.0.2-8cc5336a12",
+    deb_version: "1.0.2+1797843643.8cc5336a12",
+    display_name: "1Cat Studio 1.0.2",
+    headline: "修复 Qwen3.8-Flash-Next / 27B 旧预设参数校验冲突 · 自动迁移历史配置 · 配套 1CatRT 2.0.1",
+    url: "/releases/onecat-studio_1.0.2+1797843643.8cc5336a12_amd64.deb",
+    mirrors: ["http://156.226.174.161:8089/onecat/studio/onecat-studio_1.0.2+1797843643.8cc5336a12_amd64.deb"],
+    sha256: "9041e9bd53ac384836c04f8966bf8c8c3bc37abb8b030c1549be32d76ad2bf04",
+    size: 163670454,
+    release_date: "2026-12-21T09:05:00Z",
     runtime: {
-      name: "1CatRT 2.0.0",
-      version: "2.0.0",
-      notes: "1CatRT 2.0.0 纯 Rust + SM70 原生推理引擎（升级 Studio 1.0.0 后通过香港/德国双源一键安装，含完整版与精简版）"
+      name: "1CatRT 2.0.1",
+      version: "2.0.1",
+      notes: "1CatRT 2.0.1 纯 Rust + SM70 原生推理引擎（通过香港/德国双源一键安装，含完整版与精简版）"
     },
     highlights: [
       {
@@ -173,7 +173,7 @@
   };
 
   let activeRelease = FALLBACK_RELEASE;
-  let activeDebFilename = "onecat-studio_1.0.1+1797782083.add0c2d9c9_amd64.deb";
+  let activeDebFilename = "onecat-studio_1.0.2+1797843643.8cc5336a12_amd64.deb";
   let activeDebHref = "/releases/" + activeDebFilename;
   let activeShowcase = SHOWCASE_ITEMS[0];
   let showcaseDark = true;
@@ -202,7 +202,7 @@
   }
 
   function shortVersion(ver) {
-    if (!ver) return "v1.0.1";
+    if (!ver) return "v1.0.2";
     const core = String(ver).split("-")[0].split("+")[0];
     return core.startsWith("v") ? core : "v" + core;
   }
