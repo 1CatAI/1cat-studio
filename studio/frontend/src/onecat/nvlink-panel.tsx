@@ -1,9 +1,28 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
-import { useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, ChevronDown, Network } from "lucide-react";
+import { useId, useState } from "react";
+import {
+  Activity,
+  ArrowDownLeft,
+  ArrowUpRight,
+  CheckCircle2,
+  ChevronDown,
+  Database,
+  Flame,
+  Network,
+  Zap,
+} from "lucide-react";
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import { useQuery } from "./api";
-import { useText } from "./common";
-import { useInterfaceMotion } from "./motion";
+import { bytes, useText } from "./common";
+import { SpringNumber, useInterfaceMotion } from "./motion";
 
 export type NVLinkGpu = {
   index: number;
@@ -14,12 +33,20 @@ export type NVLinkGpu = {
   tx_gbps: number;
   rx_gbps: number;
   max_link_gbps: number;
+  power_w?: number | null;
+  utilization?: number | null;
+  temperature_c?: number | null;
+  memory_pct?: number | null;
+  pcie_tx_mbps?: number | null;
+  pcie_rx_mbps?: number | null;
 };
 
 export type NVLinkLane = {
   gpu: number;
   link: number;
   peer_gpu: number | null;
+  remote_link?: number | null;
+  errors?: number;
   tx_gbps: number;
   rx_gbps: number;
   speed_gbps: number;
@@ -39,7 +66,17 @@ export type NVLinkPair = {
   rx_gbps: number;
   total_gbps: number;
   utilization_pct: number;
+  cumulative_bytes?: number;
+  errors?: number;
   lanes: NVLinkLane[];
+};
+
+export type NVLinkPoint = {
+  t: number;
+  tx_gbps: number;
+  rx_gbps: number;
+  total_gbps: number;
+  ops_per_sec?: number;
 };
 
 export type NVLinkSnapshot = {
@@ -47,6 +84,9 @@ export type NVLinkSnapshot = {
   reason?: string | null;
   error?: string | null;
   timestamp?: number;
+  telemetry_mode?: "hardware_nvml" | "engine_live" | "topology_only";
+  telemetry_source?: string | null;
+  hardware_counters_supported?: boolean;
   topology_kind?: "nvswitch" | "mesh" | "p2p" | "pcie";
   link_version?: string;
   per_lane_gbps?: number;
@@ -55,15 +95,42 @@ export type NVLinkSnapshot = {
   total_tx_gbps?: number;
   total_rx_gbps?: number;
   total_gbps?: number;
+  peak_gbps?: number;
+  session_bytes?: number;
+  ops_per_sec?: number | null;
   max_aggregate_gbps?: number;
   gpus: NVLinkGpu[];
   pairs: NVLinkPair[];
+  history?: NVLinkPoint[];
 };
 
+const RATE_ONE_DEC = { minimumFractionDigits: 1, maximumFractionDigits: 1 } as const;
+const RATE_TWO_DEC = { minimumFractionDigits: 2, maximumFractionDigits: 2 } as const;
+const SCOPE_TOOLTIP_STYLE = {
+  background: "rgba(13, 16, 23, 0.94)",
+  border: "1px solid rgba(56, 189, 248, 0.25)",
+  borderRadius: 12,
+  color: "#f8fafc",
+  fontSize: 12,
+  boxShadow: "0 12px 32px rgba(0,0,0,0.5)",
+} as const;
+const SCOPE_AXIS_TICK = { fontSize: 10, fill: "#94a3b8" } as const;
+
 function fmtRate(gbps: number): string {
-  if (!Number.isFinite(gbps) || gbps < 0.005) return "0.00 GB/s";
+  if (!Number.isFinite(gbps) || gbps < 0.0005) return "0.00 GB/s";
+  if (gbps < 1.0) {
+    const mbps = gbps * 1000;
+    return mbps >= 100 ? `${Math.round(mbps)} MB/s` : `${mbps.toFixed(1)} MB/s`;
+  }
   if (gbps >= 100) return `${gbps.toFixed(1)} GB/s`;
   return `${gbps.toFixed(2)} GB/s`;
+}
+
+function fmtShortRate(gbps: number): string {
+  if (!Number.isFinite(gbps) || gbps < 0.0005) return "0";
+  if (gbps < 1.0) return `${Math.round(gbps * 1000)}M`;
+  if (gbps >= 100) return `${gbps.toFixed(0)}G`;
+  return `${gbps.toFixed(1)}G`;
 }
 
 function shortGpuName(name: string): string {
@@ -72,7 +139,7 @@ function shortGpuName(name: string): string {
     .replace(/^Tesla\s+/i, "")
     .replace(/-SXM2-32GB/i, " SXM2")
     .replace(/-SXM4-80GB/i, " SXM4")
-    .slice(0, 22);
+    .slice(0, 18);
 }
 
 type NodePos = { x: number; y: number };
@@ -83,8 +150,8 @@ function layoutNodes(gpus: NVLinkGpu[], hasSwitch: boolean): {
   width: number;
   height: number;
 } {
-  const width = 640;
-  const height = 276;
+  const width = 620;
+  const height = 340;
   const nodes: Record<number, NodePos> = {};
   const count = gpus.length;
 
@@ -95,36 +162,34 @@ function layoutNodes(gpus: NVLinkGpu[], hasSwitch: boolean): {
     gpus.forEach((g, i) => {
       if (i < topCount) {
         const step = width / (topCount + 1);
-        nodes[g.index] = { x: step * (i + 1), y: 46 };
+        nodes[g.index] = { x: step * (i + 1), y: 56 };
       } else {
         const j = i - topCount;
         const step = width / (botCount + 1);
-        nodes[g.index] = { x: step * (j + 1), y: height - 46 };
+        nodes[g.index] = { x: step * (j + 1), y: height - 56 };
       }
     });
     return { nodes, switchPos, width, height };
   }
 
   if (count === 2) {
-    nodes[gpus[0].index] = { x: 155, y: height / 2 };
-    nodes[gpus[1].index] = { x: width - 155, y: height / 2 };
+    nodes[gpus[0].index] = { x: 140, y: height / 2 };
+    nodes[gpus[1].index] = { x: width - 140, y: height / 2 };
     return { nodes, width, height };
   }
 
   if (count === 4) {
-    // 2x2 symmetric grid with generous room for all 6 mesh edges & rate pills.
-    nodes[gpus[0].index] = { x: 148, y: 58 };
-    nodes[gpus[1].index] = { x: width - 148, y: 58 };
-    nodes[gpus[2].index] = { x: 148, y: height - 58 };
-    nodes[gpus[3].index] = { x: width - 148, y: height - 58 };
+    nodes[gpus[0].index] = { x: 122, y: 68 };
+    nodes[gpus[1].index] = { x: width - 122, y: 68 };
+    nodes[gpus[2].index] = { x: 122, y: height - 68 };
+    nodes[gpus[3].index] = { x: width - 122, y: height - 68 };
     return { nodes, width, height };
   }
 
-  // Fallback circular layout for 3, 6, 8+ direct-mesh GPUs.
   const cx = width / 2;
   const cy = height / 2;
-  const rx = Math.min(230, width * 0.37);
-  const ry = Math.min(96, height * 0.36);
+  const rx = Math.min(220, width * 0.36);
+  const ry = Math.min(120, height * 0.36);
   gpus.forEach((g, i) => {
     const angle = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(1, count);
     nodes[g.index] = {
@@ -135,22 +200,36 @@ function layoutNodes(gpus: NVLinkGpu[], hasSwitch: boolean): {
   return { nodes, width, height };
 }
 
-function edgeColor(utilPct: number, active: boolean): string {
-  if (!active) return "rgba(148, 163, 184, 0.25)";
-  if (utilPct >= 60) return "#ff6b42";
-  if (utilPct >= 20) return "#38bdf8";
-  if (utilPct >= 0.5) return "#32d74b";
-  return "rgba(50, 215, 75, 0.55)";
+function heatStroke(gbps: number, utilPct: number, dir: "tx" | "rx"): string {
+  if (gbps < 0.002) {
+    return dir === "tx" ? "rgba(56, 189, 248, 0.28)" : "rgba(255, 107, 66, 0.22)";
+  }
+  if (utilPct >= 55) return "#fbbf24";
+  return dir === "tx" ? "#38bdf8" : "#ff6b42";
+}
+
+function pulseDuration(gbps: number): number {
+  if (gbps < 0.002) return 3.6;
+  const scaled = 1.95 / (1 + Math.log10(1 + gbps * 3.5));
+  return Math.max(0.32, Math.min(1.85, Number(scaled.toFixed(2))));
+}
+
+function photonCount(gbps: number): number {
+  if (gbps < 0.002) return 1;
+  if (gbps >= 20) return 5;
+  if (gbps >= 5) return 4;
+  if (gbps >= 0.5) return 3;
+  return 2;
 }
 
 export function NVLinkPanel() {
   const t = useText();
+  const uid = useId().replace(/:/g, "");
   const { enabled: motionEnabled } = useInterfaceMotion();
-  const { data } = useQuery<NVLinkSnapshot>("/api/gpu/nvlink", 1500);
+  const { data } = useQuery<NVLinkSnapshot>("/api/gpu/nvlink", 1000);
   const [focusGpu, setFocusGpu] = useState<number | null>(null);
   const [expandedPair, setExpandedPair] = useState<string | null>(null);
 
-  // Loading placeholder: stay unobtrusive until first probe returns.
   if (!data) {
     return (
       <section className="perf-nvlink perf-nvlink-unavailable" aria-label={t("NVLink 实时互联", "NVLink interconnect")}>
@@ -162,7 +241,6 @@ export function NVLinkPanel() {
     );
   }
 
-  // PCIe-only or no NVLink hardware: clearly display "不可用".
   if (!data.available) {
     return (
       <section className="perf-nvlink perf-nvlink-unavailable" aria-label={t("NVLink 实时互联", "NVLink interconnect")}>
@@ -189,6 +267,16 @@ export function NVLinkPanel() {
   const hasSwitch = data.topology_kind === "nvswitch";
   const { nodes, switchPos, width, height } = layoutNodes(displayGpus, hasSwitch);
 
+  const totalRate = data.total_gbps || 0;
+  const totalTx = data.total_tx_gbps || 0;
+  const totalRx = data.total_rx_gbps || 0;
+  const peakRate = data.peak_gbps || 0;
+  const sessionBytes = data.session_bytes || 0;
+  const maxAgg = data.max_aggregate_gbps || 1;
+  const heatRatio = Math.min(1, totalRate / Math.max(12, maxAgg * 0.35));
+  const isFlowing = totalRate >= 0.005;
+  const isSubGb = totalRate > 0 && totalRate < 1.0;
+
   const topoLabel =
     data.topology_kind === "nvswitch"
       ? t("NVSwitch 交换矩阵", "NVSwitch fabric")
@@ -196,275 +284,634 @@ export function NVLinkPanel() {
         ? t(`${displayGpus.length} 卡全互联 Mesh`, `${displayGpus.length}-GPU Full Mesh`)
         : t("点对点直连", "Peer-to-Peer");
 
+  const sourceBadge =
+    data.telemetry_mode === "hardware_nvml"
+      ? t("硬件 NVML 直采", "Hardware NVML")
+      : data.telemetry_mode === "engine_live"
+        ? t("1CatRT 引擎直采", "1CatRT Engine Live")
+        : t("物理拓扑就绪", "Topology Ready");
+
   const visiblePairs =
     focusGpu == null
       ? data.pairs
       : data.pairs.filter((p) => p.a === focusGpu || p.b === focusGpu);
 
+  const historyPoints = (data.history || []).map((p) => ({
+    t: p.t,
+    tx: p.tx_gbps,
+    rx: p.rx_gbps,
+    total: p.total_gbps,
+  }));
+
+  const glowCyanId = `nv-glow-c-${uid}`;
+  const glowCoralId = `nv-glow-o-${uid}`;
+  const gridPatId = `nv-grid-${uid}`;
+  const chipGradId = `nv-chip-${uid}`;
+  const scopeTxId = `nv-scope-tx-${uid}`;
+  const scopeRxId = `nv-scope-rx-${uid}`;
+
   return (
-    <section className="perf-nvlink perf-nvlink-live" aria-label={t("NVLink 实时互联", "Live NVLink topology")}>
+    <section
+      className={`perf-nvlink perf-nvlink-live${isFlowing ? " is-flowing" : ""}`}
+      style={{ "--nvlink-heat": heatRatio.toFixed(3) } as React.CSSProperties}
+      aria-label={t("NVLink 实时互联", "Live NVLink topology")}
+    >
       <header className="perf-nvlink-head">
         <div className="perf-nvlink-title-group">
-          <h2><Network size={18} />{t("NVLink 实时互联", "Live NVLink interconnect")}</h2>
+          <h2>
+            <Network size={18} />
+            {t("NVLink 实时互联矩阵", "Live NVLink Fabric")}
+          </h2>
           <span className="perf-nvlink-badge accent">NVLink {data.link_version || ""}</span>
           <span className="perf-nvlink-badge subtle">{topoLabel}</span>
+          <span className={`perf-nvlink-badge ${data.telemetry_mode === "topology_only" ? "warn" : "live-src"}`}>
+            {sourceBadge}
+          </span>
         </div>
-        <span className="perf-fresh online">
+        <span className={`perf-fresh ${isFlowing ? "online is-hot" : "online"}`}>
           <i />
-          {t("实时监测", "Live")}
+          {isFlowing
+            ? t("高速传输中", "Active traffic")
+            : data.telemetry_mode === "topology_only"
+              ? t("等待多卡推理", "Standby")
+              : t("链路就绪 · 1s 采样", "Ready · 1s")}
         </span>
       </header>
 
-      <div className="perf-nvlink-summary">
-        <div className="perf-nvlink-kpi">
-          <span>{t("实时总传输速率", "Aggregate live rate")}</span>
-          <strong>{fmtRate(data.total_gbps || 0)}</strong>
-          <small>
-            <ArrowUpRight size={12} /> TX {fmtRate(data.total_tx_gbps || 0)} ·{" "}
-            <ArrowDownLeft size={12} /> RX {fmtRate(data.total_rx_gbps || 0)}
-          </small>
-        </div>
-        <div className="perf-nvlink-kpi">
-          <span>{t("活跃互联通路", "Active links")}</span>
-          <strong>
-            {data.pairs.length} <small>{t("组通路", "paths")}</small>
-          </strong>
-          <small>
-            {t(`共 ${data.total_lanes || 0} 条物理通道`, `${data.total_lanes || 0} physical lanes`)}
-          </small>
-        </div>
-        <div className="perf-nvlink-kpi">
-          <span>{t("单通道规格", "Per-lane spec")}</span>
-          <strong>
-            {data.per_lane_gbps || 25} <small>GB/s</small>
-          </strong>
-          <small>
-            {t(
-              `双向峰值 ${data.max_aggregate_gbps || 0} GB/s`,
-              `Peak ${data.max_aggregate_gbps || 0} GB/s bidir`,
+      <div className="perf-nvlink-hero">
+        {/* LEFT: Interactive Optical Mesh Fabric */}
+        <div className="perf-nvlink-fabric">
+          <div className="perf-nvlink-fabric-bar">
+            <span className="perf-nvlink-legend">
+              <span><i className="is-tx" />{t("发送 TX (A→B)", "TX (A→B)")}</span>
+              <span><i className="is-rx" />{t("接收 RX (B→A)", "RX (B→A)")}</span>
+              <span className="perf-nvlink-legend-spec">
+                {data.total_lanes || 0}L × {data.per_lane_gbps || 25} GB/s · {t("峰值", "Peak")} {data.max_aggregate_gbps} GB/s
+              </span>
+            </span>
+            {focusGpu != null && (
+              <button type="button" className="perf-nvlink-clear-btn" onClick={() => setFocusGpu(null)}>
+                {t(`已聚焦 GPU ${focusGpu} · 恢复全部`, `Focus GPU ${focusGpu} · Reset`)}
+              </button>
             )}
-          </small>
-        </div>
-      </div>
+          </div>
 
-      <div className="perf-nvlink-stage">
-        <svg
-          className="perf-nvlink-svg"
-          viewBox={`0 0 ${width} ${height}`}
-          role="img"
-          aria-label={t("NVLink 实时拓扑结构图", "NVLink topology diagram")}
-        >
-          {/* Interconnect edges */}
-          {data.pairs.map((pair) => {
-            const p1 = nodes[pair.a];
-            const p2 =
-              pair.peer_type === "nvswitch" && switchPos
-                ? switchPos
-                : pair.b != null
-                  ? nodes[pair.b]
-                  : undefined;
-            if (!p1 || !p2) return null;
+          <svg
+            className="perf-nvlink-svg"
+            viewBox={`0 0 ${width} ${height}`}
+            role="img"
+            aria-label={t("NVLink 实时光纤拓扑结构图", "Live NVLink optical topology diagram")}
+          >
+            <defs>
+              <pattern id={gridPatId} width="24" height="24" patternUnits="userSpaceOnUse">
+                <circle cx="1" cy="1" r="0.8" fill="rgba(148, 163, 184, 0.16)" />
+              </pattern>
+              <linearGradient id={chipGradId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#1e2433" />
+                <stop offset="100%" stopColor="#11151f" />
+              </linearGradient>
+              <filter id={glowCyanId} x="-40%" y="-40%" width="180%" height="180%">
+                <feGaussianBlur stdDeviation="3.2" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+              <filter id={glowCoralId} x="-40%" y="-40%" width="180%" height="180%">
+                <feGaussianBlur stdDeviation="3.2" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
 
-            const isFocused = focusGpu == null || pair.a === focusGpu || pair.b === focusGpu;
-            const isFlowing = pair.total_gbps >= 0.05;
-            const color = edgeColor(pair.utilization_pct, isFocused);
-            const strokeW = Math.min(6, 1.8 + pair.lane_count * 0.7 + (pair.utilization_pct / 100) * 2.5);
+            {/* Subtle silicon grid backdrop */}
+            <rect x="0" y="0" width={width} height={height} fill={`url(#${gridPatId})`} />
 
-            // Place label slightly offset on 4-GPU diagonals so the two crossing diagonals never collide.
-            const isDiagA = displayGpus.length === 4 && pair.a === 0 && pair.b === 3;
-            const isDiagB = displayGpus.length === 4 && pair.a === 1 && pair.b === 2;
-            const tPos = isDiagA ? 0.34 : isDiagB ? 0.66 : 0.5;
-            const lx = p1.x + (p2.x - p1.x) * tPos;
-            const ly = p1.y + (p2.y - p1.y) * tPos;
+            {/* Dual-rail optical conduits + animated directional photon packets */}
+            {data.pairs.map((pair) => {
+              const p1 = nodes[pair.a];
+              const p2 =
+                pair.peer_type === "nvswitch" && switchPos
+                  ? switchPos
+                  : pair.b != null
+                    ? nodes[pair.b]
+                    : undefined;
+              if (!p1 || !p2) return null;
 
-            return (
-              <g key={pair.id} opacity={isFocused ? 1 : 0.24}>
-                <line
-                  x1={p1.x}
-                  y1={p1.y}
-                  x2={p2.x}
-                  y2={p2.y}
-                  stroke={color}
-                  strokeWidth={strokeW}
-                  strokeLinecap="round"
-                />
-                {isFlowing && motionEnabled && (
-                  <line
-                    x1={p1.x}
-                    y1={p1.y}
-                    x2={p2.x}
-                    y2={p2.y}
-                    stroke="#ffffff"
-                    strokeOpacity={0.75}
-                    strokeWidth={Math.max(1.4, strokeW * 0.45)}
-                    strokeDasharray="6 10"
-                    className="perf-nvlink-flow"
+              const isFocused = focusGpu == null || pair.a === focusGpu || pair.b === focusGpu;
+              const dx = p2.x - p1.x;
+              const dy = p2.y - p1.y;
+              const len = Math.hypot(dx, dy) || 1;
+              const nx = -dy / len;
+              const ny = dx / len;
+              const offset = pair.lane_count >= 2 ? 4.8 : 2.8;
+
+              const txPathId = `nv-p-tx-${uid}-${pair.id}`;
+              const rxPathId = `nv-p-rx-${uid}-${pair.id}`;
+              const txD = `M ${(p1.x + nx * offset).toFixed(1)} ${(p1.y + ny * offset).toFixed(1)} L ${(p2.x + nx * offset).toFixed(1)} ${(p2.y + ny * offset).toFixed(1)}`;
+              const rxD = `M ${(p2.x - nx * offset).toFixed(1)} ${(p2.y - ny * offset).toFixed(1)} L ${(p1.x - nx * offset).toFixed(1)} ${(p1.y - ny * offset).toFixed(1)}`;
+
+              const txFlow = pair.tx_gbps >= 0.002;
+              const rxFlow = pair.rx_gbps >= 0.002;
+              const pairFlow = txFlow || rxFlow;
+              const txColor = heatStroke(pair.tx_gbps, pair.utilization_pct, "tx");
+              const rxColor = heatStroke(pair.rx_gbps, pair.utilization_pct, "rx");
+              const txW = txFlow ? Math.min(4.2, 1.8 + Math.log10(1 + pair.tx_gbps) * 1.4) : 1.5;
+              const rxW = rxFlow ? Math.min(4.2, 1.8 + Math.log10(1 + pair.rx_gbps) * 1.4) : 1.5;
+              const txDur = pulseDuration(pair.tx_gbps);
+              const rxDur = pulseDuration(pair.rx_gbps);
+              const txOrbs = photonCount(pair.tx_gbps);
+              const rxOrbs = photonCount(pair.rx_gbps);
+
+              // Non-overlapping pill placement on 4-GPU crossing diagonals
+              const isDiagA = displayGpus.length === 4 && pair.a === 0 && pair.b === 3;
+              const isDiagB = displayGpus.length === 4 && pair.a === 1 && pair.b === 2;
+              const tPos = isDiagA ? 0.30 : isDiagB ? 0.70 : 0.5;
+              const lx = p1.x + dx * tPos;
+              const ly = p1.y + dy * tPos;
+
+              return (
+                <g key={pair.id} opacity={isFocused ? 1 : 0.16} className="perf-nvlink-edge-group">
+                  {/* Ambient bloom rail under active conduits */}
+                  {txFlow && (
+                    <path
+                      d={txD}
+                      stroke={txColor}
+                      strokeWidth={txW + 5}
+                      strokeOpacity={0.22}
+                      strokeLinecap="round"
+                      fill="none"
+                    />
+                  )}
+                  {rxFlow && (
+                    <path
+                      d={rxD}
+                      stroke={rxColor}
+                      strokeWidth={rxW + 5}
+                      strokeOpacity={0.22}
+                      strokeLinecap="round"
+                      fill="none"
+                    />
+                  )}
+
+                  {/* Primary optical fiber rails */}
+                  <path
+                    id={txPathId}
+                    d={txD}
+                    stroke={txColor}
+                    strokeWidth={txW}
+                    strokeLinecap="round"
+                    fill="none"
                   />
-                )}
-                <g transform={`translate(${lx}, ${ly})`}>
+                  <path
+                    id={rxPathId}
+                    d={rxD}
+                    stroke={rxColor}
+                    strokeWidth={rxW}
+                    strokeLinecap="round"
+                    fill="none"
+                  />
+
+                  {/* Flowing photon orbs: A -> B (TX Cyan) */}
+                  {motionEnabled &&
+                    Array.from({ length: txOrbs }).map((_, idx) => (
+                      <circle
+                        key={`tx-${idx}`}
+                        r={txFlow ? 3.2 : 2.0}
+                        fill={txFlow ? "#e0f2fe" : "#38bdf8"}
+                        fillOpacity={txFlow ? 0.95 : 0.32}
+                        filter={txFlow ? `url(#${glowCyanId})` : undefined}
+                      >
+                        <animateMotion
+                          dur={`${txDur}s`}
+                          begin={`${-((txDur / txOrbs) * idx).toFixed(2)}s`}
+                          repeatCount="indefinite"
+                        >
+                          <mpath href={`#${txPathId}`} />
+                        </animateMotion>
+                      </circle>
+                    ))}
+
+                  {/* Flowing photon orbs: B -> A (RX Coral) */}
+                  {motionEnabled &&
+                    Array.from({ length: rxOrbs }).map((_, idx) => (
+                      <circle
+                        key={`rx-${idx}`}
+                        r={rxFlow ? 3.2 : 2.0}
+                        fill={rxFlow ? "#ffedd5" : "#ff6b42"}
+                        fillOpacity={rxFlow ? 0.95 : 0.25}
+                        filter={rxFlow ? `url(#${glowCoralId})` : undefined}
+                      >
+                        <animateMotion
+                          dur={`${rxDur}s`}
+                          begin={`${-((rxDur / rxOrbs) * idx).toFixed(2)}s`}
+                          repeatCount="indefinite"
+                        >
+                          <mpath href={`#${rxPathId}`} />
+                        </animateMotion>
+                      </circle>
+                    ))}
+
+                  {/* Floating telemetry badge */}
+                  <g
+                    transform={`translate(${lx}, ${ly})`}
+                    className="perf-nvlink-pill-btn"
+                    onClick={() => setExpandedPair(expandedPair === pair.id ? null : pair.id)}
+                  >
+                    <rect
+                      x={-45}
+                      y={-12}
+                      width={90}
+                      height={24}
+                      rx={12}
+                      fill={pairFlow ? "rgba(12, 18, 28, 0.94)" : "rgba(15, 18, 25, 0.88)"}
+                      stroke={pairFlow ? "#38bdf8" : "rgba(148, 163, 184, 0.22)"}
+                      strokeWidth={pairFlow ? 1.2 : 0.9}
+                    />
+                    <text
+                      textAnchor="middle"
+                      y={4}
+                      fill={pairFlow ? "#f8fafc" : "#94a3b8"}
+                      fontSize={10.5}
+                      fontWeight={650}
+                      fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                    >
+                      ×{pair.lane_count} · {pairFlow ? fmtShortRate(pair.total_gbps) : "READY"}
+                    </text>
+                  </g>
+                </g>
+              );
+            })}
+
+            {/* Optional NVSwitch Core */}
+            {hasSwitch && switchPos && (
+              <g transform={`translate(${switchPos.x}, ${switchPos.y})`}>
+                <rect
+                  x={-72}
+                  y={-24}
+                  width={144}
+                  height={48}
+                  rx={14}
+                  fill="#131c2b"
+                  stroke="#38bdf8"
+                  strokeWidth={1.6}
+                />
+                <text textAnchor="middle" y={-2} fill="#f8fafc" fontSize={12.5} fontWeight={700}>
+                  NVSwitch Fabric
+                </text>
+                <text textAnchor="middle" y={14} fill="#7dd3fc" fontSize={10.5}>
+                  {fmtRate(totalRate)}
+                </text>
+              </g>
+            )}
+
+            {/* 3D-Styled Silicon GPU Nodes */}
+            {displayGpus.map((g) => {
+              const pos = nodes[g.index];
+              if (!pos) return null;
+              const selected = focusGpu === g.index;
+              const gpuRate = g.tx_gbps + g.rx_gbps;
+              const gpuActive = gpuRate >= 0.002;
+              const util = Math.max(0, Math.min(100, g.utilization ?? 0));
+              const borderStroke = selected
+                ? "#ff6b42"
+                : gpuActive
+                  ? "#38bdf8"
+                  : util >= 50
+                    ? "rgba(50, 215, 75, 0.65)"
+                    : "rgba(148, 163, 184, 0.28)";
+
+              return (
+                <g
+                  key={g.uuid}
+                  transform={`translate(${pos.x}, ${pos.y})`}
+                  className="perf-nvlink-node"
+                  onClick={() => setFocusGpu(selected ? null : g.index)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setFocusGpu(selected ? null : g.index);
+                    }
+                  }}
+                >
+                  {/* Outer active energy halo */}
+                  {(gpuActive || selected) && (
+                    <rect
+                      x={-81}
+                      y={-41}
+                      width={162}
+                      height={82}
+                      rx={17}
+                      fill="none"
+                      stroke={selected ? "#ff6b42" : "#38bdf8"}
+                      strokeOpacity={0.28}
+                      strokeWidth={3}
+                    />
+                  )}
                   <rect
-                    x={-44}
-                    y={-12}
-                    width={88}
-                    height={24}
-                    rx={12}
-                    fill="#14171d"
-                    stroke={isFlowing ? color : "rgba(255,255,255,0.14)"}
+                    x={-78}
+                    y={-38}
+                    width={156}
+                    height={76}
+                    rx={15}
+                    fill={`url(#${chipGradId})`}
+                    stroke={borderStroke}
+                    strokeWidth={selected ? 2 : 1.3}
+                  />
+                  {/* Specular top highlight */}
+                  <line
+                    x1={-64}
+                    y1={-37}
+                    x2={64}
+                    y2={-37}
+                    stroke="rgba(255,255,255,0.18)"
                     strokeWidth={1}
                   />
+
+                  {/* Top row: GPU index + Wattage + Link count */}
+                  <text x={-64} y={-16} fill="#f8fafc" fontSize={13.5} fontWeight={700}>
+                    GPU {g.index}
+                  </text>
+                  {g.power_w != null && (
+                    <text
+                      x={12}
+                      y={-16}
+                      textAnchor="middle"
+                      fill={g.power_w >= 180 ? "#fb923c" : "#94a3b8"}
+                      fontSize={10.5}
+                      fontWeight={600}
+                      fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                    >
+                      {Math.round(g.power_w)}W
+                    </text>
+                  )}
+                  <text x={64} y={-16} textAnchor="end" fill="#32d74b" fontSize={10.5} fontWeight={700}>
+                    {g.active_links}L
+                  </text>
+
+                  {/* Middle row: Model name + compute utilization mini gauge */}
+                  <text x={-64} y={1} fill="#94a3b8" fontSize={10}>
+                    {shortGpuName(g.name)}
+                  </text>
                   <text
-                    textAnchor="middle"
-                    y={4}
-                    fill={isFlowing ? "#f5f5f7" : "#a1a1aa"}
+                    x={64}
+                    y={1}
+                    textAnchor="end"
+                    fill={util >= 70 ? "#32d74b" : "#94a3b8"}
+                    fontSize={10}
+                    fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                  >
+                    {g.utilization != null ? `${util}%` : "—"}
+                  </text>
+                  <rect x={-64} y={7} width={128} height={3.5} rx={2} fill="rgba(255,255,255,0.08)" />
+                  <rect
+                    x={-64}
+                    y={7}
+                    width={Math.max(0, (128 * util) / 100)}
+                    height={3.5}
+                    rx={2}
+                    fill={util >= 80 ? "#ff6b42" : "#32d74b"}
+                  />
+
+                  {/* Bottom row: Live TX / RX rates */}
+                  <text
+                    x={-64}
+                    y={26}
+                    fill={g.tx_gbps >= 0.002 ? "#38bdf8" : "#64748b"}
                     fontSize={10.5}
                     fontWeight={600}
                     fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
                   >
-                    ×{pair.lane_count} · {pair.total_gbps >= 0.01 ? `${pair.total_gbps.toFixed(1)}G` : "0G"}
+                    ↑{fmtShortRate(g.tx_gbps)}
+                  </text>
+                  <text
+                    x={64}
+                    y={26}
+                    textAnchor="end"
+                    fill={g.rx_gbps >= 0.002 ? "#ff6b42" : "#64748b"}
+                    fontSize={10.5}
+                    fontWeight={600}
+                    fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                  >
+                    ↓{fmtShortRate(g.rx_gbps)}
                   </text>
                 </g>
-              </g>
-            );
-          })}
+              );
+            })}
+          </svg>
+        </div>
 
-          {/* Optional NVSwitch center hub */}
-          {hasSwitch && switchPos && (
-            <g transform={`translate(${switchPos.x}, ${switchPos.y})`}>
-              <rect
-                x={-68}
-                y={-22}
-                width={136}
-                height={44}
-                rx={14}
-                fill="#18202c"
-                stroke="#38bdf8"
-                strokeWidth={1.5}
-              />
-              <text textAnchor="middle" y={-2} fill="#f5f5f7" fontSize={12} fontWeight={650}>
-                NVSwitch
-              </text>
-              <text textAnchor="middle" y={13} fill="#94a3b8" fontSize={10}>
-                {fmtRate(data.total_gbps || 0)}
-              </text>
-            </g>
-          )}
+        {/* RIGHT: Live Oscilloscope & High-Impact Counters */}
+        <div className="perf-nvlink-scope">
+          <div className="perf-nvlink-hero-rate">
+            <span className="perf-nvlink-hero-label">
+              <Activity size={13} />
+              {t("实时聚合 NVLink 吞吐", "Live Aggregate NVLink Throughput")}
+            </span>
+            <strong className={isFlowing ? "is-hot" : ""}>
+              {isSubGb ? (
+                <>
+                  <SpringNumber value={Math.round(totalRate * 1000)} />
+                  <small> MB/s</small>
+                </>
+              ) : (
+                <>
+                  <SpringNumber
+                    value={Number(totalRate.toFixed(totalRate >= 100 ? 1 : 2))}
+                    format={totalRate >= 100 ? RATE_ONE_DEC : RATE_TWO_DEC}
+                  />
+                  <small> GB/s</small>
+                </>
+              )}
+            </strong>
+            <div className="perf-nvlink-hero-split">
+              <span className="is-tx">
+                <ArrowUpRight size={13} /> TX {fmtRate(totalTx)}
+              </span>
+              <span className="is-rx">
+                <ArrowDownLeft size={13} /> RX {fmtRate(totalRx)}
+              </span>
+            </div>
+          </div>
 
-          {/* GPU Nodes */}
-          {displayGpus.map((g) => {
-            const pos = nodes[g.index];
-            if (!pos) return null;
-            const selected = focusGpu === g.index;
-            const totalGpuRate = g.tx_gbps + g.rx_gbps;
-            return (
-              <g
-                key={g.uuid}
-                transform={`translate(${pos.x}, ${pos.y})`}
-                className="perf-nvlink-node"
-                onClick={() => setFocusGpu(selected ? null : g.index)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    setFocusGpu(selected ? null : g.index);
+          <div className="perf-nvlink-stat-row">
+            <div className="perf-nvlink-stat-tile">
+              <span><Database size={12} />{t("累计交互量", "Transferred")}</span>
+              <b>{sessionBytes > 0 ? bytes(sessionBytes) : "0 B"}</b>
+            </div>
+            <div className="perf-nvlink-stat-tile">
+              <span><Flame size={12} />{t("峰值速率", "Peak")}</span>
+              <b>{fmtRate(peakRate)}</b>
+            </div>
+            <div className="perf-nvlink-stat-tile">
+              <span><Zap size={12} />{data.ops_per_sec != null ? t("通信频次", "Collectives") : t("双向带宽", "Capacity")}</span>
+              <b>
+                {data.ops_per_sec != null
+                  ? `${Math.round(data.ops_per_sec).toLocaleString()} /s`
+                  : `${data.max_aggregate_gbps} GB/s`}
+              </b>
+            </div>
+          </div>
+
+          <div className="perf-nvlink-chart">
+            <ResponsiveContainer width="100%" height={138} minWidth={0}>
+              <AreaChart data={historyPoints} margin={{ top: 8, right: 6, bottom: 0, left: -12 }}>
+                <defs>
+                  <linearGradient id={scopeTxId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#38bdf8" stopOpacity={0.42} />
+                    <stop offset="100%" stopColor="#38bdf8" stopOpacity={0.02} />
+                  </linearGradient>
+                  <linearGradient id={scopeRxId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#ff6b42" stopOpacity={0.36} />
+                    <stop offset="100%" stopColor="#ff6b42" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid stroke="rgba(255,255,255,0.07)" strokeDasharray="3 5" vertical={false} />
+                <XAxis
+                  dataKey="t"
+                  type="number"
+                  domain={["dataMin", "dataMax"]}
+                  tickLine={false}
+                  axisLine={false}
+                  tick={SCOPE_AXIS_TICK}
+                  tickFormatter={(v) =>
+                    new Date(Number(v) * 1000).toLocaleTimeString([], {
+                      minute: "2-digit",
+                      second: "2-digit",
+                    })
                   }
-                }}
-              >
-                <rect
-                  x={-72}
-                  y={-30}
-                  width={144}
-                  height={60}
-                  rx={14}
-                  fill={selected ? "#1f2937" : "#171a21"}
-                  stroke={selected ? "#ff6b42" : totalGpuRate >= 0.05 ? "#32d74b" : "rgba(255,255,255,0.16)"}
-                  strokeWidth={selected ? 2 : 1.2}
+                  minTickGap={34}
                 />
-                <text x={-58} y={-8} fill="#f5f5f7" fontSize={13} fontWeight={700}>
-                  GPU {g.index}
-                </text>
-                <text x={58} y={-8} textAnchor="end" fill="#32d74b" fontSize={10.5} fontWeight={600}>
-                  {g.active_links}L
-                </text>
-                <text x={-58} y={8} fill="#9ca3af" fontSize={10}>
-                  {shortGpuName(g.name)}
-                </text>
-                <text
-                  x={-58}
-                  y={22}
-                  fill={totalGpuRate >= 0.05 ? "#e2e8f0" : "#64748b"}
-                  fontSize={10}
-                  fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                >
-                  ↑{g.tx_gbps.toFixed(1)} ↓{g.rx_gbps.toFixed(1)} GB/s
-                </text>
-              </g>
-            );
-          })}
-        </svg>
-        {focusGpu != null && (
-          <button type="button" className="perf-reset" onClick={() => setFocusGpu(null)}>
-            {t(`当前筛选：GPU ${focusGpu}（点击显示全部通路）`, `Filtered: GPU ${focusGpu} (show all)`)}
-          </button>
-        )}
+                <YAxis
+                  domain={[0, (max: number) => Math.max(1, Math.ceil((max || 0) * 1.2))]}
+                  tickLine={false}
+                  axisLine={false}
+                  tick={SCOPE_AXIS_TICK}
+                  width={42}
+                  tickFormatter={(v) => (Number(v) >= 1 ? `${Number(v).toFixed(0)}G` : `${Math.round(Number(v) * 1000)}M`)}
+                />
+                <Tooltip
+                  contentStyle={SCOPE_TOOLTIP_STYLE}
+                  labelFormatter={(v) => new Date(Number(v) * 1000).toLocaleTimeString()}
+                  formatter={(val, name) => [
+                    fmtRate(Number(val)),
+                    name === "tx" ? t("发送 TX", "TX") : t("接收 RX", "RX"),
+                  ]}
+                />
+                <Area
+                  dataKey="tx"
+                  stroke="#38bdf8"
+                  fill={`url(#${scopeTxId})`}
+                  strokeWidth={2}
+                  type="monotone"
+                  isAnimationActive={false}
+                />
+                <Area
+                  dataKey="rx"
+                  stroke="#ff6b42"
+                  fill={`url(#${scopeRxId})`}
+                  strokeWidth={1.8}
+                  type="monotone"
+                  isAnimationActive={false}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+          {data.telemetry_mode === "topology_only" && (
+            <p className="perf-nvlink-mode-hint">
+              {t(
+                "当前驱动未开放 Volta 硬件 NVLink 字节计数器；运行 1CatRT 多卡模型（对话/图片/视频）时将自动切换为引擎级实时通信流量直采。",
+                "Driver does not expose Volta NVML byte counters; live traffic switches to 1CatRT engine telemetry automatically when running a multi-GPU model.",
+              )}
+            </p>
+          )}
+        </div>
       </div>
 
-      {/* Per-path live transfer strip */}
-      <div className="perf-nvlink-paths">
+      {/* Compact 2x3 Hardware Bus Grid */}
+      <div className="perf-nvlink-bus-grid">
         {visiblePairs.map((pair) => {
           const open = expandedPair === pair.id;
+          const active = pair.total_gbps >= 0.002;
           const label =
             pair.peer_type === "nvswitch"
               ? `GPU ${pair.a} ↔ NVSwitch`
               : pair.b != null
                 ? `GPU ${pair.a} ↔ GPU ${pair.b}`
                 : `GPU ${pair.a} ↔ Peer`;
+          const txPct = Math.min(100, pair.capacity_gbps > 0 ? (pair.tx_gbps / (pair.capacity_gbps / 2)) * 100 : 0);
+          const rxPct = Math.min(100, pair.capacity_gbps > 0 ? (pair.rx_gbps / (pair.capacity_gbps / 2)) * 100 : 0);
+
           return (
-            <div key={pair.id} className="perf-nvlink-path-row">
+            <article key={pair.id} className={`perf-nvlink-bus-card${active ? " is-active" : ""}`}>
               <button
                 type="button"
-                className="perf-nvlink-path-btn"
+                className="perf-nvlink-bus-head"
                 aria-expanded={open}
                 onClick={() => setExpandedPair(open ? null : pair.id)}
               >
-                <span className="perf-nvlink-path-name">
+                <div className="perf-nvlink-bus-title">
                   <b>{label}</b>
-                  <small>
-                    {pair.lane_count} {t("条通路", "lanes")} · NVLink {pair.version}
-                  </small>
-                </span>
-                <span className="perf-nvlink-path-rates">
-                  <span>↑ {fmtRate(pair.tx_gbps)}</span>
-                  <span>↓ {fmtRate(pair.rx_gbps)}</span>
-                </span>
-                <span className="perf-nvlink-path-bar">
-                  <small>
-                    {fmtRate(pair.total_gbps)} / {pair.capacity_gbps} GB/s
-                  </small>
-                  <span className="perf-track">
-                    <i
-                      style={{
-                        transform: `scaleX(${Math.max(0, Math.min(1, pair.utilization_pct / 100))})`,
-                      }}
-                    />
-                  </span>
-                </span>
-                <ChevronDown size={14} className={`perf-nvlink-chev${open ? " is-open" : ""}`} />
+                  <span className="perf-nvlink-bus-lanes">×{pair.lane_count}</span>
+                </div>
+                <div className="perf-nvlink-bus-right">
+                  <strong className={active ? "is-hot" : ""}>{fmtRate(pair.total_gbps)}</strong>
+                  <ChevronDown size={14} className={`perf-nvlink-chev${open ? " is-open" : ""}`} />
+                </div>
               </button>
+
+              <div className="perf-nvlink-dual-bars">
+                <div className="perf-nvlink-bar-row">
+                  <span className="is-tx">↑ {fmtRate(pair.tx_gbps)}</span>
+                  <div className="perf-nvlink-meter is-tx">
+                    <i style={{ transform: `scaleX(${Math.max(active ? 0.03 : 0, txPct / 100)})` }} />
+                  </div>
+                </div>
+                <div className="perf-nvlink-bar-row">
+                  <span className="is-rx">↓ {fmtRate(pair.rx_gbps)}</span>
+                  <div className="perf-nvlink-meter is-rx">
+                    <i style={{ transform: `scaleX(${Math.max(active ? 0.03 : 0, rxPct / 100)})` }} />
+                  </div>
+                </div>
+              </div>
+
+              <div className="perf-nvlink-bus-foot">
+                <span>
+                  {pair.cumulative_bytes && pair.cumulative_bytes > 0
+                    ? `${t("累计", "Vol")} ${bytes(pair.cumulative_bytes)}`
+                    : `${t("上限", "Cap")} ${pair.capacity_gbps} GB/s`}
+                </span>
+                <span className="perf-nvlink-health">
+                  <CheckCircle2 size={11} />
+                  {(pair.errors || 0) === 0
+                    ? t("0 错误", "0 err")
+                    : t(`${pair.errors} 错误`, `${pair.errors} err`)}
+                </span>
+              </div>
+
               {open && (
                 <div className="perf-nvlink-lanes">
                   {pair.lanes.map((lane) => (
                     <div key={`${lane.gpu}-${lane.link}`} className="perf-nvlink-lane-chip">
-                      <strong>Link {lane.link}</strong>
+                      <strong>
+                        GPU{lane.gpu}:L{lane.link}
+                        {lane.peer_gpu != null && lane.remote_link != null
+                          ? ` ↔ GPU${lane.peer_gpu}:L${lane.remote_link}`
+                          : ""}
+                      </strong>
                       <span>
-                        ↑ {fmtRate(lane.tx_gbps)} · ↓ {fmtRate(lane.rx_gbps)}
+                        ↑{fmtShortRate(lane.tx_gbps)} ↓{fmtShortRate(lane.rx_gbps)}
                       </span>
                       <small>{lane.speed_gbps} GB/s</small>
                     </div>
                   ))}
                 </div>
               )}
-            </div>
+            </article>
           );
         })}
       </div>

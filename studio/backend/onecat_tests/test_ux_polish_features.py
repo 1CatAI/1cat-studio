@@ -207,7 +207,7 @@ def test_nvlink_snapshot_pcie_unavailable(monkeypatch):
 def test_nvlink_snapshot_v100_mesh_rates(monkeypatch):
     fake_nv, counters = _make_fake_nvml(nvlink_mesh=True)
     monkeypatch.setitem(sys.modules, "pynvml", fake_nv)
-    gpu._nvlink_prev.clear()
+    gpu._reset_nvlink_state()
 
     t_now = [1000.0]
     monkeypatch.setattr(gpu.time, "monotonic", lambda: t_now[0])
@@ -215,6 +215,7 @@ def test_nvlink_snapshot_v100_mesh_rates(monkeypatch):
     # First sample establishes baseline counters.
     first = gpu.nvlink_snapshot()
     assert first["available"] is True
+    assert first["telemetry_mode"] == "hardware_nvml"
     assert first["topology_kind"] == "mesh"
     assert first["link_version"] == "2.0"
     assert first["per_lane_gbps"] == 25.0
@@ -227,12 +228,59 @@ def test_nvlink_snapshot_v100_mesh_rates(monkeypatch):
     t_now[0] = 1001.0
     second = gpu.nvlink_snapshot()
     assert second["available"] is True
+    assert second["telemetry_mode"] == "hardware_nvml"
     pair01 = next(p for p in second["pairs"] if p["id"] == "0-1")
     assert pair01["lane_count"] == 2
     assert abs(pair01["tx_gbps"] - 2.048) < 0.01
     assert abs(pair01["rx_gbps"] - 1.024) < 0.01
     assert abs(pair01["total_gbps"] - 3.072) < 0.02
     assert len(pair01["lanes"]) == 2
+    assert second["session_bytes"] > 0
+    assert second["peak_gbps"] >= second["total_gbps"]
+    assert len(second["history"]) >= 1
+
+
+def test_nvlink_snapshot_engine_live_fallback_on_v100_r580(monkeypatch):
+    """When NVML throughput counters return Not Supported (e.g. V100 R580), fuse 1CatRT /v1/nvlink."""
+    fake_nv, _ = _make_fake_nvml(nvlink_mesh=True)
+
+    # Simulate V100 R580: DATA_TX/RX & RAW_TX/RX return ret=3 (Not Supported), while speed/remote work.
+    def r580_field_values(idx, specs):
+        out = []
+        for field_id, scope_id in specs:
+            if field_id == fake_nv.NVML_FI_DEV_NVLINK_SPEED_MBPS_COMMON:
+                out.append(_FakeFieldVal(0, fake_nv.NVML_VALUE_TYPE_UNSIGNED_INT, 25781))
+            elif field_id == getattr(fake_nv, "NVML_FI_DEV_NVLINK_REMOTE_NVLINK_ID", 150):
+                out.append(_FakeFieldVal(0, fake_nv.NVML_VALUE_TYPE_UNSIGNED_INT, (scope_id + 1) % 6))
+            else:
+                out.append(_FakeFieldVal(3, fake_nv.NVML_VALUE_TYPE_UNSIGNED_LONG_LONG, 0))
+        return out
+
+    fake_nv.nvmlDeviceGetFieldValues = r580_field_values
+    monkeypatch.setitem(sys.modules, "pynvml", fake_nv)
+    gpu._reset_nvlink_state()
+
+    fake_engine_data = {
+        "directed_gbps": {(0, 1): 12.5, (1, 0): 11.5, (2, 3): 9.0, (3, 2): 9.0},
+        "directed_cum_bytes": {(0, 1): 50_000_000_000, (1, 0): 48_000_000_000},
+        "ops_per_sec": 640.0,
+        "ops_total": 12000,
+        "total_bytes": 98_000_000_000,
+        "source": "MiniMax-H3-Video · INT8",
+    }
+    monkeypatch.setattr(gpu, "_poll_engine_nvlink", lambda uuid_to_idx, now_mono: fake_engine_data)
+    snap = gpu.nvlink_snapshot()
+    assert snap["available"] is True
+    assert snap["telemetry_mode"] == "engine_live"
+    assert snap["telemetry_source"] == "MiniMax-H3-Video · INT8"
+    assert snap["hardware_counters_supported"] is False
+    assert snap["ops_per_sec"] == 640.0
+    assert snap["session_bytes"] == 98_000_000_000
+    pair01 = next(p for p in snap["pairs"] if p["id"] == "0-1")
+    assert pair01["tx_gbps"] == 12.5
+    assert pair01["rx_gbps"] == 11.5
+    assert pair01["total_gbps"] == 24.0
+    assert pair01["cumulative_bytes"] == 98_000_000_000
 
 
 def test_ssh_assist_lifecycle_and_security(tmp_path, monkeypatch):
