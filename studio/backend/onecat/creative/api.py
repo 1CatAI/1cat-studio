@@ -12,7 +12,7 @@ from pydantic import Field
 
 from .. import auth, db, engine, gpu
 from ..jobs import TERMINAL, create_job, list_jobs, request_cancel
-from . import assets, components, generations, h3_image, presets, runs, services, store
+from . import assets, components, generations, h3_image, h3_video, presets, runs, services, store
 from .schema import WORKFLOWS, Document, Service, Strict
 
 router = APIRouter(prefix="/api/creative", dependencies=[Depends(auth.require_admin)])
@@ -54,8 +54,8 @@ def catalog():
             }
             for r in db.all_records("runtimes")
         ],
-        "h3_evidence": "https://github.com/1CatAI/1Cat-vLLM/pull/565",
-        "h3_status": "experimental",
+        "h3_evidence": "https://github.com/1CatAI/1CatRT/pull/2100",
+        "h3_status": "native_h3_video",
         "image_status": "native_h3_image",
     }
 
@@ -66,6 +66,58 @@ class H3ImageLoadRequest(Strict):
     gpu_uuids: list[str] = Field(default_factory=list, max_length=8)
     low_vram: bool = False
     confirm_switch: bool = False
+
+
+class H3VideoLoadRequest(Strict):
+    model: str = Field(default=h3_video.INT8_MODEL_ID, pattern=r"^h3-video-int8$")
+    runtime_id: str = Field(default="", max_length=80)
+    gpu_uuids: list[str] = Field(default_factory=list, max_length=8)
+    low_vram: bool = False
+    confirm_switch: bool = False
+
+
+def _native_video_models_info(installed: dict[str, dict]) -> list[dict]:
+    models_out = []
+    jobs = list_jobs()
+    for mid in h3_video.MODEL_IDS:
+        meta = h3_video.VARIANTS[mid]
+        req_ids = h3_video.required_components(mid)
+        missing = h3_video.missing_components(mid, installed)
+        dl_bytes = sum(
+            installed[cid].get("download_bytes", installed[cid]["bytes"])
+            for cid in missing
+            if cid in installed
+        )
+        total_bytes = sum(installed[cid]["bytes"] for cid in req_ids if cid in installed)
+        active_dl = [
+            j
+            for j in jobs
+            if j.get("kind") == "creative_download"
+            and j.get("component_id") in req_ids
+            and j.get("state") not in TERMINAL
+        ]
+        models_out.append(
+            {
+                "id": mid,
+                "kind": "video",
+                "name": meta["name"],
+                "name_en": meta["name_en"],
+                "short_name": meta["short_name"],
+                "recipe": meta["recipe"],
+                "components": req_ids,
+                "missing_components": missing,
+                "downloaded": len(missing) == 0,
+                "download_bytes": dl_bytes,
+                "total_bytes": total_bytes,
+                "downloading": len(active_dl) > 0,
+                "download_jobs": active_dl,
+                "reused_text_encoder": (
+                    not installed.get("h3-qwen3vl-int8", {}).get("installed")
+                    and h3_video.component_installed("h3-qwen3vl-int8", installed)
+                ),
+            }
+        )
+    return models_out
 
 
 @router.get("/h3-image/status")
@@ -144,9 +196,34 @@ def h3_image_status():
                 "download_jobs": active_dl,
             }
         )
+    h3_video_runtimes = [
+        {
+            "id": r["id"],
+            "name": r.get("name", r["id"]),
+            "version": (r.get("capabilities") or {}).get("engine_version") or "",
+        }
+        for r in db.all_records("runtimes")
+        if h3_video.supported(r)
+    ]
+    h3_video_services = [
+        services.public(s)
+        for s in db.all_records("creative_services")
+        if s.get("kind") == "h3-local" and h3_video.is_checkpoint(s.get("checkpoint"))
+    ]
+    active_video_service = next(
+        (
+            s
+            for s in h3_video_services
+            if (s.get("instance") or {}).get("state") in {"ready", "loading", "stopping"}
+        ),
+        None,
+    )
+    active_native_service = active_service or active_video_service
     return {
         "models": models_out,
+        "video_models": _native_video_models_info(installed),
         "runtimes": runtimes_list,
+        "video_runtimes": h3_video_runtimes,
         "gpus": [
             {
                 "index": d["index"],
@@ -166,8 +243,13 @@ def h3_image_status():
             for d in v100_32g
         ],
         "active_service": active_service,
+        "active_video_service": active_video_service,
+        "active_native_service": active_native_service,
         "services": h3_services,
+        "video_services": h3_video_services,
         "sizes": h3_image.H3_IMAGE_SIZES,
+        "video_sizes": h3_video.H3_VIDEO_SIZES,
+        "video_frames": h3_video.H3_VIDEO_FRAMES,
     }
 
 
@@ -272,6 +354,140 @@ def h3_image_unload():
     stopped = []
     for s in db.all_records("creative_services"):
         if s.get("kind") == "image-local" and h3_image.is_checkpoint(s.get("checkpoint")):
+            if services.requires_stop(s["id"]) or services.pending_lifecycle(s["id"]):
+                stopped.append(scheduled("creative_stop", {"service_id": s["id"]}))
+    return {"ok": True, "jobs": stopped}
+
+
+@router.get("/h3-video/status")
+def h3_video_status():
+    base = h3_image_status()
+    return {
+        "models": base["video_models"],
+        "runtimes": base["video_runtimes"],
+        "gpus": base["gpus"],
+        "active_service": base["active_video_service"],
+        "services": base["video_services"],
+        "sizes": h3_video.H3_VIDEO_SIZES,
+        "frames": h3_video.H3_VIDEO_FRAMES,
+    }
+
+
+@router.post("/h3-video/download/{model_id}")
+def h3_video_download(model_id: str):
+    if not h3_video.is_checkpoint(model_id):
+        raise HTTPException(404, "Unknown MiniMax-H3-Video variant")
+    installed = {c["id"]: c for c in components.listed()}
+    jobs_started = []
+    for cid in h3_video.missing_components(model_id, installed):
+        job_rec, _ = components.schedule_download(cid)
+        jobs_started.append(job_rec)
+    return {"model": model_id, "jobs": jobs_started}
+
+
+@router.post("/h3-video/load")
+def h3_video_load(payload: H3VideoLoadRequest):
+    import hashlib
+
+    if not h3_video.is_checkpoint(payload.model):
+        raise HTTPException(400, "Unknown MiniMax-H3-Video variant")
+    installed = {c["id"]: c for c in components.listed()}
+    missing = h3_video.missing_components(payload.model, installed)
+    if missing:
+        raise HTTPException(
+            409,
+            f"请先下载视频模型权重组件（缺少 {len(missing)} 项）/ Download required video weights first: "
+            + ", ".join(missing),
+        )
+    runtimes_ok = [r for r in db.all_records("runtimes") if h3_video.supported(r)]
+    runtime = (
+        next((r for r in runtimes_ok if r["id"] == payload.runtime_id), None)
+        if payload.runtime_id
+        else (runtimes_ok[0] if runtimes_ok else None)
+    )
+    if not runtime:
+        raise HTTPException(
+            400,
+            "未检测到支持 MiniMax-H3-Video 常驻服务的 1CatRT 运行环境，请先安装或更新 1CatRT / No compatible 1CatRT video-serve runtime found",
+        )
+    devices = presets.candidates()[1]
+    if payload.gpu_uuids:
+        uuids = list(payload.gpu_uuids)
+    else:
+        free_devs = [d for d in devices if not d.get("processes")]
+        if len(free_devs) >= 4:
+            uuids = [d["uuid"] for d in free_devs[:4]]
+        elif len(free_devs) >= 2:
+            uuids = [d["uuid"] for d in free_devs[:2]]
+        elif len(devices) >= 4:
+            uuids = [d["uuid"] for d in devices[:4]]
+        else:
+            uuids = [d["uuid"] for d in devices[:2]]
+    if len(uuids) not in {2, 4}:
+        raise HTTPException(
+            400, "MiniMax-H3-Video 需要选择 2 张（紧凑模式）或 4 张（全速模式）V100 32GB 显卡"
+        )
+
+    comp_paths = {
+        cid: c["installed"]["path"] for cid, c in installed.items() if c.get("installed")
+    }
+    root_path = h3_video.model_root(comp_paths, payload.model)
+    sid = hashlib.sha256(
+        (
+            f"{payload.model}:{runtime['id']}:{','.join(sorted(uuids))}:{int(payload.low_vram)}"
+        ).encode()
+    ).hexdigest()[:32]
+
+    impacts_list = generations.impacts({"service_id": sid, "gpu_uuids": uuids})
+    if impacts_list and not payload.confirm_switch:
+        raise HTTPException(
+            409,
+            detail={
+                "code": "confirm_switch_required",
+                "message": "所选显卡上正在运行其他模型，确认后将先卸载它们再加载 MiniMax-H3-Video",
+                "impacts": impacts_list,
+            },
+        )
+
+    existing = db.get("creative_services", sid)
+    if existing and services.instance(sid).get("state") == "ready":
+        return {"service": services.public(existing), "already_ready": True}
+
+    mode_label = "4卡全速" if len(uuids) == 4 else "2卡紧凑"
+    svc = services.save(
+        Service(
+            id=sid,
+            name=f"{h3_video.VARIANTS[payload.model]['name']} · {mode_label}",
+            kind="h3-local",
+            partition="ref2va",
+            model=root_path,
+            checkpoint=payload.model,
+            low_vram=payload.low_vram if len(uuids) == 4 else False,
+            runtime_id=runtime["id"],
+            gpu_uuids=uuids,
+        )
+    )
+    job = scheduled("creative_load", {"service_id": svc["id"]})
+    return {"service": svc, "job": job, "impacts": impacts_list}
+
+
+@router.post("/h3-video/unload")
+def h3_video_unload():
+    stopped = []
+    for s in db.all_records("creative_services"):
+        if s.get("kind") == "h3-local" and h3_video.is_checkpoint(s.get("checkpoint")):
+            if services.requires_stop(s["id"]) or services.pending_lifecycle(s["id"]):
+                stopped.append(scheduled("creative_stop", {"service_id": s["id"]}))
+    return {"ok": True, "jobs": stopped}
+
+
+@router.post("/native/unload")
+def native_creative_unload():
+    stopped = []
+    for s in db.all_records("creative_services"):
+        is_native_img = s.get("kind") == "image-local" and h3_image.is_checkpoint(s.get("checkpoint"))
+        is_native_vid = s.get("kind") == "h3-local" and h3_video.is_checkpoint(s.get("checkpoint"))
+        if is_native_img or is_native_vid:
             if services.requires_stop(s["id"]) or services.pending_lifecycle(s["id"]):
                 stopped.append(scheduled("creative_stop", {"service_id": s["id"]}))
     return {"ok": True, "jobs": stopped}

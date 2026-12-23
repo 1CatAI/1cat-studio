@@ -12,7 +12,7 @@ import { ModelPublisherAvatar } from "./model-card";
 import { modelLabel, modelPublisher } from "./model-label";
 import { newProfile, ProfileEditor } from "./models-page";
 import { readyInstancesOf, resolveActiveInstance, useSelectedModelAlias } from "./selected-model";
-import { useH3ImageStatus } from "./creative/h3-image-loader";
+import { creativeServiceTitle, isVideoCreativeService, useH3ImageStatus } from "./creative/h3-image-loader";
 import { useVramGuardedLaunch } from "./vram-clear";
 import "./styles/model-controls.css";
 
@@ -146,17 +146,17 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
   const submitting = useRef(false);
   const { data: engine, error: engineError } = useQuery<Engine>("/api/inference/status");
   const { data: creativeStatus, refresh: refreshCreative } = useH3ImageStatus(true);
-  const creativeService = creativeStatus?.active_service || null;
+  const creativeService =
+    creativeStatus?.active_native_service ||
+    creativeStatus?.active_video_service ||
+    creativeStatus?.active_service ||
+    null;
+  const creativeIsVideo = isVideoCreativeService(creativeService);
   const creativeState = creativeService?.instance?.state || "stopped";
   const creativeActive = Boolean(
     creativeService && ["ready", "loading", "stopping"].includes(creativeState),
   );
-  const creativeTitle =
-    creativeService?.checkpoint === "h3-image-nvfp4"
-      ? "MiniMax-H3-Image · NVFP4"
-      : creativeService?.checkpoint === "h3-image-int8"
-        ? "MiniMax-H3-Image · INT8"
-        : creativeService?.name || "MiniMax-H3-Image";
+  const creativeTitle = creativeServiceTitle(creativeService) || "MiniMax-H3";
   const { data: gpuInfo } = useQuery<{ gpus: GPU[] }>(open ? "/api/gpu" : null);
   const { data, error: loadError, refresh: refreshChoices } = useQuery<{ items: Choice[] }>(open ? `/api/inference/models?agent=${agent}` : null);
   const { data: prefetchedProfiles } = useQuery<{ items: Profile[] }>(open ? "/api/profiles" : null);
@@ -232,7 +232,7 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
     setStoppingId("creative:h3-image");
     setError("");
     try {
-      await mutation("/api/creative/h3-image/unload", {});
+      await mutation("/api/creative/native/unload", {});
       refreshCreative();
       refreshData();
     } catch (e) {
@@ -284,7 +284,13 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
       )}
       {showCreativeTrigger && totalRunningCount < 2 && (
         <small className="oc-model-publisher-tag">
-          {creativeState === "ready" ? t("生图运行中", "Image live") : t("生图加载中", "Image loading")}
+          {creativeState === "ready"
+            ? creativeIsVideo
+              ? t("视频运行中", "Video live")
+              : t("生图运行中", "Image live")
+            : creativeIsVideo
+              ? t("视频加载中", "Video loading")
+              : t("生图加载中", "Image loading")}
         </small>
       )}
       {!showCreativeTrigger && publisher && totalRunningCount < 2 && <small className="oc-model-publisher-tag" title={displayModel?.repo_id || displayProfile?.catalog_id || ""}>{publisher}</small>}
@@ -358,7 +364,7 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
                 <div className="oc-model-choice-name">
                   <strong>{creativeTitle}</strong>
                   <div className="oc-model-choice-source">
-                    <span>{t("图像生成", "Image gen")}</span>
+                    <span>{creativeIsVideo ? t("视频生成", "Video gen") : t("图像生成", "Image gen")}</span>
                     {formatGpuList(creativeService.gpu_uuids) && (
                       <span>{formatGpuList(creativeService.gpu_uuids)}</span>
                     )}
@@ -380,7 +386,7 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
                       void navigate({ to: "/creative" });
                     }}
                   >
-                    {t("生图", "Creative")}
+                    {creativeIsVideo ? t("视频", "Video") : t("生图", "Creative")}
                   </Button>
                   <Button
                     size="sm"

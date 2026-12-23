@@ -56,7 +56,9 @@ def validate_request(document: dict, node_id: str, service_override: dict | None
             f"This workflow needs {workflow['min_images']}–{workflow['max_images']} connected image references"
         )
     if workflow["id"] == "h3-reference":
-        if not grouped["image"] and not grouped["video"]:
+        from . import h3_video
+
+        if not h3_video.is_checkpoint(service.get("checkpoint")) and not grouped["image"] and not grouped["video"]:
             raise ValueError("Ref2VA needs at least one image or video reference")
         if len(references) > 12 or len(grouped["video"]) > 3 or len(grouped["audio"]) > 3:
             raise ValueError(
@@ -95,18 +97,39 @@ def validate_request(document: dict, node_id: str, service_override: dict | None
     ):
         raise ValueError("FastH3 requires its four-step fused adapter at scale 1")
     if workflow["provider"] == "h3":
-        if (
-            min(parameters["width"], parameters["height"])
-            not in {min(size) for size in service_sizes(service)}
-            or max(parameters["width"], parameters["height"]) > 2048
-            or parameters["width"] % 32
-            or parameters["height"] % 32
-        ):
-            raise ValueError(
-                "Choose a resolution supported by the selected H3 workflow (32-pixel grid)"
-            )
-        if not 96 <= parameters["num_frames"] <= 363:
-            raise ValueError("Use an H3 output duration between 4 and 15 seconds")
+        from . import h3_video
+
+        is_native_video = h3_video.is_checkpoint(service.get("checkpoint"))
+        if is_native_video:
+            if (
+                [parameters["width"], parameters["height"]] not in h3_video.H3_VIDEO_SIZES
+                and (
+                    parameters["width"] < 256
+                    or parameters["height"] < 256
+                    or parameters["width"] > 2048
+                    or parameters["height"] > 2048
+                    or parameters["width"] % 32
+                    or parameters["height"] % 32
+                )
+            ):
+                raise ValueError(
+                    "Choose a resolution supported by MiniMax-H3-Video (multiples of 32 in 256..=2048)"
+                )
+            if not 5 <= parameters["num_frames"] <= 363:
+                raise ValueError("Use an H3 output duration between 3 and 15 seconds")
+        else:
+            if (
+                min(parameters["width"], parameters["height"])
+                not in {min(size) for size in service_sizes(service)}
+                or max(parameters["width"], parameters["height"]) > 2048
+                or parameters["width"] % 32
+                or parameters["height"] % 32
+            ):
+                raise ValueError(
+                    "Choose a resolution supported by the selected H3 workflow (32-pixel grid)"
+                )
+            if not 96 <= parameters["num_frames"] <= 363:
+                raise ValueError("Use an H3 output duration between 4 and 15 seconds")
     return {
         "node": node,
         "workflow": workflow,
@@ -313,56 +336,97 @@ def capture_response(response, run_id: str, mime: str, name: str) -> dict:
 
 
 def video(job: Job, run: dict, http: httpx.Client, meter: Meter) -> list[dict]:
+    from . import h3_video
+
     snap = run["snapshot"]
     workflow = snap["workflow"]
+    service = snap["service"]
     identity = run.get("upstream_id")
     if not identity:
-        data = {
-            **{k: v for k, v in snap["parameters"].items() if v is not None},
-            "model": snap["service"]["model"],
-            "prompt": snap["prompt"],
-            "task": workflow["task"],
-        }
-        if "keyframe_indices" in workflow:
-            data["keyframe_indices"] = json.dumps(workflow["keyframe_indices"])
-        job.check_cancelled()
-        progress(job, run["id"], "submitting")
-        # A submission with no returned ID is ambiguous. Never retry it automatically.
-        with contextlib.ExitStack() as stack:
-            files = []
+        if h3_video.is_checkpoint(service.get("checkpoint")):
+            params = snap["parameters"]
+            ref_images: list[str] = []
+            ref_videos: list[str] = []
+            ref_audios: list[str] = []
             for ref in snap["references"]:
                 _, path = assets.path_for(ref["id"])
-                if ref["kind"] == "image" and workflow.get("task") == "fl2va":
-                    # Preserve the reference's proportions. The native legacy
-                    # API resizes its input to the requested canvas, so supply
-                    # the recipe's centered crop without modifying the asset.
-                    from PIL import Image, ImageOps
-
-                    prepared = stack.enter_context(io.BytesIO())
-                    with Image.open(path) as source:
-                        frame = ImageOps.fit(
-                            ImageOps.exif_transpose(source).convert("RGB"),
-                            (snap["parameters"]["width"], snap["parameters"]["height"]),
-                            method=Image.Resampling.LANCZOS,
-                        )
-                        frame.save(prepared, format="PNG")
-                    prepared.seek(0)
-                    files.append(("image_reference", ("keyframe.png", prepared, "image/png")))
-                    continue
-                files.append(
-                    (
-                        ref["kind"] + "_reference",
-                        (ref["name"], stack.enter_context(path.open("rb")), ref["mime"]),
-                    )
-                )
-            response = (
-                http.post("/v1/videos", data={k: str(v) for k, v in data.items()}, files=files)
-                if files
-                else http.post("/v1/videos", json=data)
+                if ref["kind"] == "image":
+                    ref_images.append(str(path))
+                elif ref["kind"] == "video":
+                    ref_videos.append(str(path))
+                elif ref["kind"] == "audio":
+                    ref_audios.append(str(path))
+            body = {
+                "model": service["checkpoint"],
+                "prompt": snap["prompt"],
+                "width": params["width"],
+                "height": params["height"],
+                "num_frames": params["num_frames"],
+                "duration": round(params["num_frames"] / float(h3_video.DEFAULT_FPS), 3),
+                "seed": params["seed"],
+                "steps": params.get("num_inference_steps") or h3_video.DEFAULT_STEPS,
+                "ref_image_size": params.get("ref_image_size") or "match",
+                "ref_images": ref_images,
+                "ref_videos": ref_videos,
+                "ref_audios": ref_audios,
+            }
+            job.check_cancelled()
+            progress(job, run["id"], "submitting")
+            response = http.post(
+                "/v1/videos",
+                json=body,
+                headers={"Idempotency-Key": run["id"]},
             )
-        response.raise_for_status()
-        identity = safe_video_id(response.json().get("id"))
-        db.patch("creative_runs", run["id"], {"upstream_id": identity})
+            response.raise_for_status()
+            identity = safe_video_id(response.json().get("id"))
+            db.patch("creative_runs", run["id"], {"upstream_id": identity})
+        else:
+            data = {
+                **{k: v for k, v in snap["parameters"].items() if v is not None},
+                "model": service["model"],
+                "prompt": snap["prompt"],
+                "task": workflow["task"],
+            }
+            if "keyframe_indices" in workflow:
+                data["keyframe_indices"] = json.dumps(workflow["keyframe_indices"])
+            job.check_cancelled()
+            progress(job, run["id"], "submitting")
+            # A submission with no returned ID is ambiguous. Never retry it automatically.
+            with contextlib.ExitStack() as stack:
+                files = []
+                for ref in snap["references"]:
+                    _, path = assets.path_for(ref["id"])
+                    if ref["kind"] == "image" and workflow.get("task") == "fl2va":
+                        # Preserve the reference's proportions. The native legacy
+                        # API resizes its input to the requested canvas, so supply
+                        # the recipe's centered crop without modifying the asset.
+                        from PIL import Image, ImageOps
+
+                        prepared = stack.enter_context(io.BytesIO())
+                        with Image.open(path) as source:
+                            frame = ImageOps.fit(
+                                ImageOps.exif_transpose(source).convert("RGB"),
+                                (snap["parameters"]["width"], snap["parameters"]["height"]),
+                                method=Image.Resampling.LANCZOS,
+                            )
+                            frame.save(prepared, format="PNG")
+                        prepared.seek(0)
+                        files.append(("image_reference", ("keyframe.png", prepared, "image/png")))
+                        continue
+                    files.append(
+                        (
+                            ref["kind"] + "_reference",
+                            (ref["name"], stack.enter_context(path.open("rb")), ref["mime"]),
+                        )
+                    )
+                response = (
+                    http.post("/v1/videos", data={k: str(v) for k, v in data.items()}, files=files)
+                    if files
+                    else http.post("/v1/videos", json=data)
+                )
+            response.raise_for_status()
+            identity = safe_video_id(response.json().get("id"))
+            db.patch("creative_runs", run["id"], {"upstream_id": identity})
     return track_native(
         job, run, http, meter, "/v1/videos", identity, "video/mp4", "generation.mp4"
     )

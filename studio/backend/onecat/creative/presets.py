@@ -76,10 +76,14 @@ for fast, identity in fasth3.RECIPES.items():
 
 
 def model_id(service: dict) -> str | None:
+    from . import h3_video
+
     if service.get("kind") == "image-local":
         return service.get("checkpoint", "z-image-turbo")
     if service.get("kind") != "h3-local":
         return None
+    if h3_video.is_checkpoint(service.get("checkpoint")):
+        return service.get("checkpoint")
     if fasth3.is_service(service):
         return fasth3.MODEL_ID if any(
             service.get("lora_path") == db.get("creative_components", identity, {}).get("path")

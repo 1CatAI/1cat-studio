@@ -6,6 +6,8 @@ import {
   ChevronDown,
   Cpu,
   Download,
+  Film,
+  Image as ImageIcon,
   LoaderCircle,
   Play,
   Square,
@@ -50,27 +52,71 @@ export type H3ImageGpuInfo = {
   busy_external: boolean;
 };
 
+export type H3VideoModelInfo = {
+  id: "h3-video-int8";
+  kind: "video";
+  name: string;
+  name_en: string;
+  short_name: string;
+  recipe: string;
+  components: string[];
+  missing_components: string[];
+  downloaded: boolean;
+  download_bytes: number;
+  total_bytes: number;
+  downloading: boolean;
+  reused_text_encoder?: boolean;
+  download_jobs: {
+    id: string;
+    component_id?: string;
+    percent?: number;
+    downloaded_bytes?: number;
+    expected_bytes?: number;
+  }[];
+};
+
+export type H3ActiveServiceInfo = {
+  id: string;
+  name: string;
+  kind?: string;
+  checkpoint: string;
+  runtime_id: string;
+  gpu_uuids: string[];
+  low_vram?: boolean;
+  instance: {
+    state: string;
+    phase?: string;
+    detail?: string;
+    error?: string | null;
+    phase_progress?: { done: number; total: number; percent: number } | null;
+  };
+};
+
 export type H3ImageStatusResponse = {
   models: H3ImageModelInfo[];
+  video_models?: H3VideoModelInfo[];
   runtimes: { id: string; name: string; version: string }[];
+  video_runtimes?: { id: string; name: string; version: string }[];
   gpus: H3ImageGpuInfo[];
-  active_service: {
-    id: string;
-    name: string;
-    checkpoint: string;
-    runtime_id: string;
-    gpu_uuids: string[];
-    low_vram?: boolean;
-    instance: {
-      state: string;
-      phase?: string;
-      detail?: string;
-      error?: string | null;
-      phase_progress?: { done: number; total: number; percent: number } | null;
-    };
-  } | null;
+  active_service: H3ActiveServiceInfo | null;
+  active_video_service?: H3ActiveServiceInfo | null;
+  active_native_service?: H3ActiveServiceInfo | null;
   sizes: [number, number][];
+  video_sizes?: [number, number][];
+  video_frames?: number[];
 };
+
+export function creativeServiceTitle(svc: H3ActiveServiceInfo | null | undefined): string {
+  if (!svc) return "";
+  if (svc.checkpoint === "h3-video-int8") return "MiniMax-H3-Video · INT8";
+  if (svc.checkpoint === "h3-image-nvfp4") return "MiniMax-H3-Image · NVFP4";
+  if (svc.checkpoint === "h3-image-int8") return "MiniMax-H3-Image · INT8";
+  return svc.name || "MiniMax-H3";
+}
+
+export function isVideoCreativeService(svc: H3ActiveServiceInfo | null | undefined): boolean {
+  return Boolean(svc && (svc.checkpoint === "h3-video-int8" || svc.kind === "h3-local"));
+}
 
 type Impact = { kind: string; id: string; name: string };
 
@@ -94,9 +140,9 @@ export function CreativeModelPicker() {
   const { data: engine } = useQuery<Engine>("/api/inference/status", open ? 2000 : 5000);
   const runningLlms = readyInstancesOf(engine, false);
   const [stoppingLlmId, setStoppingLlmId] = useState<string | null>(null);
-  const [modelId, setModelId] = useState<"h3-image-int8" | "h3-image-nvfp4">(
-    "h3-image-int8",
-  );
+  const [modelId, setModelId] = useState<
+    "h3-video-int8" | "h3-image-int8" | "h3-image-nvfp4"
+  >("h3-video-int8");
   const [runtimeId, setRuntimeId] = useState("");
   const [gpuUuids, setGpuUuids] = useState<string[]>([]);
   const [lowVram, setLowVram] = useState(false);
@@ -104,11 +150,17 @@ export function CreativeModelPicker() {
   const [error, setError] = useState("");
   const [impacts, setImpacts] = useState<Impact[] | null>(null);
 
-  const active = data?.active_service || null;
+  const active =
+    data?.active_native_service ||
+    data?.active_video_service ||
+    data?.active_service ||
+    null;
   const activeState = active?.instance?.state || "stopped";
+  const isSelectedVideo = modelId === "h3-video-int8";
 
   useEffect(() => {
     if (
+      active?.checkpoint === "h3-video-int8" ||
       active?.checkpoint === "h3-image-int8" ||
       active?.checkpoint === "h3-image-nvfp4"
     ) {
@@ -116,14 +168,21 @@ export function CreativeModelPicker() {
     }
   }, [active?.checkpoint]);
 
+  const availableRuntimes = isSelectedVideo
+    ? data?.video_runtimes || []
+    : data?.runtimes || [];
+
   useEffect(() => {
     if (!data) return;
-    if (!runtimeId && data.runtimes.length > 0) {
-      setRuntimeId(data.runtimes[0].id);
+    if (
+      availableRuntimes.length > 0 &&
+      !availableRuntimes.some((r) => r.id === runtimeId)
+    ) {
+      setRuntimeId(availableRuntimes[0].id);
     }
     if (gpuUuids.length === 0 && data.gpus.length >= 2) {
-      if (data.active_service?.gpu_uuids?.length) {
-        setGpuUuids(data.active_service.gpu_uuids);
+      if (active?.gpu_uuids?.length) {
+        setGpuUuids(active.gpu_uuids);
       } else {
         const free = data.gpus.filter((g) => !g.llm_owner && !g.busy_external);
         if (free.length >= 4) setGpuUuids(free.slice(0, 4).map((g) => g.uuid));
@@ -132,18 +191,30 @@ export function CreativeModelPicker() {
         else setGpuUuids(data.gpus.slice(0, 2).map((g) => g.uuid));
       }
     }
-  }, [data, runtimeId, gpuUuids.length]);
+  }, [data, availableRuntimes, runtimeId, gpuUuids.length, active?.gpu_uuids]);
 
-  const chosenModel = data?.models.find((m) => m.id === modelId);
+  const videoModels = data?.video_models || [];
+  const imageModels = data?.models || [];
+  const chosenModel = isSelectedVideo
+    ? videoModels.find((m) => m.id === modelId)
+    : imageModels.find((m) => m.id === modelId);
   const gpus = data?.gpus || [];
   const chosenRuntime =
-    data?.runtimes.find((r) => r.id === runtimeId)?.id || data?.runtimes[0]?.id || "";
+    availableRuntimes.find((r) => r.id === runtimeId)?.id ||
+    availableRuntimes[0]?.id ||
+    "";
 
-  async function handleDownload(targetId: "h3-image-int8" | "h3-image-nvfp4") {
+  async function handleDownload(
+    targetId: "h3-video-int8" | "h3-image-int8" | "h3-image-nvfp4",
+  ) {
     setBusy(true);
     setError("");
     try {
-      await mutation(`/api/creative/h3-image/download/${targetId}`);
+      const url =
+        targetId === "h3-video-int8"
+          ? `/api/creative/h3-video/download/${targetId}`
+          : `/api/creative/h3-image/download/${targetId}`;
+      await mutation(url);
       refresh();
       refreshData();
     } catch (e) {
@@ -157,7 +228,10 @@ export function CreativeModelPicker() {
     setBusy(true);
     setError("");
     try {
-      const res = await fetch("/api/creative/h3-image/load", {
+      const endpoint = isSelectedVideo
+        ? "/api/creative/h3-video/load"
+        : "/api/creative/h3-image/load";
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -198,7 +272,7 @@ export function CreativeModelPicker() {
     setBusy(true);
     setError("");
     try {
-      await api("/api/creative/h3-image/unload", { method: "POST" });
+      await api("/api/creative/native/unload", { method: "POST" });
       refresh();
       refreshData();
       setOpen(false);
@@ -240,11 +314,7 @@ export function CreativeModelPicker() {
           : t("创作模型", "Creative model");
 
   const displayName =
-    active?.checkpoint === "h3-image-nvfp4"
-      ? "MiniMax-H3-Image · NVFP4"
-      : active?.checkpoint === "h3-image-int8"
-        ? "MiniMax-H3-Image · INT8"
-        : active?.name || t("选择生图模型", "Select image model");
+    creativeServiceTitle(active) || t("选择创作模型", "Select creative model");
 
   return (
     <>
@@ -284,7 +354,7 @@ export function CreativeModelPicker() {
             if (!v) setImpacts(null);
           }
         }}
-        title={t("生图模型管理 · MiniMax-H3-Image", "Image Model · MiniMax-H3-Image")}
+        title={t("创作模型管理 · MiniMax-H3", "Creative Models · MiniMax-H3")}
       >
         <div className="oc-h3img-modal">
           {active && (activeState === "ready" || activeState === "loading") && (
@@ -358,13 +428,107 @@ export function CreativeModelPicker() {
 
           <div className="oc-h3img-section">
             <span className="oc-h3img-label">
+              <Film size={13} />{" "}
               {t(
-                "选择模型精度（整套切换：DiT + 文本编码器）",
-                "Model precision (DiT + Text Encoder)",
+                "视频生成模型（剪枝 INT8 + Turbo 8 步 + Sol-VAE + 原生立体声）",
+                "Video Model (Pruned INT8 + Turbo 8-step + Sol-VAE + Audio)",
               )}
             </span>
             <div className="oc-h3img-model-cards">
-              {(data?.models || []).map((m) => {
+              {videoModels.map((m) => {
+                const selected = modelId === m.id;
+                const isLoaded =
+                  activeState === "ready" && active?.checkpoint === m.id;
+                const dlJob = m.download_jobs?.[0];
+                const dlPct =
+                  dlJob && typeof dlJob.percent === "number"
+                    ? ` ${Math.round(dlJob.percent)}%`
+                    : "";
+                return (
+                  <div
+                    key={m.id}
+                    role="button"
+                    tabIndex={0}
+                    className={`oc-h3img-card ${selected ? "selected" : ""}`}
+                    onClick={() => {
+                      setModelId(m.id);
+                      setImpacts(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        setModelId(m.id);
+                        setImpacts(null);
+                      }
+                    }}
+                  >
+                    <div className="oc-h3img-card-head">
+                      <strong>{m.short_name}</strong>
+                      {isLoaded ? (
+                        <span className="oc-h3img-badge ready">
+                          <CheckCircle2 size={12} /> {t("运行中", "Running")}
+                        </span>
+                      ) : m.downloaded ? (
+                        <span className="oc-h3img-badge ok">
+                          {t("已下载", "Downloaded")}
+                        </span>
+                      ) : m.downloading ? (
+                        <span className="oc-h3img-badge dl">
+                          <LoaderCircle size={12} className="animate-spin" />{" "}
+                          {t("下载中", "Downloading")}
+                          {dlPct}
+                        </span>
+                      ) : (
+                        <span className="oc-h3img-badge miss">
+                          {bytes(m.download_bytes)}
+                        </span>
+                      )}
+                    </div>
+                    <p>
+                      {t(
+                        "Ref2VA 多图参考（最多 9 图）+ 3~15 秒有声视频，支持 7 种比例与 480p/544p/768p。",
+                        "Ref2VA up to 9 reference images + 3–15s audio-video across 7 aspect ratios.",
+                      )}
+                      {m.reused_text_encoder
+                        ? t(
+                            " 已自动复用 H3-Image 的 27 GB 文本编码器。",
+                            " Reusing H3-Image 27 GB text encoder.",
+                          )
+                        : ""}
+                    </p>
+                    {!m.downloaded && !m.downloading && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDownload(m.id);
+                        }}
+                      >
+                        <Download size={13} />
+                        {t(
+                          `从 ModelScope 下载 (${bytes(m.download_bytes)})`,
+                          `Download (${bytes(m.download_bytes)})`,
+                        )}
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="oc-h3img-section">
+            <span className="oc-h3img-label">
+              <ImageIcon size={13} />{" "}
+              {t(
+                "图片生成模型（整套切换：DiT + 文本编码器）",
+                "Image Models (DiT + Text Encoder)",
+              )}
+            </span>
+            <div className="oc-h3img-model-cards">
+              {imageModels.map((m) => {
                 const selected = modelId === m.id;
                 const isLoaded =
                   activeState === "ready" && active?.checkpoint === m.id;
@@ -445,7 +609,7 @@ export function CreativeModelPicker() {
             <span className="oc-h3img-label">
               <Cpu size={13} />{" "}
               {t(
-                `运行显卡（已选 ${gpuUuids.length} / ${gpus.length} 张 · ${gpuUuids.length === 4 ? "4卡全速 ~3.6s" : gpuUuids.length === 2 ? "2卡紧凑 ~8.9s" : "请选择 2 张或 4 张"}）`,
+                `运行显卡（已选 ${gpuUuids.length} / ${gpus.length} 张 · ${gpuUuids.length === 4 ? (isSelectedVideo ? "4卡全速" : "4卡全速 ~3.6s") : gpuUuids.length === 2 ? (isSelectedVideo ? "2卡紧凑" : "2卡紧凑 ~8.9s") : "请选择 2 张或 4 张"}）`,
                 `GPUs (${gpuUuids.length}/${gpus.length} selected)`,
               )}
             </span>
@@ -495,7 +659,7 @@ export function CreativeModelPicker() {
                     setImpacts(null);
                   }}
                 >
-                  {t("全部 4 卡（全速 ~3.6s）", "All 4 GPUs (~3.6s)")}
+                  {t(isSelectedVideo ? "全部 4 卡（全速）" : "全部 4 卡（全速 ~3.6s）", "All 4 GPUs (Full)")}
                 </button>
               )}
             </div>
@@ -549,13 +713,13 @@ export function CreativeModelPicker() {
 
           <div className="oc-h3img-section">
             <span className="oc-h3img-label">{t("运行环境", "Runtime")}</span>
-            {data?.runtimes.length ? (
+            {availableRuntimes.length ? (
               <select
                 className="oc-h3img-select"
                 value={chosenRuntime}
                 onChange={(e) => setRuntimeId(e.target.value)}
               >
-                {data.runtimes.map((r) => (
+                {availableRuntimes.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name}
                     {r.version ? ` (${r.version})` : ""}
@@ -564,10 +728,15 @@ export function CreativeModelPicker() {
               </select>
             ) : (
               <p className="oc-h3img-warn">
-                {t(
-                  "未检测到支持 image-serve 的 1CatRT 运行环境，请先安装或更新 1CatRT 开发版。",
-                  "No 1CatRT runtime with image-serve support detected.",
-                )}
+                {isSelectedVideo
+                  ? t(
+                      "未检测到支持 video-serve 的 1CatRT 运行环境，请先安装或更新新版 1CatRT。",
+                      "No 1CatRT runtime with video-serve support detected.",
+                    )
+                  : t(
+                      "未检测到支持 image-serve 的 1CatRT 运行环境，请先安装或更新 1CatRT 开发版。",
+                      "No 1CatRT runtime with image-serve support detected.",
+                    )}
               </p>
             )}
           </div>

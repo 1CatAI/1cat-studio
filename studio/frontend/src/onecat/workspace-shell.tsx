@@ -1,5 +1,5 @@
 import { CreativeModes } from "./creative/modes";
-import { CreativeModelPicker, useH3ImageStatus } from "./creative/h3-image-loader";
+import { CreativeModelPicker, isVideoCreativeService, useH3ImageStatus } from "./creative/h3-image-loader";
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
@@ -113,7 +113,12 @@ export function Shell() {
   const readyCount = engine?.ready_count ?? (engine?.state === "ready" ? 1 : 0);
   const isCreativeRoute = path === "/canvas" || path === "/creative";
   const { data: creativeStatus } = useH3ImageStatus(true);
-  const creativeActive = creativeStatus?.active_service || null;
+  const creativeActive =
+    creativeStatus?.active_native_service ||
+    creativeStatus?.active_video_service ||
+    creativeStatus?.active_service ||
+    null;
+  const creativeIsVideo = isVideoCreativeService(creativeActive);
   const creativeState = creativeActive?.instance?.state || "stopped";
   const creativeGpus = creativeActive?.gpu_uuids?.length || 0;
   const creativeRunning = creativeState === "ready" || creativeState === "loading";
@@ -629,9 +634,13 @@ export function Shell() {
                   : engine?.state === "ready"
                     ? t("就绪", "Ready")
                     : creativeState === "ready"
-                      ? t(`生图就绪 · ${creativeGpus}卡`, `Image ready · ${creativeGpus} GPU`)
+                      ? creativeIsVideo
+                        ? t(`视频就绪 · ${creativeGpus}卡`, `Video ready · ${creativeGpus} GPU`)
+                        : t(`生图就绪 · ${creativeGpus}卡`, `Image ready · ${creativeGpus} GPU`)
                       : creativeState === "loading"
-                        ? t("生图加载中", "Image loading")
+                        ? creativeIsVideo
+                          ? t("视频加载中", "Video loading")
+                          : t("生图加载中", "Image loading")
                         : jobLabel(engine?.state || "", t) || "—"}
             </span>
             <DecodeStatus />

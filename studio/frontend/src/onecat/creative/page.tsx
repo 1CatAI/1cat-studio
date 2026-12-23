@@ -51,6 +51,7 @@ type Draft = {
   num_frames: number;
   seed: number;
   min_generation_area: number;
+  ref_image_size: "match" | "max";
   references: Ref[];
   fast: boolean;
 };
@@ -62,13 +63,14 @@ type Prepared = {
 };
 type Pending = { prepared: Prepared; requestKey: string };
 const initial = (kind: Kind): Draft => ({
-  model: kind === "video" ? "h3-fasth3" : "h3-image-int8",
+  model: kind === "video" ? "h3-video-int8" : "h3-image-int8",
   prompt: "",
-  width: kind === "video" ? 1280 : 1024,
-  height: kind === "video" ? 736 : 1024,
-  num_frames: kind === "video" ? 120 : 107,
+  width: kind === "video" ? 960 : 1024,
+  height: kind === "video" ? 544 : 1024,
+  num_frames: kind === "video" ? 124 : 107,
   seed: 42,
   min_generation_area: 4194304,
+  ref_image_size: "match",
   references: [],
   fast: false,
 });
@@ -83,6 +85,9 @@ const intent = (draft: Draft) => ({
   seed: draft.seed,
   ...(draft.model.startsWith("h3-image-")
     ? { min_generation_area: draft.min_generation_area }
+    : {}),
+  ...(draft.model === "h3-video-int8"
+    ? { ref_image_size: draft.ref_image_size }
     : {}),
   fast: draft.fast === true,
   references: draft.references.map(({ asset_id, role }) => ({
@@ -105,6 +110,7 @@ function restoreDraft(raw: unknown, kind: Kind): Draft {
     num_frames: number(value.num_frames, 107),
     seed: number(value.seed, 42),
     min_generation_area: number(value.min_generation_area, 4194304),
+    ref_image_size: value.ref_image_size === "max" ? "max" : "match",
     fast: kind === "video" && value.fast === true,
     references:
       kind === "video" && Array.isArray(value.references)
@@ -190,11 +196,18 @@ export default function CreativePage() {
           ...restoreDraft(prev, "image"),
           model: nextId,
         }));
+      } else if (nextId === "h3-video-int8") {
+        setKind("video");
+        setVideoDraft((prev) => ({
+          ...restoreDraft(prev, "video"),
+          model: nextId,
+          fast: false,
+        }));
       }
     };
     window.addEventListener(CREATIVE_MODEL_EVENT, onHeaderSelect);
     return () => window.removeEventListener(CREATIVE_MODEL_EVENT, onHeaderSelect);
-  }, [setKind, setImageDraft]);
+  }, [setKind, setImageDraft, setVideoDraft]);
   const hasAnyActiveRun =
     hasActiveHistory ||
     submitted.some((r) => !terminal(r.state)) ||
@@ -207,8 +220,13 @@ export default function CreativePage() {
     }, 1000);
     return () => clearInterval(timer);
   }, [hasAnyActiveRun]);
-  const partition = draft.references.some((r) => r.role === "reference") ? "ref2va" : "fl2va";
-  const models = (catalog?.models || []).filter((m) => m.kind === kind && (!m.partition || m.partition === partition));
+  const isNativeVideo = draft.model === "h3-video-int8";
+  const partition = isNativeVideo || draft.references.some((r) => r.role === "reference") ? "ref2va" : "fl2va";
+  const models = (catalog?.models || []).filter(
+    (m) =>
+      m.kind === kind &&
+      (!m.partition || m.partition === partition || m.id === "h3-video-int8"),
+  );
   const model = models.find((m) => m.id === draft.model);
   const workflowVariant = model?.variants?.[partition];
   const selectedVariant = (v?: ModelVariant) => v?.resolutions?.[String(Math.min(draft.width, draft.height))] || v;
@@ -412,6 +430,36 @@ export default function CreativePage() {
   }
   function asFirstFrame(asset: Asset) {
     const value = restoreDraft(videoDraft, "video");
+    const nativeVid = catalog?.models.find(
+      (candidate) => candidate.id === "h3-video-int8" && candidate.runtime_available,
+    );
+    if (nativeVid) {
+      const sizes = nativeVid.variants?.ref2va?.sizes || nativeVid.sizes;
+      const size =
+        sizes.find(([w, h]) => w === value.width && h === value.height) ||
+        sizeForRatio(sizes, [value.width, value.height], aspectRatio(value.width, value.height)) ||
+        sizes[0];
+      value.model = nativeVid.id;
+      value.fast = false;
+      if (size) [value.width, value.height] = size;
+      if (!nativeVid.frames.includes(value.num_frames)) value.num_frames = nativeVid.frames[1] || nativeVid.frames[0];
+      const existingRefs = value.references.filter(
+        (r) => r.role === "reference" && r.asset_id !== asset.id,
+      );
+      value.references = [
+        ...existingRefs,
+        { asset_id: asset.id, role: "reference" as const, asset },
+      ].slice(0, 9);
+      if (!value.prompt.includes("<Picture 1>")) {
+        value.prompt = value.prompt.trim()
+          ? `<Picture 1> ${value.prompt}`
+          : "<Picture 1> ";
+      }
+      setVideoDraft(value);
+      setKind("video");
+      promptRef.current?.focus();
+      return;
+    }
     const compatible = catalog?.models.filter((candidate) =>
       candidate.kind === "video" && !candidate.text_only && candidate.partition !== "ref2va",
     ) || [];
@@ -419,7 +467,7 @@ export default function CreativePage() {
       || compatible.find((candidate) => candidate.id === "h3")
       || compatible[0];
     if (!target) {
-      setError(t("未找到支持首帧的模型，请先查看创作模型。", "No model supports first frames. Check your creative models first."));
+      setError(t("未找到支持参考图的视频模型，请先查看创作模型。", "No video model supports image references. Check your creative models first."));
       return;
     }
     const sizes = target.variants?.fl2va?.sizes || target.sizes;
@@ -436,6 +484,12 @@ export default function CreativePage() {
     ];
     setVideoDraft(value);
     setKind("video");
+    promptRef.current?.focus();
+  }
+  function insertRefTag(tag: string) {
+    const cur = draft.prompt;
+    const sep = cur && !cur.endsWith(" ") ? " " : "";
+    update({ prompt: `${cur}${sep}${tag} ` });
     promptRef.current?.focus();
   }
   async function toCanvas(run: Run) {
@@ -499,71 +553,141 @@ export default function CreativePage() {
         />
         <div className="oc-generation-references">
           <AnimatePresence initial={false}>
-            {draft.references.map((ref) => (
-              <motion.div
-                key={ref.asset_id + ref.role}
-                initial={enabled ? { opacity: 0, scale: 0.94 } : false}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.94 }}
-                transition={{ duration: enabled ? MOTION.state : 0 }}
-                className="oc-generation-reference"
-              >
-                {ref.asset.thumbnail_url || ref.asset.kind === "image" ? (
-                  <img
-                    src={ref.asset.thumbnail_url || ref.asset.url}
-                    alt={ref.asset.name}
-                  />
-                ) : (
-                  <Film size={22} />
-                )}
-                <small>
-                  {ref.role === "first"
-                    ? t("首帧", "First frame")
-                    : ref.role === "last"
-                      ? t("尾帧", "Last frame")
-                      : t("参考素材", "Reference")}
-                </small>
-                <button
-                  type="button"
-                  aria-label={t("移除素材", "Remove reference")}
-                  onClick={() =>
-                    update({
-                      references: draft.references.filter((r) => r !== ref),
-                    })
-                  }
-                >
-                  <X size={13} />
-                </button>
-              </motion.div>
-            ))}
+            {(() => {
+              let imgIdx = 0;
+              let vidIdx = 0;
+              let audIdx = 0;
+              return draft.references.map((ref) => {
+                let refTag = "";
+                if (ref.role === "reference") {
+                  if (ref.asset.kind === "image") refTag = `<Picture ${++imgIdx}>`;
+                  else if (ref.asset.kind === "video") refTag = `<Video ${++vidIdx}>`;
+                  else if (ref.asset.kind === "audio") refTag = `<Audio ${++audIdx}>`;
+                }
+                return (
+                  <motion.div
+                    key={ref.asset_id + ref.role}
+                    initial={enabled ? { opacity: 0, scale: 0.94 } : false}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.94 }}
+                    transition={{ duration: enabled ? MOTION.state : 0 }}
+                    className="oc-generation-reference"
+                  >
+                    {ref.asset.thumbnail_url || ref.asset.kind === "image" ? (
+                      <img
+                        src={ref.asset.thumbnail_url || ref.asset.url}
+                        alt={ref.asset.name}
+                      />
+                    ) : (
+                      <Film size={22} />
+                    )}
+                    {refTag && isNativeVideo ? (
+                      <small
+                        role="button"
+                        tabIndex={0}
+                        title={t(`点击插入 ${refTag} 到提示词`, `Click to insert ${refTag} into prompt`)}
+                        style={{ cursor: "pointer" }}
+                        onClick={() => insertRefTag(refTag)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") insertRefTag(refTag);
+                        }}
+                      >
+                        {refTag}
+                      </small>
+                    ) : (
+                      <small>
+                        {ref.role === "first"
+                          ? t("首帧", "First frame")
+                          : ref.role === "last"
+                            ? t("尾帧", "Last frame")
+                            : t("参考素材", "Reference")}
+                      </small>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={t("移除素材", "Remove reference")}
+                      onClick={() =>
+                        update({
+                          references: draft.references.filter((r) => r !== ref),
+                        })
+                      }
+                    >
+                      <X size={13} />
+                    </button>
+                  </motion.div>
+                );
+              });
+            })()}
           </AnimatePresence>
-          {kind === "video" && model && !model.text_only &&
-            (["first", "last", "reference"] as const).map((role) => (
-              <label key={role} className="oc-generation-upload">
-                <Plus size={16} />
-                {role === "first"
-                  ? t("首帧", "First frame")
-                  : role === "last"
-                    ? t("尾帧", "Last frame")
-                    : t("参考素材", "References")}
-                <input
-                  type="file"
-                  disabled={uploading}
-                  multiple={role === "reference"}
-                  accept={
-                    role === "reference"
-                      ? "image/*,video/mp4,audio/*"
-                      : "image/*"
-                  }
-                  onChange={(event) => {
-                    void upload(event.target.files, role);
-                    event.target.value = "";
-                  }}
-                />
-              </label>
-            ))}
+          {kind === "video" && model && !model.text_only && (
+            isNativeVideo ? (
+              <>
+                <label className="oc-generation-upload">
+                  <Plus size={16} />
+                  {t("参考图（最多 9 张）", "Ref images (up to 9)")}
+                  <input
+                    type="file"
+                    disabled={uploading}
+                    multiple
+                    accept="image/*"
+                    onChange={(event) => {
+                      void upload(event.target.files, "reference");
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+                <label className="oc-generation-upload">
+                  <Plus size={16} />
+                  {t("参考视频 / 音频", "Ref video / audio")}
+                  <input
+                    type="file"
+                    disabled={uploading}
+                    multiple
+                    accept="video/mp4,audio/*"
+                    onChange={(event) => {
+                      void upload(event.target.files, "reference");
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+              </>
+            ) : (
+              (["first", "last", "reference"] as const).map((role) => (
+                <label key={role} className="oc-generation-upload">
+                  <Plus size={16} />
+                  {role === "first"
+                    ? t("首帧", "First frame")
+                    : role === "last"
+                      ? t("尾帧", "Last frame")
+                      : t("参考素材", "References")}
+                  <input
+                    type="file"
+                    disabled={uploading}
+                    multiple={role === "reference"}
+                    accept={
+                      role === "reference"
+                        ? "image/*,video/mp4,audio/*"
+                        : "image/*"
+                    }
+                    onChange={(event) => {
+                      void upload(event.target.files, role);
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+              ))
+            )
+          )}
           {uploading && <LoaderCircle size={18} className="animate-spin" />}
         </div>
+        {isNativeVideo && draft.references.length > 0 && (
+          <p className="oc-generation-reference-note">
+            {t(
+              "提示词中可用 <Picture 1>、<Video 1>、<Audio 1> 指定参考素材（点击上方标签即可一键插入）。",
+              "Reference uploaded assets in your prompt with <Picture 1>, <Video 1>, or <Audio 1> (click a badge above to insert).",
+            )}
+          </p>
+        )}
         {draft.references.some((r) => r.role !== "reference") && (
           <p className="oc-generation-reference-note">
             {t(
@@ -645,7 +769,48 @@ export default function CreativePage() {
               </label>
             </>
           )}
-          {kind === "video" && (
+          {kind === "video" && isNativeVideo && (
+            <>
+              {draft.references.some((r) => r.asset.kind === "image") && (
+                <label>
+                  <span>{t("参考图缩放", "Ref image scale")}</span>
+                  <select
+                    aria-label={t("参考图缩放", "Ref image scale")}
+                    value={draft.ref_image_size}
+                    onChange={(e) =>
+                      update({ ref_image_size: e.target.value === "max" ? "max" : "match" })
+                    }
+                  >
+                    <option value="match">{t("匹配画幅（推荐）", "Match canvas")}</option>
+                    <option value="max">{t("保留高清细节（2K）", "Preserve detail (2K)")}</option>
+                  </select>
+                </label>
+              )}
+              <label className="oc-generation-seed">
+                <span>{t("随机种子", "Seed")}</span>
+                <div className="oc-generation-seed-row">
+                  <input
+                    type="number"
+                    min={0}
+                    max={2147483647}
+                    value={draft.seed}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      if (Number.isFinite(n) && n >= 0 && n <= 2147483647) update({ seed: Math.floor(n) });
+                    }}
+                  />
+                  <button
+                    type="button"
+                    title={t("随机种子", "Randomize seed")}
+                    onClick={() => update({ seed: newSeed() })}
+                  >
+                    <RefreshCw size={13} />
+                  </button>
+                </div>
+              </label>
+            </>
+          )}
+          {kind === "video" && !isNativeVideo && (
             <div className="oc-generation-fast">
               <label htmlFor="creative-fast">{t("Fast · 实验性", "Fast · Experimental")}</label>
               <Switch id="creative-fast" aria-describedby="creative-fast-note"
@@ -671,7 +836,7 @@ export default function CreativePage() {
                 : t("生成", "Generate")}
           </Button>
         </div>
-        {kind === "video" && <p id="creative-fast-note" className="oc-generation-fast-note">
+        {kind === "video" && !isNativeVideo && <p id="creative-fast-note" className="oc-generation-fast-note">
           {!catalog ? t("正在读取模型能力…", "Loading model capabilities…") : model?.fast_variant
             ? draft.fast
               ? t("VSA 稀疏注意力使用原始浮点权重和 FastH3 适配器。画质仍在验证。首次使用会下载组件并重新加载模型。", "VSA sparse attention uses the original floating-point weights and the FastH3 adapter. Output quality is still being evaluated. First use downloads the required components and reloads the model.")
@@ -841,7 +1006,7 @@ export default function CreativePage() {
                   ))}
                   {run.assets[0]?.kind === "image" && (
                     <button disabled={!catalog} onClick={() => asFirstFrame(run.assets[0])}>
-                      {t("作为视频首帧", "Use as first frame")}
+                      {t("用作视频参考图", "Use as video ref")}
                     </button>
                   )}
                   {run.assets.length > 0 && (

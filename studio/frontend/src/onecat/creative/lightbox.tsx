@@ -324,7 +324,7 @@ export function CreationLightbox({
                     </span>
                   )}
                   <span>
-                    {t("6步去噪", "6-step DiT")} {timing.denoise_seconds.toFixed(2)}s
+                    {isImage ? t("6步去噪", "6-step DiT") : t("8步去噪", "8-step DiT")} {timing.denoise_seconds.toFixed(2)}s
                   </span>
                   {timing.decode_seconds != null && (
                     <span>
@@ -346,7 +346,7 @@ export function CreationLightbox({
                     download
                   >
                     <Download size={15} />
-                    {t("下载原图", "Download PNG")}
+                    {isImage ? t("下载原图", "Download PNG") : t("下载视频", "Download MP4")}
                   </a>
                 )}
                 <div className="oc-lightbox-action-grid">

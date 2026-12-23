@@ -71,6 +71,23 @@ def inspect_cli(binary: Path, cwd: str | None, env: dict) -> dict:
                 image_serve_flags = sorted(found)
     except (OSError, subprocess.TimeoutExpired):
         pass
+    video_serve_flags: list[str] = []
+    try:
+        vid_res = subprocess.run(
+            [str(binary), "video-serve", "--help"],
+            cwd=cwd or None,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if vid_res.returncode == 0:
+            found = set(re.findall(r"(?<![\w-])--[a-zA-Z0-9][\w.-]*", vid_res.stdout))
+            if {"--model", "--host", "--port"} <= found:
+                video_serve_flags = sorted(found)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
     return {
         "runtime_kind": "native_v2",
         "engine_version": version[1],
@@ -79,6 +96,8 @@ def inspect_cli(binary: Path, cwd: str | None, env: dict) -> dict:
         "serve_flags": sorted(flags),
         "h3_image_serve": bool(image_serve_flags),
         "image_serve_flags": image_serve_flags,
+        "h3_video_serve": bool(video_serve_flags),
+        "video_serve_flags": video_serve_flags,
         "studio_bridge": {
             "schema_version": "1cat-studio-bridge/v1",
             "native_v2": True,

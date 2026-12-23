@@ -53,9 +53,11 @@ def endpoint(value: str) -> str:
 
 
 def runtime_support(runtime: dict, kind: str = "h3-local") -> bool:
-    from . import h3_image
+    from . import h3_image, h3_video
 
     if kind == "image-local" and h3_image.supported(runtime):
+        return True
+    if kind == "h3-local" and h3_video.supported(runtime):
         return True
     raw_source = str(runtime.get("capabilities", {}).get("source_path") or "").strip()
     if not raw_source:
@@ -80,7 +82,7 @@ def runtime_support(runtime: dict, kind: str = "h3-local") -> bool:
 
 
 def local_paths(record: dict):
-    from . import h3_image
+    from . import h3_image, h3_video
 
     root = Path(record["model"]).expanduser().resolve()
     if not root.is_dir():
@@ -98,6 +100,10 @@ def local_paths(record: dict):
         for folder in ("transformer", "text_encoder", "tokenizer", "vae", "scheduler"):
             if not (root / folder).is_dir():
                 raise ValueError(f"Missing local image component: {folder}")
+        record["model"] = str(root)
+        return
+    if record["kind"] == "h3-local" and h3_video.is_checkpoint(record.get("checkpoint")):
+        h3_video.validate_root(root, record["checkpoint"])
         record["model"] = str(root)
         return
     for folder in ("text_encoder", "tokenizer", "processor", "video_vae", "audio_vae"):
@@ -154,13 +160,18 @@ def save(value: Service) -> dict:
         ):
             raise ValueError("This service has pending creative tasks")
     if value.kind in {"h3-local", "image-local"}:
-        from . import h3_image
+        from . import h3_image, h3_video
 
         runtime = require("runtimes", value.runtime_id)
         if value.kind == "image-local" and h3_image.is_checkpoint(value.checkpoint):
             if not h3_image.supported(runtime):
                 raise ValueError(
                     "Import a 1CatRT runtime with native MiniMax-H3-Image support in Setup."
+                )
+        elif value.kind == "h3-local" and h3_video.is_checkpoint(value.checkpoint):
+            if not h3_video.supported(runtime):
+                raise ValueError(
+                    "Import a 1CatRT runtime with native MiniMax-H3-Video support in Setup."
                 )
         elif not runtime_support(runtime, record["kind"]):
             raise ValueError(
@@ -174,6 +185,11 @@ def save(value: Service) -> dict:
                     )
             elif len(value.gpu_uuids) != 1:
                 raise ValueError("Native Z-Image requires exactly one GPU")
+        elif value.kind == "h3-local" and h3_video.is_checkpoint(value.checkpoint):
+            if len(value.gpu_uuids) not in {2, 4}:
+                raise ValueError(
+                    "MiniMax-H3-Video requires 2 GPUs (compact mode) or 4 GPUs (full speed)"
+                )
         if not value.gpu_uuids or len(value.gpu_uuids) != len(set(value.gpu_uuids)):
             raise ValueError("Select an explicit set of GPUs")
         known = {g["uuid"] for g in gpu.snapshot()["gpus"]}
@@ -421,7 +437,16 @@ def check(record: dict) -> dict:
                 raise ValueError("The loaded image checkpoint differs from this recipe")
         response = http.get("/v1/models")
         response.raise_for_status()
-        expected = record.get("checkpoint") if record["kind"] == "image-local" else record["model"]
+        from . import h3_video
+
+        is_native_video = record["kind"] == "h3-local" and h3_video.is_checkpoint(
+            record.get("checkpoint")
+        )
+        expected = (
+            record.get("checkpoint")
+            if (record["kind"] == "image-local" or is_native_video)
+            else record["model"]
+        )
         if expected not in [m.get("id") for m in response.json().get("data", [])]:
             raise ValueError("The selected model is not exposed by this service")
     with db.connect() as conn:
@@ -590,15 +615,21 @@ def _lifecycle(job: Job):
             raise ServiceBusy(
                 "An owned service is still starting or stopping; inspect its existing task"
             )
-        from . import h3_image
+        from . import h3_image, h3_video
 
         runtime = require("runtimes", record["runtime_id"])
         is_h3_image = record["kind"] == "image-local" and h3_image.is_checkpoint(
             record.get("checkpoint")
         )
+        is_h3_video = record["kind"] == "h3-local" and h3_video.is_checkpoint(
+            record.get("checkpoint")
+        )
         if is_h3_image:
             if not h3_image.supported(runtime):
                 raise ValueError("The runtime no longer provides native MiniMax-H3-Image support")
+        elif is_h3_video:
+            if not h3_video.supported(runtime):
+                raise ValueError("The runtime no longer provides native MiniMax-H3-Video support")
         elif not runtime_support(runtime, record["kind"]):
             raise ValueError("The runtime no longer provides the required native media API")
         from .fasth3 import is_service, supported
@@ -645,6 +676,8 @@ def _lifecycle(job: Job):
         fast_options: list[str] = []
         if is_h3_image:
             argv = h3_image.build_argv(runtime, record, output, port, len(devices))
+        elif is_h3_video:
+            argv = h3_video.build_argv(runtime, record, output, port, len(devices))
         elif record["kind"] == "image-local":
             argv = [
                 runtime["python_path"],
@@ -695,8 +728,8 @@ def _lifecycle(job: Job):
         logfile = state_root() / "logs" / f"creative-{record['id']}.log"
         engine.archive_engine_log(logfile, current.get("job_id"))
         proc_env = engine.runtime_env(runtime, record)
-        if is_h3_image:
-            # Allow V100 to reach full 1530 MHz SM boost clocks during 6-step diffusion bursts.
+        if is_h3_image or is_h3_video:
+            # Allow V100 to reach full 1530 MHz SM boost clocks during diffusion bursts.
             proc_env.pop("CUDA_DISABLE_PERF_BOOST", None)
         with logfile.open("wb") as log:
             proc = subprocess.Popen(

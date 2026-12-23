@@ -18,7 +18,7 @@ from pydantic import Field, StrictBool, model_validator
 from .. import db, engine, gpu
 from ..config import state_root
 from ..jobs import TERMINAL, Cancelled, Job, create_job, list_jobs, request_cancel
-from . import assets, components, fasth3, h3_image, presets, runs, services
+from . import assets, components, fasth3, h3_image, h3_video, presets, runs, services
 from .output_sizes import (
     H3_SIZES,
     IMAGE_SIZES,
@@ -48,10 +48,22 @@ def output_sizes_for(identity, partition):
 
 MODELS = [
     {
+        "id": h3_video.INT8_MODEL_ID,
+        "name": h3_video.VARIANTS[h3_video.INT8_MODEL_ID]["name"],
+        "kind": "video",
+        "default": True,
+        "recipe": h3_video.VARIANTS[h3_video.INT8_MODEL_ID]["recipe"],
+        "gpu_count": 2,
+        "sizes": h3_video.H3_VIDEO_SIZES,
+        "frames": h3_video.H3_VIDEO_FRAMES,
+        "fps": h3_video.DEFAULT_FPS,
+        "partition": "ref2va",
+    },
+    {
         "id": "h3",
         "name": "MiniMax-H3 + LightX2V Turbo 4step",
         "kind": "video",
-        "default": True,
+        "default": False,
         "recipe": "Turbo 4",
         "gpu_count": 4,
         "sizes": H3_SIZES,
@@ -104,9 +116,9 @@ for identity, name, recipe in (
     ("h3-int8-20step", "MiniMax-H3 INT8 ConvRot · 20 步采样", "INT8 · 20 steps"),
 ):
     MODELS.insert(
-        1 if identity == "h3-turbo8" else 2,
+        2 if identity == "h3-turbo8" else 3,
         {
-            **MODELS[0],
+            **MODELS[1],
             "id": identity,
             "name": name,
             "recipe": recipe,
@@ -126,7 +138,7 @@ def configured_models():
         if not workbench_runtime(runtime, "h3-local"):
             continue
         yield {
-            **MODELS[0],
+            **MODELS[1],
             "id": "native:" + service["id"],
             "name": service["name"],
             "default": False,
@@ -139,13 +151,12 @@ def configured_models():
         }
 
 
-MODELS.insert(3, {
-    **MODELS[0], "id": fasth3.MODEL_ID,
+MODELS.insert(4, {
+    **MODELS[1], "id": fasth3.MODEL_ID,
     "name": "Minimax-H3",
-    "default": True, "recipe": "FastH3 Data-Free", "sizes": fasth3.SIZES,
+    "default": False, "recipe": "FastH3 Data-Free", "sizes": fasth3.SIZES,
     "frames": fasth3.FRAMES, "text_only": True,
 })
-MODELS[0]["default"] = False
 
 
 def model_definition(identity):
@@ -174,6 +185,7 @@ class Intent(Strict):
     num_frames: int = 107
     seed: int = Field(default=42, ge=0, le=2147483647)
     min_generation_area: int | None = Field(default=None, ge=1024, le=4194304)
+    ref_image_size: str | None = Field(default=None, pattern=r"^(match|max)$")
     references: list[Reference] = Field(default_factory=list, max_length=12)
     fast: StrictBool = False
 
@@ -184,13 +196,30 @@ class Intent(Strict):
             raise ValueError("Select the FastH3 Data-Free model to use Fast VSA")
         if (model or {}).get("text_only") and self.references:
             raise ValueError("FastH3 Data-Free currently supports text to video only")
-        partition = "ref2va" if any(r.role == "reference" for r in self.references) else "fl2va"
+        is_native_vid = h3_video.is_checkpoint(self.model)
+        partition = (
+            "ref2va"
+            if (is_native_vid or any(r.role == "reference" for r in self.references))
+            else "fl2va"
+        )
         sizes = (
             output_sizes_for(self.model, partition)
             if self.model in H3_VARIANTS
             else (model or {}).get("sizes", [])
         )
-        if not model or [self.width, self.height] not in sizes:
+        if not model:
+            raise ValueError("Choose a supported native model")
+        if is_native_vid:
+            if [self.width, self.height] not in sizes and (
+                self.width < 256
+                or self.height < 256
+                or self.width > 2048
+                or self.height > 2048
+                or self.width % 32
+                or self.height % 32
+            ):
+                raise ValueError("Choose an output size supported by MiniMax-H3-Video")
+        elif [self.width, self.height] not in sizes:
             raise ValueError("Choose an output size supported by this native model")
         if not self.prompt.strip():
             raise ValueError("Write a prompt before generating")
@@ -203,7 +232,7 @@ class Intent(Strict):
             raise ValueError("Only one first frame and one last frame are supported")
         if "reference" in roles and ("first" in roles or "last" in roles):
             raise ValueError("Use either keyframes or reference materials in one generation")
-        if model.get("partition") and model["partition"] != (
+        if not is_native_vid and model.get("partition") and model["partition"] != (
             "ref2va" if "reference" in roles else "fl2va"
         ):
             raise ValueError(
@@ -221,6 +250,8 @@ class Submit(Strict):
 def workflow(intent: Intent) -> str:
     if not is_video(intent.model):
         return "image-text"
+    if h3_video.is_checkpoint(intent.model):
+        return "h3-reference"
     roles = {r.role for r in intent.references}
     if "reference" in roles:
         return "h3-reference"
@@ -246,6 +277,8 @@ def required_components(identity):
         return []  # Files belong to the explicitly configured native service.
     if h3_image.is_checkpoint(identity):
         return h3_image.required_components(identity)
+    if h3_video.is_checkpoint(identity):
+        return h3_video.required_components(identity)
     recipe = next((r for r in presets.RECIPES if r["id"] == identity), None)
     return presets.required(recipe) if recipe else [identity]
 
@@ -254,6 +287,8 @@ def workbench_runtime(runtime, kind):
     if not services.runtime_support(runtime, kind):
         return False
     if kind == "image-local":
+        return True
+    if kind == "h3-local" and h3_video.supported(runtime):
         return True
     from pathlib import Path
 
@@ -269,6 +304,8 @@ def workbench_runtime(runtime, kind):
 def runtime_for(kind, *, fasth3_fast=None, checkpoint=""):
     if kind == "image-local" and h3_image.is_checkpoint(checkpoint):
         candidates = [r for r in db.all_records("runtimes") if h3_image.supported(r)]
+    elif kind == "h3-local" and h3_video.is_checkpoint(checkpoint):
+        candidates = [r for r in db.all_records("runtimes") if h3_video.supported(r)]
     else:
         candidates = [r for r in db.all_records("runtimes") if workbench_runtime(r, kind)]
     if fasth3_fast is not None:
@@ -292,6 +329,10 @@ def validation_status(model, runtime, installed):
         if runtime and h3_image.supported(runtime) and all(
             (installed.get(cid, {}).get("installed") or {}).get("manifest_sha256") for cid in req
         ):
+            return "verified"
+        return "unverified"
+    if h3_video.is_checkpoint(model["id"]):
+        if runtime and h3_video.supported(runtime) and not h3_video.missing_components(model["id"], installed):
             return "verified"
         return "unverified"
     evidence = db.get("creative_validations", model["id"], {})
@@ -333,6 +374,7 @@ def catalog():
         variant = H3_VARIANTS.get(model["id"])
         is_fasth3 = model["id"] == fasth3.MODEL_ID
         is_h3_img = h3_image.is_checkpoint(model["id"])
+        is_h3_vid = h3_video.is_checkpoint(model["id"])
         ids = (
             required_components(fasth3.RECIPES[False])
             if is_fasth3
@@ -340,13 +382,47 @@ def catalog():
             if variant
             else required_components(model["id"])
         )
-        missing = [i for i in ids if not installed.get(i, {}).get("installed")]
+        missing = (
+            h3_video.missing_components(model["id"], installed)
+            if is_h3_vid
+            else [i for i in ids if not installed.get(i, {}).get("installed")]
+        )
         runtime = runtime_for(
             kind,
             fasth3_fast=False if is_fasth3 else None,
-            checkpoint=model["id"] if kind == "image-local" else "",
+            checkpoint=model["id"] if (kind == "image-local" or is_h3_vid) else "",
         )
         metadata = variant_metadata(model["id"], installed)
+        if is_h3_vid:
+            meta_v = h3_video.VARIANTS[model["id"]]
+            manifests = {c["id"]: c for c in components.catalog()}
+            artifacts = [
+                {
+                    "role": manifests[cid].get("role", "transformer"),
+                    "repository": manifests[cid]["repo_id"],
+                    "revision": manifests[cid]["revision"],
+                    "filename": f["path"],
+                }
+                for cid in ids
+                for f in manifests[cid]["files"]
+            ]
+            vinfo = {
+                "name": meta_v["name"],
+                "name_en": meta_v["name_en"],
+                "short_name": meta_v["short_name"],
+                "short_name_en": meta_v["short_name_en"],
+                "denoise_steps": h3_video.DEFAULT_STEPS,
+                "sizes": h3_video.H3_VIDEO_SIZES,
+                "download_bytes": sum(
+                    installed[i].get("download_bytes", installed[i]["bytes"])
+                    for i in missing
+                ),
+                "artifacts": artifacts,
+            }
+            metadata = {
+                "h3_video": True,
+                "variants": {"ref2va": vinfo, "fl2va": vinfo},
+            }
         if is_h3_img:
             meta_v = h3_image.VARIANTS[model["id"]]
             manifests = {c["id"]: c for c in components.catalog()}
@@ -530,17 +606,18 @@ def selection(intent):
     identity = recipe_id(intent)
     kind = "h3-local" if is_video(intent.model) else "image-local"
     is_h3_img = h3_image.is_checkpoint(intent.model)
+    is_h3_vid = h3_video.is_checkpoint(intent.model)
     runtime = runtime_for(
         kind,
         fasth3_fast=intent.fast if intent.model == fasth3.MODEL_ID else None,
-        checkpoint=intent.model if kind == "image-local" else "",
+        checkpoint=intent.model if (kind == "image-local" or is_h3_vid) else "",
     )
     if not runtime:
         raise ValueError(
             "未找到支持该模型的运行环境，请在设置中安装或更新 1CatRT / Update 1CatRT runtime in Setup"
         )
     devices = presets.candidates()[1]
-    needed = 4 if kind == "h3-local" else (2 if is_h3_img else 1)
+    needed = 2 if (is_h3_img or is_h3_vid) else (4 if kind == "h3-local" else 1)
     matching = []
     paths = {c["id"]: c["installed"]["path"] for c in components.listed() if c.get("installed")}
     for service in db.all_records("creative_services"):
@@ -550,9 +627,12 @@ def selection(intent):
         if is_h3_img:
             if not h3_image.supported(svc_rt):
                 continue
+        elif is_h3_vid:
+            if not h3_video.supported(svc_rt):
+                continue
         elif not workbench_runtime(svc_rt, kind):
             continue
-        if is_h3_img:
+        if is_h3_img or is_h3_vid:
             match = service.get("checkpoint") == intent.model and len(
                 service.get("gpu_uuids", [])
             ) in {2, 4}
@@ -586,7 +666,7 @@ def selection(intent):
             )
         valid_gpu_count = (
             len(service.get("gpu_uuids", [])) in {2, 4}
-            if is_h3_img
+            if (is_h3_img or is_h3_vid)
             else len(service.get("gpu_uuids", [])) == needed
         )
         if (
@@ -607,7 +687,7 @@ def selection(intent):
         }
     if len(devices) < needed:
         raise ValueError(f"This recipe needs at least {needed} V100 32 GB GPUs")
-    if is_h3_img:
+    if is_h3_img or is_h3_vid:
         # Prefer 4 free cards for full speed; if an LLM occupies 2 cards, use the 2 free cards
         # in --compact mode without interrupting the LLM; otherwise use 4 cards (or 2 on 2-GPU hosts).
         free_devs = [d for d in devices if not d.get("processes")]
@@ -703,7 +783,12 @@ def document(intent, sid):
             num_frames=intent.num_frames,
             seed=intent.seed,
             min_generation_area=intent.min_generation_area,
-            num_inference_steps=4 if intent.model == fasth3.MODEL_ID else H3_VARIANTS[intent.model][1] + 1
+            ref_image_size=intent.ref_image_size,
+            num_inference_steps=4
+            if intent.model == fasth3.MODEL_ID
+            else h3_video.DEFAULT_STEPS
+            if h3_video.is_checkpoint(intent.model)
+            else H3_VARIANTS[intent.model][1] + 1
             if intent.model in H3_VARIANTS
             else None,
         ),
@@ -732,6 +817,7 @@ def prepare(intent: Intent, chosen=None, canvas=None):
     provisional = existing or {
         "kind": "h3-local" if is_video(intent.model) else "image-local",
         "partition": "ref2va" if workflow(intent) == "h3-reference" else "fl2va",
+        "checkpoint": intent.model if (h3_image.is_checkpoint(intent.model) or h3_video.is_checkpoint(intent.model)) else "",
         "lora_path": next(
             (
                 c["files"][0]["path"]
@@ -743,7 +829,12 @@ def prepare(intent: Intent, chosen=None, canvas=None):
     }
     runs.validate_request(doc, "generation", provisional)
     required = required_components(chosen["recipe_id"])
-    missing = [c for c in components.listed() if c["id"] in required and not c.get("installed")]
+    installed_map = {c["id"]: c for c in components.listed()}
+    if h3_video.is_checkpoint(intent.model):
+        missing_ids = set(h3_video.missing_components(intent.model, installed_map))
+        missing = [c for c in installed_map.values() if c["id"] in missing_ids]
+    else:
+        missing = [c for c in installed_map.values() if c["id"] in required and not c.get("installed")]
     record = {
         "id": db.uid(),
         "canvas": canvas,
@@ -829,8 +920,10 @@ def submit(payload: Submit):
         fast_ready = (
             not canvas
             and service is not None
-            and service.get("kind") == "image-local"
-            and h3_image.is_checkpoint(service.get("checkpoint"))
+            and (
+                (service.get("kind") == "image-local" and h3_image.is_checkpoint(service.get("checkpoint")))
+                or (service.get("kind") == "h3-local" and h3_video.is_checkpoint(service.get("checkpoint")))
+            )
             and not prepared.get("missing_components")
             and not prepared.get("impacts")
             and services.instance(service["id"]).get("state") == "ready"
@@ -958,13 +1051,16 @@ def execute(job):
                         detail="等待前一项创作 / Waiting for the previous creation",
                     )
                     time.sleep(0.5)
+            installed_map = {c["id"]: c for c in components.listed()}
             for component in required_components(chosen["recipe_id"]):
-                if next((c for c in components.listed() if c["id"] == component), {}).get(
-                    "installed"
-                ):
+                if h3_video.is_checkpoint(intent.model):
+                    if h3_video.component_installed(component, installed_map):
+                        continue
+                elif installed_map.get(component, {}).get("installed"):
                     continue
                 child, owned = components.schedule_download(component)
                 wait_child(job, record["id"], child, "downloading", cancel_child=owned)
+                installed_map = {c["id"]: c for c in components.listed()}
             if not db.get("creative_services", chosen["service_id"]):
                 if intent.model.startswith("native:"):
                     raise ValueError("The selected native model configuration was removed")
@@ -987,6 +1083,24 @@ def execute(job):
                             name=next(m["name"] for m in MODELS if m["id"] == intent.model),
                             kind="image-local",
                             model=h3_image.model_root(comp_paths, intent.model),
+                            checkpoint=intent.model,
+                            runtime_id=chosen["runtime_id"],
+                            gpu_uuids=chosen["gpu_uuids"],
+                        )
+                    )
+                elif h3_video.is_checkpoint(intent.model):
+                    comp_paths = {
+                        c["id"]: c["installed"]["path"]
+                        for c in components.listed()
+                        if c.get("installed")
+                    }
+                    services.save(
+                        Service(
+                            id=chosen["service_id"],
+                            name=next(m["name"] for m in MODELS if m["id"] == intent.model),
+                            kind="h3-local",
+                            partition="ref2va",
+                            model=h3_video.model_root(comp_paths, intent.model),
                             checkpoint=intent.model,
                             runtime_id=chosen["runtime_id"],
                             gpu_uuids=chosen["gpu_uuids"],

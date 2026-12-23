@@ -1,5 +1,5 @@
 import { LaunchProgress } from "./launch-progress";
-import { useH3ImageStatus } from "./creative/h3-image-loader";
+import { creativeServiceTitle, isVideoCreativeService, useH3ImageStatus } from "./creative/h3-image-loader";
 import { RequestHistory } from "./request-history";
 import { TokenUsage } from "./token-usage";
 import { accelerationLabel, formatContextLen, modelLabel, modelPublisher } from "./model-label";
@@ -73,7 +73,12 @@ export function ServicePage() {
     2000,
   );
   const { data: creativeStatus, refresh: refreshCreative } = useH3ImageStatus(true);
-  const creativeService = creativeStatus?.active_service || null;
+  const creativeService =
+    creativeStatus?.active_native_service ||
+    creativeStatus?.active_video_service ||
+    creativeStatus?.active_service ||
+    null;
+  const creativeIsVideo = isVideoCreativeService(creativeService);
   const creativeState = creativeService?.instance?.state || "stopped";
   const creativeActive = Boolean(
     creativeService && ["ready", "loading", "stopping"].includes(creativeState),
@@ -221,18 +226,15 @@ export function ServicePage() {
   const creativePct = creativeService?.instance?.phase_progress?.percent;
   const creativeStatusText =
     creativeState === "ready"
-      ? t("生图服务运行中", "Image service running")
+      ? creativeIsVideo
+        ? t("视频服务运行中", "Video service running")
+        : t("生图服务运行中", "Image service running")
       : creativeState === "loading"
-        ? `${t("生图加载中", "Loading image model")}${typeof creativePct === "number" ? ` ${Math.round(creativePct)}%` : ""}`
+        ? `${creativeIsVideo ? t("视频加载中", "Loading video model") : t("生图加载中", "Loading image model")}${typeof creativePct === "number" ? ` ${Math.round(creativePct)}%` : ""}`
         : t("正在卸载", "Unloading");
   const creativeGpuTag = formatGpuTag(creativeService?.gpu_uuids);
   const creativeGpuCount = creativeService?.gpu_uuids?.length || 0;
-  const creativeTitle =
-    creativeService?.checkpoint === "h3-image-nvfp4"
-      ? "MiniMax-H3-Image · NVFP4"
-      : creativeService?.checkpoint === "h3-image-int8"
-        ? "MiniMax-H3-Image · INT8"
-        : creativeService?.name || "MiniMax-H3-Image";
+  const creativeTitle = creativeServiceTitle(creativeService) || "MiniMax-H3";
 
   const creativeHeroCard = creativeActive && creativeService ? (
     <div
@@ -250,7 +252,7 @@ export function ServicePage() {
             <span className="oc-service-publisher">MiniMax</span>
             <span className="oc-spec-chip">
               <ImageIcon size={12} aria-hidden="true" />
-              {t("图像生成", "Image generation")}
+              {creativeIsVideo ? t("视频生成 · Ref2VA", "Video generation · Ref2VA") : t("图像生成", "Image generation")}
             </span>
           </div>
           <h2 className="oc-service-title">{creativeTitle}</h2>
@@ -270,7 +272,11 @@ export function ServicePage() {
                   : `${creativeGpuCount} GPU`}
             </span>
             <span className="oc-spec-chip">
-              {creativeService.checkpoint === "h3-image-nvfp4" ? "NVFP4" : "ConvRot INT8"}
+              {creativeService.checkpoint === "h3-video-int8"
+                ? "INT8 剪枝 · Turbo 8 步 · Sol-VAE"
+                : creativeService.checkpoint === "h3-image-nvfp4"
+                  ? "NVFP4"
+                  : "ConvRot INT8"}
             </span>
             {creativeService.low_vram && (
               <span className="oc-spec-chip">{t("低显存模式", "Low VRAM")}</span>
@@ -299,7 +305,7 @@ export function ServicePage() {
           <Action
             variant="outline"
             run={async () => {
-              await mutation("/api/creative/h3-image/unload", {});
+              await mutation("/api/creative/native/unload", {});
               refreshCreative();
               refreshData();
             }}
