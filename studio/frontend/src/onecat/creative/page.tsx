@@ -32,7 +32,7 @@ import { RunStatus } from "./status";
 import { elapsed, totalSeconds } from "./timing";
 import { aspectRatio, sizeForRatio } from "./output-sizes";
 import { CreativePrompt, OutputFields, type CreativeModel, type ModelVariant } from "./form";
-import { CREATIVE_MODEL_EVENT } from "./h3-image-loader";
+import { CREATIVE_MODEL_EVENT, useH3ImageStatus } from "./h3-image-loader";
 import { CreationLightbox, prefetchAssetImage } from "./lightbox";
 import { CreationError } from "./error";
 import "./style.css";
@@ -155,6 +155,9 @@ export default function CreativePage() {
     "/api/creative/catalog",
     10000,
   );
+  const { data: nativeStatus } = useH3ImageStatus(true);
+  const activeNativeVideo = nativeStatus?.active_video_service || null;
+  const activeNativeImage = nativeStatus?.active_service || null;
   const {
     data: history,
     error: historyError,
@@ -187,27 +190,118 @@ export default function CreativePage() {
       alive.current = false;
     };
   }, []);
+  const nearestFrame = (frames: number[], target: number) =>
+    !frames.length
+      ? target
+      : frames.includes(target)
+        ? target
+        : [...frames].sort((a, b) => Math.abs(a - target) - Math.abs(b - target))[0];
+
   useEffect(() => {
     const onHeaderSelect = (e: Event) => {
       const nextId = (e as CustomEvent<string>).detail;
       if (typeof nextId === "string" && nextId.startsWith("h3-image-")) {
         setKind("image");
-        setImageDraft((prev) => ({
-          ...restoreDraft(prev, "image"),
-          model: nextId,
-        }));
+        setImageDraft((prev) => {
+          const cur = restoreDraft(prev, "image");
+          const targetModel = catalog?.models.find((m) => m.id === nextId);
+          const sizes = targetModel?.sizes || [];
+          const size = sizes.some(([w, h]) => w === cur.width && h === cur.height)
+            ? [cur.width, cur.height]
+            : sizeForRatio(sizes, [cur.width, cur.height], aspectRatio(cur.width, cur.height)) || sizes[0];
+          return {
+            ...cur,
+            model: nextId,
+            ...(size ? { width: size[0], height: size[1] } : {}),
+          };
+        });
       } else if (nextId === "h3-video-int8") {
         setKind("video");
-        setVideoDraft((prev) => ({
-          ...restoreDraft(prev, "video"),
-          model: nextId,
-          fast: false,
-        }));
+        setVideoDraft((prev) => {
+          const cur = restoreDraft(prev, "video");
+          const targetModel = catalog?.models.find((m) => m.id === nextId);
+          const sizes = targetModel?.sizes || [];
+          const size = sizes.some(([w, h]) => w === cur.width && h === cur.height)
+            ? [cur.width, cur.height]
+            : sizeForRatio(sizes, [cur.width, cur.height], aspectRatio(cur.width, cur.height)) || sizes[0];
+          const frames = targetModel?.frames || [73, 124, 192, 243, 362];
+          return {
+            ...cur,
+            model: nextId,
+            fast: false,
+            ...(size ? { width: size[0], height: size[1] } : {}),
+            num_frames: nearestFrame(frames, cur.num_frames),
+          };
+        });
       }
     };
     window.addEventListener(CREATIVE_MODEL_EVENT, onHeaderSelect);
     return () => window.removeEventListener(CREATIVE_MODEL_EVENT, onHeaderSelect);
-  }, [setKind, setImageDraft, setVideoDraft]);
+  }, [setKind, setImageDraft, setVideoDraft, catalog]);
+
+  // Auto-sync the composer form with the active loaded native 1CatRT model, and migrate
+  // stale localStorage drafts from legacy vLLM recipes (e.g. old "h3" / "h3-fasth3") onto
+  // the native 1CatRT model so the form never asks to re-download 90+ GB legacy weights.
+  useEffect(() => {
+    if (!catalog?.models?.length) return;
+    const nativeVid = catalog.models.find((m) => m.id === "h3-video-int8" && m.runtime_available);
+    const activeVidRunning =
+      activeNativeVideo &&
+      activeNativeVideo.checkpoint === "h3-video-int8" &&
+      ["ready", "loading"].includes(activeNativeVideo.instance?.state || "");
+    const curVid = restoreDraft(videoDraft, "video");
+    const curVidModel = catalog.models.find((m) => m.id === curVid.model);
+    const isLegacyVid = ["h3", "h3-turbo8", "h3-int8-20step", "h3-fasth3"].includes(curVid.model);
+    if (
+      nativeVid &&
+      curVid.model !== "h3-video-int8" &&
+      (activeVidRunning || (isLegacyVid && (curVidModel?.download_bytes ?? 1) > 0))
+    ) {
+      const sizes = nativeVid.sizes || [];
+      const size = sizes.some(([w, h]) => w === curVid.width && h === curVid.height)
+        ? [curVid.width, curVid.height]
+        : sizeForRatio(sizes, [curVid.width, curVid.height], aspectRatio(curVid.width, curVid.height)) || sizes[0];
+      setVideoDraft({
+        ...curVid,
+        model: "h3-video-int8",
+        fast: false,
+        ...(size ? { width: size[0], height: size[1] } : {}),
+        num_frames: nearestFrame(nativeVid.frames, curVid.num_frames),
+        references: curVid.references.map((r) => ({ ...r, role: "reference" as const })),
+      });
+    }
+  }, [catalog, activeNativeVideo?.checkpoint, activeNativeVideo?.instance?.state, videoDraft, setVideoDraft]);
+
+  useEffect(() => {
+    if (!catalog?.models?.length) return;
+    const activeImgRunning =
+      activeNativeImage &&
+      activeNativeImage.checkpoint?.startsWith("h3-image-") &&
+      ["ready", "loading"].includes(activeNativeImage.instance?.state || "");
+    const curImg = restoreDraft(imageDraft, "image");
+    const curImgModel = catalog.models.find((m) => m.id === curImg.model);
+    const nativeImg = catalog.models.find(
+      (m) =>
+        m.id === (activeImgRunning ? activeNativeImage.checkpoint : "h3-image-int8") &&
+        m.runtime_available,
+    );
+    const isLegacyImg = ["z-image", "z-image-turbo"].includes(curImg.model);
+    if (
+      nativeImg &&
+      curImg.model !== nativeImg.id &&
+      (activeImgRunning || (isLegacyImg && (curImgModel?.download_bytes ?? 1) > 0))
+    ) {
+      const sizes = nativeImg.sizes || [];
+      const size = sizes.some(([w, h]) => w === curImg.width && h === curImg.height)
+        ? [curImg.width, curImg.height]
+        : sizeForRatio(sizes, [curImg.width, curImg.height], aspectRatio(curImg.width, curImg.height)) || sizes[0];
+      setImageDraft({
+        ...curImg,
+        model: nativeImg.id,
+        ...(size ? { width: size[0], height: size[1] } : {}),
+      });
+    }
+  }, [catalog, activeNativeImage?.checkpoint, activeNativeImage?.instance?.state, imageDraft, setImageDraft]);
   const hasAnyActiveRun =
     hasActiveHistory ||
     submitted.some((r) => !terminal(r.state)) ||
@@ -222,11 +316,30 @@ export default function CreativePage() {
   }, [hasAnyActiveRun]);
   const isNativeVideo = draft.model === "h3-video-int8";
   const partition = isNativeVideo || draft.references.some((r) => r.role === "reference") ? "ref2va" : "fl2va";
-  const models = (catalog?.models || []).filter(
-    (m) =>
-      m.kind === kind &&
-      (!m.partition || m.partition === partition || m.id === "h3-video-int8"),
+  const hasNativeVideoAvailable = Boolean(
+    catalog?.models.some((m) => m.id === "h3-video-int8" && m.runtime_available),
   );
+  const hasNativeImageAvailable = Boolean(
+    catalog?.models.some((m) => m.id.startsWith("h3-image-") && m.runtime_available),
+  );
+  const models = (catalog?.models || []).filter((m) => {
+    if (m.kind !== kind) return false;
+    if (kind === "video" && hasNativeVideoAvailable) {
+      // Hide undownloaded legacy Python vLLM H3 recipes once native 1CatRT H3-Video is available.
+      if (
+        ["h3", "h3-turbo8", "h3-int8-20step", "h3-fasth3"].includes(m.id) &&
+        m.download_bytes > 0
+      ) {
+        return false;
+      }
+    }
+    if (kind === "image" && hasNativeImageAvailable) {
+      if (["z-image", "z-image-turbo"].includes(m.id) && m.download_bytes > 0) {
+        return false;
+      }
+    }
+    return !m.partition || m.partition === partition || m.id === "h3-video-int8";
+  });
   const model = models.find((m) => m.id === draft.model);
   const workflowVariant = model?.variants?.[partition];
   const selectedVariant = (v?: ModelVariant) => v?.resolutions?.[String(Math.min(draft.width, draft.height))] || v;
