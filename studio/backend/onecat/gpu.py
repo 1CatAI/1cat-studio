@@ -229,12 +229,11 @@ def _poll_engine_nvlink(uuid_to_idx: dict[str, int], now_mono: float) -> dict | 
                 label = str(prof.get("name") or prof.get("served_model_name") or "1CatRT LLM")
                 targets.append((f"llm:{url}", label, url, uuids))
 
-        services_by_id = {s["id"]: s for s in db.all_records("creative_services")}
-        for cinst in db.all_records("creative_instances"):
+        for svc in db.all_records("creative_services"):
+            cinst = db.get("creative_instances", svc["id"]) or {}
             if cinst.get("state") not in {"ready", "loading"}:
                 continue
             url = _extract_local_url(cinst)
-            svc = services_by_id.get(cinst.get("id")) or {}
             uuids = list(svc.get("gpu_uuids") or [])
             if url and url not in seen_urls and len(uuids) > 1:
                 seen_urls.add(url)
