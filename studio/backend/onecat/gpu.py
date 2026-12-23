@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import subprocess
+import threading
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -149,6 +150,358 @@ def snapshot() -> dict:
             "gpus": gpus,
             "driver": read(nv.nvmlSystemGetDriverVersion),
             "scope": "gpu_boards",
+        }
+    finally:
+        with suppress(nv.NVMLError):
+            nv.nvmlShutdown()
+
+
+_NVLINK_VERSION_MAP = {
+    1: ("1.0", 20.0),
+    2: ("2.0", 25.0),
+    3: ("2.2", 25.0),
+    4: ("3.0", 25.0),
+    5: ("3.1", 25.0),
+    6: ("4.0", 25.0),
+    7: ("5.0", 50.0),
+    8: ("6.0", 50.0),
+}
+_nvlink_lock = threading.Lock()
+_nvlink_prev: dict[tuple[str, int], tuple[float, int, int]] = {}
+
+
+def _field_val_to_float(nv, item) -> float | None:
+    if getattr(item, "nvmlReturn", -1) != 0:
+        return None
+    vtype = getattr(item, "valueType", -1)
+    val = item.value
+    if vtype == getattr(nv, "NVML_VALUE_TYPE_UNSIGNED_LONG_LONG", 3):
+        return float(val.ullVal)
+    if vtype == getattr(nv, "NVML_VALUE_TYPE_UNSIGNED_INT", 1):
+        return float(val.uiVal)
+    if vtype == getattr(nv, "NVML_VALUE_TYPE_UNSIGNED_LONG", 2):
+        return float(val.ulVal)
+    if vtype == getattr(nv, "NVML_VALUE_TYPE_SIGNED_LONG_LONG", 4):
+        return float(val.sllVal)
+    if vtype == getattr(nv, "NVML_VALUE_TYPE_DOUBLE", 0):
+        return float(val.dVal)
+    return None
+
+
+def _norm_pci_bus_id(raw) -> str:
+    if raw is None:
+        return ""
+    if isinstance(raw, bytes):
+        raw = raw.decode(errors="ignore")
+    return str(raw).strip().lower().lstrip("\x00")
+
+
+def nvlink_snapshot() -> dict:
+    """Real-time NVLink topology and per-link TX/RX throughput (GB/s).
+
+    Returns available=False (reason='pcie_only') on PCIe-only systems without active NVLink.
+    """
+    now_wall = time.time()
+    now_mono = time.monotonic()
+    try:
+        import pynvml as nv
+
+        nv.nvmlInit()
+    except Exception as error:
+        return {
+            "available": False,
+            "reason": "no_gpu",
+            "error": str(error),
+            "timestamp": now_wall,
+            "gpus": [],
+            "links": [],
+            "pairs": [],
+        }
+
+    def read(fn, *args):
+        try:
+            value = fn(*args)
+            return value.decode() if isinstance(value, bytes) else value
+        except nv.NVMLError:
+            return None
+
+    try:
+        count = read(nv.nvmlDeviceGetCount) or 0
+        if count <= 0:
+            return {
+                "available": False,
+                "reason": "no_gpu",
+                "timestamp": now_wall,
+                "gpus": [],
+                "links": [],
+                "pairs": [],
+            }
+
+        handles = []
+        bus_to_idx: dict[str, int] = {}
+        gpu_meta: list[dict] = []
+        for idx in range(count):
+            handle = read(nv.nvmlDeviceGetHandleByIndex, idx)
+            if handle is None:
+                continue
+            pci = read(nv.nvmlDeviceGetPciInfo, handle)
+            bus_id = _norm_pci_bus_id(getattr(pci, "busId", None)) if pci is not None else ""
+            if bus_id:
+                bus_to_idx[bus_id] = idx
+            meta = {
+                "index": idx,
+                "uuid": read(nv.nvmlDeviceGetUUID, handle) or f"gpu-{idx}",
+                "name": read(nv.nvmlDeviceGetName, handle) or f"GPU {idx}",
+                "pci_bus_id": bus_id,
+                "active_links": 0,
+                "tx_gbps": 0.0,
+                "rx_gbps": 0.0,
+                "max_link_gbps": 0.0,
+            }
+            handles.append((idx, handle, meta))
+            gpu_meta.append(meta)
+
+        max_probe = min(int(getattr(nv, "NVML_NVLINK_MAX_LINKS", 18)), 18)
+        fi_data_tx = getattr(nv, "NVML_FI_DEV_NVLINK_THROUGHPUT_DATA_TX", 138)
+        fi_data_rx = getattr(nv, "NVML_FI_DEV_NVLINK_THROUGHPUT_DATA_RX", 139)
+        fi_raw_tx = getattr(nv, "NVML_FI_DEV_NVLINK_THROUGHPUT_RAW_TX", 140)
+        fi_raw_rx = getattr(nv, "NVML_FI_DEV_NVLINK_THROUGHPUT_RAW_RX", 141)
+        fi_speed_common = getattr(nv, "NVML_FI_DEV_NVLINK_SPEED_MBPS_COMMON", 91)
+        active_state = getattr(nv, "NVML_FEATURE_ENABLED", 1)
+        dev_type_switch = getattr(nv, "NVML_NVLINK_DEVICE_TYPE_SWITCH", 2)
+
+        all_links: list[dict] = []
+        detected_versions: list[str] = []
+        detected_speeds: list[float] = []
+
+        for idx, handle, meta in handles:
+            active_indices: list[tuple[int, int]] = []
+            for link in range(max_probe):
+                state = read(nv.nvmlDeviceGetNvLinkState, handle, link)
+                if state is None:
+                    # Once an index is unsupported by this architecture, higher indices are too.
+                    if link >= 6:
+                        break
+                    continue
+                if state == active_state:
+                    ver_code = read(nv.nvmlDeviceGetNvLinkVersion, handle, link) or 0
+                    active_indices.append((link, int(ver_code)))
+
+            if not active_indices:
+                continue
+
+            # Batch query per-link TX/RX KiB counters + common speed in one NVML call.
+            specs: list[tuple[int, int]] = [(fi_speed_common, 0)]
+            for link, _ in active_indices:
+                specs.append((fi_data_tx, link))
+                specs.append((fi_data_rx, link))
+            field_vals = read(nv.nvmlDeviceGetFieldValues, handle, specs)
+            common_speed_gbps: float | None = None
+            per_link_kib: dict[int, tuple[int | None, int | None]] = {}
+            if field_vals is not None and len(field_vals) == len(specs):
+                sp_mbps = _field_val_to_float(nv, field_vals[0])
+                if sp_mbps and sp_mbps > 0:
+                    common_speed_gbps = round(sp_mbps / 1000.0, 2)
+                for pos, (link, _) in enumerate(active_indices):
+                    tx_v = _field_val_to_float(nv, field_vals[1 + pos * 2])
+                    rx_v = _field_val_to_float(nv, field_vals[2 + pos * 2])
+                    per_link_kib[link] = (
+                        int(tx_v) if tx_v is not None else None,
+                        int(rx_v) if rx_v is not None else None,
+                    )
+
+            # Fallback to RAW throughput counters if DATA counters were unsupported.
+            if active_indices and all(
+                per_link_kib.get(link, (None, None))[0] is None for link, _ in active_indices
+            ):
+                raw_specs: list[tuple[int, int]] = []
+                for link, _ in active_indices:
+                    raw_specs.append((fi_raw_tx, link))
+                    raw_specs.append((fi_raw_rx, link))
+                raw_vals = read(nv.nvmlDeviceGetFieldValues, handle, raw_specs)
+                if raw_vals is not None and len(raw_vals) == len(raw_specs):
+                    for pos, (link, _) in enumerate(active_indices):
+                        tx_v = _field_val_to_float(nv, raw_vals[pos * 2])
+                        rx_v = _field_val_to_float(nv, raw_vals[pos * 2 + 1])
+                        per_link_kib[link] = (
+                            int(tx_v) if tx_v is not None else None,
+                            int(rx_v) if rx_v is not None else None,
+                        )
+
+            for link, ver_code in active_indices:
+                ver_str, default_gbps = _NVLINK_VERSION_MAP.get(ver_code, ("", 25.0))
+                speed_gbps = common_speed_gbps or default_gbps
+                if ver_str:
+                    detected_versions.append(ver_str)
+                detected_speeds.append(speed_gbps)
+
+                remote_pci = read(nv.nvmlDeviceGetNvLinkRemotePciInfo, handle, link)
+                remote_bus = (
+                    _norm_pci_bus_id(getattr(remote_pci, "busId", None))
+                    if remote_pci is not None
+                    else ""
+                )
+                peer_gpu = bus_to_idx.get(remote_bus)
+                remote_type = read(nv.nvmlDeviceGetNvLinkRemoteDeviceType, handle, link)
+                if peer_gpu is not None:
+                    peer_type = "gpu"
+                elif remote_type == dev_type_switch:
+                    peer_type = "nvswitch"
+                else:
+                    peer_type = "other"
+
+                tx_kib, rx_kib = per_link_kib.get(link, (None, None))
+                tx_gbps = 0.0
+                rx_gbps = 0.0
+                if tx_kib is not None and rx_kib is not None:
+                    key = (meta["uuid"], link)
+                    with _nvlink_lock:
+                        prev = _nvlink_prev.get(key)
+                        _nvlink_prev[key] = (now_mono, tx_kib, rx_kib)
+                    if prev is not None:
+                        dt = now_mono - prev[0]
+                        if 0.05 <= dt <= 30.0:
+                            d_tx = tx_kib - prev[1]
+                            d_rx = rx_kib - prev[2]
+                            if d_tx >= 0:
+                                tx_gbps = round((d_tx * 1024.0) / (dt * 1e9), 3)
+                            if d_rx >= 0:
+                                rx_gbps = round((d_rx * 1024.0) / (dt * 1e9), 3)
+
+                meta["active_links"] += 1
+                meta["tx_gbps"] = round(meta["tx_gbps"] + tx_gbps, 3)
+                meta["rx_gbps"] = round(meta["rx_gbps"] + rx_gbps, 3)
+                meta["max_link_gbps"] = max(meta["max_link_gbps"], speed_gbps)
+                all_links.append(
+                    {
+                        "gpu": idx,
+                        "link": link,
+                        "active": True,
+                        "version": ver_str or "NVLink",
+                        "peer_gpu": peer_gpu,
+                        "peer_type": peer_type,
+                        "remote_pci_bus_id": remote_bus,
+                        "speed_gbps": speed_gbps,
+                        "tx_gbps": tx_gbps,
+                        "rx_gbps": rx_gbps,
+                    }
+                )
+
+        if not all_links:
+            return {
+                "available": False,
+                "reason": "pcie_only",
+                "timestamp": now_wall,
+                "gpus": gpu_meta,
+                "links": [],
+                "pairs": [],
+            }
+
+        # Deduplicate physical edges into undirected GPU<->GPU (or GPU<->NVSwitch) paths.
+        pair_map: dict[tuple, dict] = {}
+        for item in all_links:
+            if item["peer_type"] == "gpu" and item["peer_gpu"] is not None:
+                a, b = sorted((item["gpu"], item["peer_gpu"]))
+                key = ("gpu", a, b)
+                is_canonical = item["gpu"] == a
+            else:
+                a, b = item["gpu"], None
+                key = (item["peer_type"], a, item["peer_type"])
+                is_canonical = True
+
+            entry = pair_map.setdefault(
+                key,
+                {
+                    "id": f"{a}-{b}" if b is not None else f"{a}-{item['peer_type']}",
+                    "a": a,
+                    "b": b,
+                    "peer_type": item["peer_type"],
+                    "version": item["version"],
+                    "per_lane_gbps": item["speed_gbps"],
+                    "_canon_lanes": [],
+                    "_mirror_lanes": [],
+                },
+            )
+            if is_canonical:
+                entry["_canon_lanes"].append(item)
+            else:
+                entry["_mirror_lanes"].append(item)
+
+        pairs: list[dict] = []
+        total_tx = 0.0
+        total_rx = 0.0
+        max_aggregate = 0.0
+        for key in sorted(pair_map.keys()):
+            entry = pair_map[key]
+            lanes = entry["_canon_lanes"] or entry["_mirror_lanes"]
+            used_mirror = not entry["_canon_lanes"]
+            tx_sum = sum(l["rx_gbps"] if used_mirror else l["tx_gbps"] for l in lanes)
+            rx_sum = sum(l["tx_gbps"] if used_mirror else l["rx_gbps"] for l in lanes)
+            lane_count = len(lanes)
+            cap = round(lane_count * entry["per_lane_gbps"] * 2.0, 1)
+            total_rate = round(tx_sum + rx_sum, 3)
+            util_pct = round(min(100.0, (total_rate / cap) * 100.0), 1) if cap > 0 else 0.0
+            total_tx += tx_sum
+            total_rx += rx_sum
+            max_aggregate += cap
+            pairs.append(
+                {
+                    "id": entry["id"],
+                    "a": entry["a"],
+                    "b": entry["b"],
+                    "peer_type": entry["peer_type"],
+                    "lane_count": lane_count,
+                    "version": entry["version"],
+                    "per_lane_gbps": entry["per_lane_gbps"],
+                    "capacity_gbps": cap,
+                    "tx_gbps": round(tx_sum, 3),
+                    "rx_gbps": round(rx_sum, 3),
+                    "total_gbps": total_rate,
+                    "utilization_pct": util_pct,
+                    "lanes": [
+                        {
+                            "gpu": l["gpu"],
+                            "link": l["link"],
+                            "peer_gpu": l["peer_gpu"],
+                            "tx_gbps": l["tx_gbps"],
+                            "rx_gbps": l["rx_gbps"],
+                            "speed_gbps": l["speed_gbps"],
+                            "version": l["version"],
+                        }
+                        for l in lanes
+                    ],
+                }
+            )
+
+        has_switch = any(p["peer_type"] == "nvswitch" for p in pairs)
+        gpu_pairs = [p for p in pairs if p["peer_type"] == "gpu"]
+        active_gpu_count = sum(1 for g in gpu_meta if g["active_links"] > 0)
+        if has_switch:
+            topology_kind = "nvswitch"
+        elif active_gpu_count >= 3 and len(gpu_pairs) >= active_gpu_count * (active_gpu_count - 1) // 2:
+            topology_kind = "mesh"
+        else:
+            topology_kind = "p2p"
+
+        version_label = max(set(detected_versions), key=detected_versions.count) if detected_versions else "NVLink"
+        per_lane = max(set(detected_speeds), key=detected_speeds.count) if detected_speeds else 25.0
+
+        return {
+            "available": True,
+            "reason": None,
+            "timestamp": now_wall,
+            "topology_kind": topology_kind,
+            "link_version": version_label,
+            "per_lane_gbps": per_lane,
+            "active_gpu_count": active_gpu_count,
+            "total_lanes": sum(p["lane_count"] for p in pairs),
+            "total_tx_gbps": round(total_tx, 3),
+            "total_rx_gbps": round(total_rx, 3),
+            "total_gbps": round(total_tx + total_rx, 3),
+            "max_aggregate_gbps": round(max_aggregate, 1),
+            "gpus": gpu_meta,
+            "links": all_links,
+            "pairs": pairs,
         }
     finally:
         with suppress(nv.NVMLError):

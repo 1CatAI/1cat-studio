@@ -276,3 +276,232 @@
 @container (max-width: 780px) {
   .perf-sys-grid { grid-template-columns: 1fr; }
 }
+
+/* Real-time NVLink topology & bandwidth dashboard */
+.perf-nvlink {
+  min-width: 0;
+  border-radius: 22px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--oc-shadow-card), var(--oc-surface-specular);
+  overflow: hidden;
+}
+.perf-nvlink-unavailable {
+  padding: 18px 22px;
+}
+.perf-nvlink-live {
+  padding: 22px 24px 18px;
+  background:
+    radial-gradient(ellipse 65% 70% at 86% -20%, rgb(56 189 248 / 0.14), transparent 64%),
+    radial-gradient(ellipse 50% 60% at 8% 112%, rgb(50 215 75 / 0.10), transparent 60%),
+    #111317;
+  color: #f5f5f7;
+  border-color: rgb(255 255 255 / 0.08);
+  box-shadow: var(--oc-shadow-float), inset 0 1px 0 rgb(255 255 255 / 0.07);
+}
+.perf-nvlink-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.perf-nvlink-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.perf-nvlink-head h2 svg {
+  color: #38bdf8;
+}
+.perf-nvlink-unavailable .perf-nvlink-head h2 svg {
+  color: var(--muted-foreground);
+}
+.perf-nvlink-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 560;
+}
+.perf-nvlink-badge.muted {
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  border: 1px solid var(--border);
+}
+.perf-nvlink-badge.accent {
+  background: rgb(56 189 248 / 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgb(56 189 248 / 0.28);
+}
+.perf-nvlink-badge.subtle {
+  background: rgb(255 255 255 / 0.07);
+  color: rgb(245 245 247 / 0.78);
+  border: 1px solid rgb(255 255 255 / 0.1);
+}
+.perf-nvlink-empty-note {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+.perf-nvlink-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.perf-nvlink-kpi {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgb(255 255 255 / 0.04);
+  border: 1px solid rgb(255 255 255 / 0.08);
+}
+.perf-nvlink-kpi > span {
+  font-size: 11.5px;
+  color: rgb(245 245 247 / 0.62);
+}
+.perf-nvlink-kpi > strong {
+  font-family: 'Space Grotesk Variable', Inter, sans-serif;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -.03em;
+  line-height: 1.15;
+}
+.perf-nvlink-kpi > strong small {
+  font-size: 12px;
+  font-weight: 500;
+  color: rgb(245 245 247 / 0.65);
+}
+.perf-nvlink-kpi > small {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: rgb(245 245 247 / 0.65);
+}
+.perf-nvlink-stage {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: rgb(0 0 0 / 0.28);
+  border: 1px solid rgb(255 255 255 / 0.07);
+}
+.perf-nvlink-svg {
+  display: block;
+  width: 100%;
+  max-height: 280px;
+  height: auto;
+}
+.perf-nvlink-node {
+  cursor: pointer;
+}
+.perf-nvlink-node:hover rect {
+  stroke: #7dd3fc;
+}
+@keyframes perf-nvlink-dash {
+  to { stroke-dashoffset: -32; }
+}
+.perf-nvlink-flow {
+  animation: perf-nvlink-dash 1.2s linear infinite;
+}
+.perf-nvlink-paths {
+  margin-top: 14px;
+  border-radius: 14px;
+  border: 1px solid rgb(255 255 255 / 0.08);
+  background: rgb(255 255 255 / 0.03);
+  overflow: hidden;
+}
+.perf-nvlink-path-row + .perf-nvlink-path-row {
+  border-top: 1px solid rgb(255 255 255 / 0.07);
+}
+.perf-nvlink-path-btn {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(140px, 1.1fr) minmax(160px, 1fr) minmax(140px, 1fr) 16px;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.perf-nvlink-path-btn:hover {
+  background: rgb(255 255 255 / 0.04);
+}
+.perf-nvlink-path-name {
+  display: grid;
+  gap: 2px;
+}
+.perf-nvlink-path-name b {
+  font-size: 13px;
+  font-weight: 600;
+}
+.perf-nvlink-path-name small {
+  font-size: 11px;
+  color: rgb(245 245 247 / 0.58);
+}
+.perf-nvlink-path-rates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: rgb(245 245 247 / 0.85);
+}
+.perf-nvlink-path-bar {
+  display: grid;
+  gap: 4px;
+}
+.perf-nvlink-path-bar small {
+  font-size: 11px;
+  color: rgb(245 245 247 / 0.62);
+}
+.perf-nvlink-path-bar .perf-track {
+  background: rgb(255 255 255 / 0.12);
+}
+.perf-nvlink-chev {
+  color: rgb(245 245 247 / 0.55);
+  transition: transform 0.18s ease;
+}
+.perf-nvlink-chev.is-open {
+  transform: rotate(180deg);
+}
+.perf-nvlink-lanes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 14px 12px;
+  border-top: 1px dashed rgb(255 255 255 / 0.07);
+}
+.perf-nvlink-lane-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  background: rgb(255 255 255 / 0.05);
+  border: 1px solid rgb(255 255 255 / 0.09);
+  font-size: 11.5px;
+}
+.perf-nvlink-lane-chip strong {
+  color: #7dd3fc;
+  font-weight: 600;
+}
+.perf-nvlink-lane-chip small {
+  color: rgb(245 245 247 / 0.52);
+}
+@container (max-width: 720px) {
+  .perf-nvlink-summary { grid-template-columns: 1fr; }
+  .perf-nvlink-path-btn {
+    grid-template-columns: minmax(110px, 1fr) auto 16px;
+  }
+  .perf-nvlink-path-bar {
+    grid-column: 1 / -1;
+  }
+}

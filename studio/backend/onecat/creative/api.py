@@ -756,6 +756,11 @@ def get_run(identity: str):
     return runs.public(store.require("creative_runs", identity))
 
 
+@router.delete("/runs/{identity}")
+def delete_run(identity: str):
+    return runs.delete_run(identity)
+
+
 @router.post("/projects/{identity}/runs/prepare")
 def prepare_canvas_generation(identity: str, payload: RunRequest):
     return generations.prepare_canvas(identity, payload.node_id, payload.revision)

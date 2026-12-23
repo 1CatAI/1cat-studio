@@ -7239,3 +7239,68 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   font-size: 12.5px;
   word-break: break-all;
 }
+.oc-diag-ssh-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+}
+.oc-diag-ssh-head-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+}
+.oc-diag-ssh-active-box {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, #22c55e 38%, var(--border));
+  background: color-mix(in srgb, #22c55e 6%, var(--card));
+  margin-bottom: 10px;
+}
+.oc-diag-ssh-kv {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.oc-diag-ssh-kv code,
+.oc-diag-ssh-kv b {
+  color: var(--foreground);
+  font-weight: 560;
+}
+.oc-diag-ssh-log-toggle {
+  display: grid;
+  gap: 6px;
+}
+.oc-diag-ssh-log-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.oc-diag-ssh-fallback {
+  margin-top: 8px;
+}
+.oc-diag-ssh-fallback > .oc-diag-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.oc-diag-ssh-form {
+  display: grid;
+  gap: 14px;
+}

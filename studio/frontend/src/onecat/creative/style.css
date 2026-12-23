@@ -242,34 +242,6 @@
   justify-content: flex-end;
   gap: 8px;
 }
-.oc-generation-seed {
-  min-width: 110px;
-}
-.oc-generation-seed-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.oc-generation-seed-row input {
-  width: 84px;
-  background: transparent;
-  color: var(--foreground);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 4px 7px;
-  font-size: 13px;
-}
-.oc-generation-seed-row button {
-  padding: 5px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-}
-.oc-generation-seed-row button:hover {
-  color: var(--foreground);
-}
 .oc-generation-composer {
   background: var(--card);
   border: 1px solid var(--border);
@@ -520,6 +492,7 @@
   align-items: start;
 }
 .oc-generation-card {
+  position: relative;
   border-radius: 16px;
   border: 1px solid var(--border);
   background: var(--card);
@@ -527,6 +500,41 @@
   min-width: 0;
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
   will-change: transform;
+}
+.oc-generation-card-dismiss {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(18, 18, 22, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: rgba(244, 244, 245, 0.82);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.16s ease, background 0.16s ease, color 0.16s ease, transform 0.16s ease;
+}
+.oc-generation-card-dismiss.always-visible,
+.oc-generation-card:hover .oc-generation-card-dismiss,
+.oc-generation-card:focus-within .oc-generation-card-dismiss {
+  opacity: 1;
+}
+.oc-generation-card-dismiss:hover {
+  background: rgba(239, 68, 68, 0.9);
+  border-color: rgba(239, 68, 68, 0.9);
+  color: #ffffff;
+  transform: scale(1.06);
+}
+@media (hover: none) {
+  .oc-generation-card-dismiss {
+    opacity: 0.9;
+  }
 }
 .oc-generation-card:hover {
   transform: translateY(-2px);

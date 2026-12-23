@@ -310,10 +310,12 @@ export function CreationLightbox({
                       : elapsed(totalSeconds(run, now))}
                   </strong>
                 </div>
-                <div>
-                  <span>Seed</span>
-                  <strong>{run.parameters.seed}</strong>
-                </div>
+                {!run.workflow.startsWith("image-") && (
+                  <div>
+                    <span>{t("时长", "Duration")}</span>
+                    <strong>{(run.parameters.num_frames / 24).toFixed(1)} s</strong>
+                  </div>
+                )}
               </div>
 
               {timing?.denoise_seconds != null && (

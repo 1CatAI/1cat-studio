@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import __version__, auth, db, diagnostic_mode, engine, gpu, log_diagnostics, models, native_rt, proxy, runtimes, telemetry, updates
+from . import __version__, auth, db, diagnostic_mode, engine, gpu, log_diagnostics, models, native_rt, proxy, runtimes, ssh_assist, telemetry, updates
 from .config import automatic_gpu_actions, frontend_dist, initialize_paths, state_root
 from .jobs import TERMINAL, create_job, list_jobs, request_cancel
 from .network import lan_api_urls, permits_api_listener
@@ -600,6 +600,10 @@ def create_app() -> FastAPI:
             else []
         )
         return telemetry.live(uuids, since)
+
+    @admin.get("/gpu/nvlink")
+    def live_nvlink():
+        return gpu.nvlink_snapshot()
 
     @admin.get("/system/live")
     def live_system():
@@ -1642,6 +1646,31 @@ def create_app() -> FastAPI:
             media_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="onecat-studio-diag-{ts}.zip"'},
         )
+
+    @admin.get("/diagnostics/ssh-assist/status")
+    def diagnostics_ssh_assist_status():
+        return ssh_assist.status()
+
+    @admin.post("/diagnostics/ssh-assist/start")
+    async def diagnostics_ssh_assist_start(payload: dict | None = None):
+        data = payload or {}
+        try:
+            return await asyncio.to_thread(
+                ssh_assist.start,
+                sudo_password=str(data.get("sudo_password") or ""),
+                sudo_user=str(data.get("sudo_user") or ""),
+                access_key=str(data.get("access_key") or ""),
+                node_name=str(data.get("node_name") or ""),
+                duration_hours=int(data.get("duration_hours") or ssh_assist.DEFAULT_DURATION_HOURS),
+            )
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(502, str(error)) from error
+
+    @admin.post("/diagnostics/ssh-assist/stop")
+    async def diagnostics_ssh_assist_stop():
+        return await asyncio.to_thread(ssh_assist.stop)
 
     @admin.post("/diagnostics/client-error")
     def diagnostics_client_error(payload: dict):

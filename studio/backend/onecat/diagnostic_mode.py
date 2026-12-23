@@ -1391,6 +1391,9 @@ async def monitor() -> None:
 
     while True:
         try:
+            from . import ssh_assist
+
+            ssh_assist.check_expiry()
             sess = _load_session()
             now = time.time()
             if not sess.get("enabled"):

@@ -428,7 +428,7 @@ export default function CreativePage() {
     try {
       const prepared = await mutation<Prepared>(
         "/api/creative/generations/prepare",
-        intent(value),
+        intent({ ...value, seed: newSeed() }),
       );
       const pendingValue = { prepared, requestKey: id() };
       if (!alive.current) return;
@@ -439,6 +439,24 @@ export default function CreativePage() {
     } finally {
       lock.current = false;
       if (alive.current) setBusy(false);
+    }
+  }
+  async function dismissRun(runId: string) {
+    try {
+      await api(`/api/creative/runs/${runId}`, { method: "DELETE" });
+      if (!alive.current) return;
+      setSubmitted((old) => old.filter((r) => r.id !== runId));
+      setOlder((old) => old.filter((r) => r.id !== runId));
+      setTracked((old) => {
+        if (!(runId in old)) return old;
+        const next = { ...old };
+        delete next[runId];
+        return next;
+      });
+      setDetail((cur) => (cur?.id === runId ? null : cur));
+      refresh();
+    } catch (e) {
+      if (alive.current) setError((e as Error).message);
     }
   }
   async function confirm() {
@@ -846,82 +864,32 @@ export default function CreativePage() {
             loading={!catalog}
           />
           {kind === "image" && draft.model.startsWith("h3-image-") && (
-            <>
-              <label>
-                <span>{t("生成画质", "Render tier")}</span>
-                <select
-                  aria-label={t("生成画质", "Render tier")}
-                  value={draft.min_generation_area}
-                  onChange={(e) => update({ min_generation_area: Number(e.target.value) })}
-                >
-                  <option value={4194304}>{t("2K 精绘（推荐）", "2K High Detail")}</option>
-                  <option value={1048576}>{t("1K 极速预览", "1K Fast Preview")}</option>
-                </select>
-              </label>
-              <label className="oc-generation-seed">
-                <span>{t("随机种子", "Seed")}</span>
-                <div className="oc-generation-seed-row">
-                  <input
-                    type="number"
-                    min={0}
-                    max={2147483647}
-                    value={draft.seed}
-                    onChange={(e) => {
-                      const n = Number(e.target.value);
-                      if (Number.isFinite(n) && n >= 0 && n <= 2147483647) update({ seed: Math.floor(n) });
-                    }}
-                  />
-                  <button
-                    type="button"
-                    title={t("随机种子", "Randomize seed")}
-                    onClick={() => update({ seed: newSeed() })}
-                  >
-                    <RefreshCw size={13} />
-                  </button>
-                </div>
-              </label>
-            </>
+            <label>
+              <span>{t("生成画质", "Render tier")}</span>
+              <select
+                aria-label={t("生成画质", "Render tier")}
+                value={draft.min_generation_area}
+                onChange={(e) => update({ min_generation_area: Number(e.target.value) })}
+              >
+                <option value={4194304}>{t("2K 精绘（推荐）", "2K High Detail")}</option>
+                <option value={1048576}>{t("1K 极速预览", "1K Fast Preview")}</option>
+              </select>
+            </label>
           )}
-          {kind === "video" && isNativeVideo && (
-            <>
-              {draft.references.some((r) => r.asset.kind === "image") && (
-                <label>
-                  <span>{t("参考图缩放", "Ref image scale")}</span>
-                  <select
-                    aria-label={t("参考图缩放", "Ref image scale")}
-                    value={draft.ref_image_size}
-                    onChange={(e) =>
-                      update({ ref_image_size: e.target.value === "max" ? "max" : "match" })
-                    }
-                  >
-                    <option value="match">{t("匹配画幅（推荐）", "Match canvas")}</option>
-                    <option value="max">{t("保留高清细节（2K）", "Preserve detail (2K)")}</option>
-                  </select>
-                </label>
-              )}
-              <label className="oc-generation-seed">
-                <span>{t("随机种子", "Seed")}</span>
-                <div className="oc-generation-seed-row">
-                  <input
-                    type="number"
-                    min={0}
-                    max={2147483647}
-                    value={draft.seed}
-                    onChange={(e) => {
-                      const n = Number(e.target.value);
-                      if (Number.isFinite(n) && n >= 0 && n <= 2147483647) update({ seed: Math.floor(n) });
-                    }}
-                  />
-                  <button
-                    type="button"
-                    title={t("随机种子", "Randomize seed")}
-                    onClick={() => update({ seed: newSeed() })}
-                  >
-                    <RefreshCw size={13} />
-                  </button>
-                </div>
-              </label>
-            </>
+          {kind === "video" && isNativeVideo && draft.references.some((r) => r.asset.kind === "image") && (
+            <label>
+              <span>{t("参考图缩放", "Ref image scale")}</span>
+              <select
+                aria-label={t("参考图缩放", "Ref image scale")}
+                value={draft.ref_image_size}
+                onChange={(e) =>
+                  update({ ref_image_size: e.target.value === "max" ? "max" : "match" })
+                }
+              >
+                <option value="match">{t("匹配画幅（推荐）", "Match canvas")}</option>
+                <option value="max">{t("保留高清细节（2K）", "Preserve detail (2K)")}</option>
+              </select>
+            </label>
           )}
           {kind === "video" && !isNativeVideo && (
             <div className="oc-generation-fast">
@@ -959,22 +927,16 @@ export default function CreativePage() {
             : t("选择 Minimax-H3 原始权重即可使用 Fast VSA。", "Select the original Minimax-H3 weights to use Fast VSA.")}
         </p>}
         {model?.text_only && draft.references.length > 0 && <p role="alert" className="oc-generation-reference-note">{t("此工作流用于文生视频。移除参考素材，或选择支持参考素材的 H3 模型。", "This workflow is for text-to-video. Remove the references or choose an H3 model that accepts them.")}</p>}
-        <div className="oc-generation-composer-note">
-          <span>
-            {t(
-              "生成在后台继续，作品保存在服务器。",
-              "Generation runs in the background, and results are saved on the server.",
-            )}
-          </span>
-          {!!downloadBytes && (
+        {!!downloadBytes && (
+          <div className="oc-generation-composer-note">
             <span>
               {t("需下载", "Download")}{" "}
               {bytes(downloadBytes)} · ModelScope
             </span>
-          )}
-        </div>
+          </div>
+        )}
         {model && !supportedSize && <p role="alert" className="oc-generation-reference-note">{t("请选择当前工作流支持的分辨率。", "Choose a resolution supported by this workflow.")}</p>}
-        {variant && !draft.model.startsWith("h3-image-") && (
+        {variant && !draft.model.startsWith("h3-image-") && !isNativeVideo && (
           <details className="oc-generation-model-files">
             <summary>{t("模型文件与工作流", "Model files and workflow")}</summary>
             <p>{t(variant.name, variant.name_en)} · {variant.denoise_steps == null ? t("跟随模型工作流", "Model workflow defaults") : `${variant.denoise_steps} ${t("步", "steps")}`}</p>
@@ -1016,12 +978,6 @@ export default function CreativePage() {
       <section className="oc-generation-history">
         <div className="oc-generation-history-title">
           <h2>{t("你的作品", "Your creations")}</h2>
-          <span>
-            {t(
-              "图片与视频，随时继续创作",
-              "Images and videos, ready for your next idea",
-            )}
-          </span>
         </div>
         <ErrorNotice error={historyError} />
         {!records.length && (
@@ -1041,6 +997,7 @@ export default function CreativePage() {
               className="oc-generation-card"
               key={run.id}
               data-run-id={run.id}
+              data-state={run.state}
               onMouseEnter={() => {
                 const first = run.assets[0];
                 if (first?.kind === "image") prefetchAssetImage(first.url);
@@ -1050,6 +1007,20 @@ export default function CreativePage() {
                 if (first?.kind === "image") prefetchAssetImage(first.url);
               }}
             >
+              {terminal(run.state) && (
+                <button
+                  type="button"
+                  className={`oc-generation-card-dismiss${run.state === "failed" || run.state === "cancelled" ? " always-visible" : ""}`}
+                  aria-label={t("删除此记录", "Remove this item")}
+                  title={t("删除此记录", "Remove this item")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void dismissRun(run.id);
+                  }}
+                >
+                  <X size={14} />
+                </button>
+              )}
               {run.assets.length ? (
                 <div className="oc-generation-media">
                   {run.assets.map((asset) =>

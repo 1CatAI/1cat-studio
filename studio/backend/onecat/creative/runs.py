@@ -257,6 +257,47 @@ def public(run: dict) -> dict:
     }
 
 
+def delete_run(identity: str) -> dict:
+    """Remove a finished/failed/cancelled creative run and any orphaned output assets."""
+    reconcile()
+    run = require("creative_runs", identity)
+    if run["state"] not in TERMINAL:
+        raise ValueError(
+            "请先取消或等待任务完成后再删除 / Cancel or finish this task before deleting it"
+        )
+    candidate_assets = list(run.get("assets") or [])
+    db.delete("creative_runs", identity)
+
+    if candidate_assets:
+        referenced: set[str] = set()
+        for other in db.all_records("creative_runs"):
+            referenced.update(other.get("assets") or [])
+            snap = other.get("snapshot") or {}
+            for ref in snap.get("references") or []:
+                if isinstance(ref, dict) and ref.get("id"):
+                    referenced.add(ref["id"])
+        for canvas in db.all_records("canvases"):
+            for node in canvas.get("nodes") or []:
+                if isinstance(node, dict) and node.get("asset_id"):
+                    referenced.add(node["asset_id"])
+
+        for asset_id in candidate_assets:
+            if asset_id in referenced:
+                continue
+            record = db.get("creative_assets", asset_id)
+            if not record:
+                continue
+            for rel in (record.get("filename"), record.get("thumbnail")):
+                if not rel:
+                    continue
+                with contextlib.suppress(OSError, ValueError):
+                    target = (assets.root() / rel).resolve()
+                    if target.is_relative_to(assets.root()):
+                        target.unlink(missing_ok=True)
+            db.delete("creative_assets", asset_id)
+    return {"ok": True, "id": identity}
+
+
 class Meter:
     """Selected-board measurements, never presented as exclusive task energy."""
 
