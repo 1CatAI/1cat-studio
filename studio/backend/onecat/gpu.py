@@ -196,41 +196,50 @@ def _poll_engine_nvlink(uuid_to_idx: dict[str, int], now_mono: float) -> dict | 
     Provides exact per-pair NVLink throughput even on Volta (V100) + NVIDIA R570/R580
     drivers where NVIDIA removed legacy NVML NVLink hardware byte counters.
     """
-    targets: list[tuple[str, str, int, list[str]]] = []
+    targets: list[tuple[str, str, str, list[str]]] = []
     try:
         from . import db, engine
 
-        seen_ports: set[int] = set()
+        def _extract_local_url(rec: dict) -> str | None:
+            base = str(rec.get("base_url") or "").strip().rstrip("/")
+            if base.startswith("http://127.0.0.1:") or base.startswith("http://localhost:"):
+                return base
+            port = rec.get("port")
+            if port:
+                return f"http://127.0.0.1:{int(port)}"
+            return None
+
+        seen_urls: set[str] = set()
         for inst in engine.running_instances():
-            port = inst.get("port")
+            url = _extract_local_url(inst)
             prof = inst.get("profile") or {}
             uuids = list(prof.get("gpu_uuids") or [])
-            if port and port not in seen_ports and len(uuids) > 1:
-                seen_ports.add(int(port))
+            if url and url not in seen_urls and len(uuids) > 1:
+                seen_urls.add(url)
                 label = str(prof.get("name") or prof.get("served_model_name") or "1CatRT LLM")
-                targets.append((f"llm:{port}", label, int(port), uuids))
+                targets.append((f"llm:{url}", label, url, uuids))
 
         active = engine.private_state()
-        if active.get("pid") and active.get("port"):
-            port = int(active["port"])
+        if active.get("pid"):
+            url = _extract_local_url(active)
             prof = active.get("profile") or {}
             uuids = list(prof.get("gpu_uuids") or [])
-            if port not in seen_ports and len(uuids) > 1:
-                seen_ports.add(port)
+            if url and url not in seen_urls and len(uuids) > 1:
+                seen_urls.add(url)
                 label = str(prof.get("name") or prof.get("served_model_name") or "1CatRT LLM")
-                targets.append((f"llm:{port}", label, port, uuids))
+                targets.append((f"llm:{url}", label, url, uuids))
 
         services_by_id = {s["id"]: s for s in db.all_records("creative_services")}
         for cinst in db.all_records("creative_instances"):
             if cinst.get("state") not in {"ready", "loading"}:
                 continue
-            port = cinst.get("port")
+            url = _extract_local_url(cinst)
             svc = services_by_id.get(cinst.get("id")) or {}
             uuids = list(svc.get("gpu_uuids") or [])
-            if port and int(port) not in seen_ports and len(uuids) > 1:
-                seen_ports.add(int(port))
+            if url and url not in seen_urls and len(uuids) > 1:
+                seen_urls.add(url)
                 label = str(svc.get("name") or svc.get("checkpoint") or "1CatRT Creative")
-                targets.append((f"creative:{port}", label, int(port), uuids))
+                targets.append((f"creative:{url}", label, url, uuids))
     except Exception:
         return None
 
@@ -247,9 +256,9 @@ def _poll_engine_nvlink(uuid_to_idx: dict[str, int], now_mono: float) -> dict | 
     any_ok = False
 
     with httpx.Client(timeout=0.35) as client:
-        for key, label, port, uuids in targets:
+        for key, label, base_url, uuids in targets:
             try:
-                resp = client.get(f"http://127.0.0.1:{port}/v1/nvlink")
+                resp = client.get(f"{base_url}/v1/nvlink")
                 if resp.status_code != 200:
                     continue
                 data = resp.json()
