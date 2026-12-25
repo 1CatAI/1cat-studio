@@ -22,6 +22,7 @@ _CATALOG_KV_SPECS: dict[str, tuple[int, int, int, int, float]] = {
     "meta-models/Muse-Glimmer-1.5-30B": (13, 0, 2, 128, 0.0),
     "meta-models/Muse-Glimmer-1.5-30B-NVFP4": (13, 0, 2, 128, 0.0),
     # Qwen3.8-27B & Loop
+    "RedHatAI/Qwen3.8-27B-NVFP4": (16, 48, 4, 256, 72.0),
     "unsloth/Qwen3.8-27B-NVFP4": (16, 48, 4, 256, 72.0),
     "thinkingmachines/Inkling-2-Mini": (24, 0, 8, 128, 32.0),
     "QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4": (16, 48, 4, 256, 72.0),

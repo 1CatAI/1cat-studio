@@ -338,3 +338,41 @@ def test_ssh_assist_lifecycle_and_security(tmp_path, monkeypatch):
         assert stopped["active"] is False
         assert stopped["state"] == "idle"
         assert not cfg_path.exists()
+
+
+def test_redhatai_qwen38_27b_nvfp4_catalog_and_vram():
+    from onecat import catalog, sm70_profiles, vram
+
+    entry = catalog.entry("RedHatAI/Qwen3.8-27B-NVFP4")
+    assert entry is not None
+    assert entry["repo_id"] == "RedHatAI/Qwen3.8-27B-NVFP4"
+    assert entry["family"] == "Qwen3.8"
+    assert entry["architecture"] == "Qwen3_5ForConditionalGeneration"
+    assert entry["quantization"] == "NVFP4 / FP8"
+    assert entry["vision"] is True
+    assert entry["draft_repo_id"] == "incoai/Qwen3.8-27B-DFlash2"
+    assert "dflash" in entry["accelerators"] and "mtp" in entry["accelerators"]
+    assert len(entry["files"]) == 17
+    assert sum(f["bytes"] for f in entry["files"]) == 24711628555
+    assert all(len(f["sha256"]) == 64 for f in entry["files"])
+
+    support = [s for s in catalog.directory()["support"] if s["id"] == "RedHatAI/Qwen3.8-27B-NVFP4"]
+    assert len(support) == 1
+    assert "RedHatAI/Qwen3.8-27B-NVFP4" in sm70_profiles.MODEL_IDS
+    assert "RedHatAI/Qwen3.8-27B-NVFP4" in vram._CATALOG_KV_SPECS
+
+    fake_gpus = [
+        {"index": i, "uuid": f"GPU-00000000-0000-0000-0000-00000000000{i}", "name": "Tesla V100-SXM2-32GB", "memory_total_mib": 32768, "memory_used_mib": 0, "processes": []}
+        for i in range(4)
+    ]
+    est = vram.estimate_vram(
+        catalog_id="RedHatAI/Qwen3.8-27B-NVFP4",
+        weight_bytes=24711628555,
+        devices=fake_gpus,
+        tensor_parallel_size=4,
+        max_model_len=262144,
+        kv_cache_dtype="fp8_e4m3",
+    )
+    assert est["spec_source"] == "catalog"
+    assert est["status"] in {"ok", "tight"}
+
