@@ -54,12 +54,21 @@ def inspect_cli(binary: Path, cwd: str | None, env: dict) -> dict:
     has_served_name = "--served-name" in flags or "--served-model-name" in flags
     if not version or not required <= flags or not has_served_name:
         raise ValueError("Requires a 1CatRT v2 onecat executable with native serve support")
+    # Upstream PR #2001 adds Muse-Glimmer vision (ONECAT_VISION env + vision_tp
+    # sidecar packs) without a new CLI flag, so detect it by binary markers.
+    try:
+        with binary.open("rb") as fh:
+            blob = fh.read()
+        muse_glimmer_vision = b"ONECAT_VISION" in blob and b"vision_tp" in blob
+    except OSError:
+        muse_glimmer_vision = False
     return {
         "runtime_kind": "native_v2",
         "engine_version": version[1],
         "distribution_version": version[1],
         "vllm_version": f"1CatRT {version[1]}",
         "serve_flags": sorted(flags),
+        "muse_glimmer_vision": muse_glimmer_vision,
         "studio_bridge": {
             "schema_version": "1cat-studio-bridge/v1",
             "native_v2": True,

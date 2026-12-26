@@ -87,6 +87,91 @@ _CATALOG_PLE_OFFLOAD_BYTES: dict[str, int] = {
 
 _GIB = 1024**3
 
+# Muse-Glimmer vision tower dimensions from the published checkpoint config
+# (vision_config + out_hidden_size/projector_hidden_size). Used for catalog
+# models not yet downloaded locally; local imports parse their own config.json.
+_MUSE_VISION_CONFIG: dict[str, dict] = {
+    "meta-models/Muse-Glimmer-1.5-30B": {
+        "hidden": 1536,
+        "intermediate": 8960,
+        "layers": 50,
+        "patch": 14,
+        "merge": 2,
+        "out_hidden": 6144,
+        "projector": 4096,
+        "text_hidden": 6656,
+    },
+    "meta-models/Muse-Glimmer-1.5-30B-NVFP4": {
+        "hidden": 1536,
+        "intermediate": 8960,
+        "layers": 50,
+        "patch": 14,
+        "merge": 2,
+        "out_hidden": 6144,
+        "projector": 4096,
+        "text_hidden": 6656,
+    },
+}
+
+
+def _vision_config_from_cfg(cfg: dict) -> dict | None:
+    """Normalize a checkpoint config's vision_config into estimator dimensions."""
+    vision = cfg.get("vision_config")
+    if not isinstance(vision, dict):
+        return None
+    text = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
+    hidden = int(vision.get("hidden_size") or 0)
+    layers = int(vision.get("num_hidden_layers") or 0)
+    if not hidden or not layers:
+        return None
+    return {
+        "hidden": hidden,
+        "intermediate": int(vision.get("intermediate_size") or hidden * 4),
+        "layers": layers,
+        "patch": int(vision.get("patch_size") or 14),
+        "merge": int(vision.get("merge_size") or 2),
+        "out_hidden": int(cfg.get("out_hidden_size") or text.get("hidden_size") or hidden),
+        "projector": int(cfg.get("projector_hidden_size") or cfg.get("out_hidden_size") or hidden),
+        "text_hidden": int(text.get("hidden_size") or hidden),
+    }
+
+
+def _vision_vram_gib(vision: dict, tp: int, max_image_tokens: int = 4096) -> tuple[float, float]:
+    """Return (weights GiB, scratch GiB) per rank for the FP16 vision sidecar.
+
+    Mirrors upstream 1CatRT PR #2001's per-rank pack: QKV/MLP tensors are
+    TP-sharded, adapter/projection/patch/pos tables are replicated, and the
+    workspace holds one image batch at the runtime's 4096-token cap. A 64 MiB
+    headroom covers the allocator rounding.
+    """
+    tp = max(1, int(tp))
+    hidden = int(vision["hidden"])
+    intermediate = int(vision["intermediate"])
+    layers = int(vision["layers"])
+    patch = int(vision.get("patch") or 14)
+    merge = max(1, int(vision.get("merge") or 2))
+    out_hidden = int(vision.get("out_hidden") or hidden)
+    projector = int(vision.get("projector") or out_hidden)
+    local_hidden = max(1, hidden // tp)
+    local_intermediate = max(1, intermediate // tp)
+    per_layer = (
+        3 * local_hidden * hidden
+        + local_hidden * hidden
+        + local_intermediate * hidden
+        + hidden * local_intermediate
+    )
+    replicated = (
+        projector * out_hidden
+        + projector * projector
+        + int(vision.get("text_hidden") or hidden) * projector
+        + hidden * 3 * patch * patch
+        + 32 * 32 * hidden
+    )
+    weights_gib = (per_layer * layers + replicated) * 2 / _GIB
+    rows = max(1, int(max_image_tokens)) * merge * merge
+    scratch_bytes = rows * 2 * (4 * hidden + intermediate + projector) + 64 * 1024 * 1024
+    return weights_gib, scratch_bytes / _GIB
+
 
 def _ple_elem_bytes_from_config(cfg: dict) -> float:
     """Return bytes per element for PLE N-gram embedding weights based on quantization_config."""
@@ -254,6 +339,7 @@ def _inspect_local_model_cached(path_str: str, dir_mtime_ns: int, cfg_mtime_ns: 
         "head_dim": 128,
         "mamba_bytes_per_seq_total": 0,
         "model_type": None,
+        "vision_config": None,
         "source": "heuristic",
     }
 
@@ -265,6 +351,7 @@ def _inspect_local_model_cached(path_str: str, dir_mtime_ns: int, cfg_mtime_ns: 
         cfg = native_rt.read_config(cfg_file)
     except (OSError, ValueError):
         return spec
+    spec["vision_config"] = _vision_config_from_cfg(cfg)
 
     if cfg.get("model_type") == "mistral5":
         spec.update(
@@ -393,6 +480,7 @@ def _catalog_model_spec(catalog_id: str | None) -> dict | None:
         "head_dim": head_dim,
         "mamba_bytes_per_seq_total": int(mamba_mb * 1024 * 1024),
         "model_type": (item.get("architecture") or "").lower() or None,
+        "vision_config": _MUSE_VISION_CONFIG.get(catalog_id),
         "source": "catalog",
     }
 
@@ -649,6 +737,8 @@ def estimate_vram(
     ple_offload: str = "auto",
     auto_profile: bool = False,
     include_external_usage: bool = True,
+    vision_enabled: bool = False,
+    max_images: int = 4,
 ) -> dict:
     """Compute a per-GPU and total VRAM estimate for a model + launch configuration."""
     all_gpus = devices if devices is not None else gpu.snapshot().get("gpus", [])
@@ -781,7 +871,23 @@ def estimate_vram(
 
     if muse:
         runtime_overhead_gb += 39 * 2048 * 2 * kv_heads_per_gpu * 128 * kv_elem * seqs / _GIB
-    static_per_gpu_gb = weights_per_gpu_gb + draft_per_gpu_gb + runtime_overhead_gb + mamba_per_gpu_gb
+    # Vision sidecar (upstream PR #2001): FP16 vision weights + workspace are
+    # resident alongside the text weights; the runtime deducts them from KV.
+    vision_vram_gb = 0.0
+    vision_estimate_approx = False
+    if vision_enabled:
+        vision_cfg = spec.get("vision_config")
+        if not vision_cfg and muse:
+            # Config unreadable (e.g. .1cw pack): fall back to the published
+            # checkpoint dimensions and flag the estimate as approximate.
+            vision_cfg = _MUSE_VISION_CONFIG.get(str(catalog_id or ""))
+            vision_estimate_approx = True
+        if vision_cfg:
+            vision_weights, vision_scratch = _vision_vram_gib(vision_cfg, tp)
+            vision_vram_gb = vision_weights + vision_scratch
+    static_per_gpu_gb = (
+        weights_per_gpu_gb + draft_per_gpu_gb + runtime_overhead_gb + mamba_per_gpu_gb + vision_vram_gb
+    )
     budget_per_gpu_gb = min_gpu_gb * util if min_gpu_gb > 0 else 0.0
     kv_pool_per_gpu_gb = max(0.0, budget_per_gpu_gb - static_per_gpu_gb)
 
@@ -1010,6 +1116,9 @@ def estimate_vram(
         "draft_total_gb": round(draft_total_gb, 2),
         "draft_per_gpu_gb": round(draft_per_gpu_gb, 2),
         "runtime_overhead_per_gpu_gb": round(runtime_overhead_gb + mamba_per_gpu_gb, 2),
+        "vision_enabled": bool(vision_enabled),
+        "vision_vram_gib": round(vision_vram_gb, 2),
+        "vision_estimate_approx": vision_estimate_approx,
         "static_per_gpu_gb": round(static_per_gpu_gb, 2),
         "kv_pool_per_gpu_gb": round(kv_pool_per_gpu_gb, 2),
         "kv_one_seq_per_gpu_gb": round(kv_one_seq_per_gpu_gb, 2),

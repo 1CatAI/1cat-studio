@@ -957,6 +957,28 @@ def clear_pack_cache(pack_id: str | None = None) -> dict:
     return {"removed": removed, "freed_bytes": freed_bytes, "cache_dir": str(root)}
 
 
+def _is_muse_glimmer_profile(profile: dict) -> bool:
+    """Identify Muse-Glimmer checkpoints (verified ids or local config model_type)."""
+    for key in ("catalog_id", "model_name", "name"):
+        if "Muse-Glimmer" in str(profile.get(key) or ""):
+            return True
+    model_path = str(profile.get("model_path") or "").strip()
+    if not model_path:
+        return False
+    cfg_path = native_rt.config_path(Path(model_path).expanduser())
+    if not cfg_path.is_file():
+        return False
+    try:
+        cfg = native_rt.read_config(cfg_path)
+    except (OSError, ValueError):
+        return False
+    text_cfg = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else {}
+    return str(text_cfg.get("model_type") or cfg.get("model_type") or "").lower() in {
+        "muse_glimmer",
+        "muse_glimmer_text",
+    }
+
+
 def runtime_env(runtime: dict, profile: dict) -> dict:
     from . import gpu
     from .runtimes import is_native_v2_runtime
@@ -991,6 +1013,10 @@ def runtime_env(runtime: dict, profile: dict) -> dict:
         else:
             env.setdefault("ONECAT_CACHE_DIR", cache_dir)
         env.pop("PYTHONPATH", None)
+        if _is_muse_glimmer_profile(profile):
+            # Upstream PR #2001 defaults ONECAT_VISION on; set it explicitly so
+            # text-only runs skip the vision tower and its sidecar packs.
+            env["ONECAT_VISION"] = "1" if profile.get("vision_enabled") else "0"
         return env
     env["PYTHONNOUSERSITE"] = "1"
     env["HF_HUB_OFFLINE"] = "1"

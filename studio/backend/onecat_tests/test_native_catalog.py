@@ -40,6 +40,7 @@ def native(tmp_path, devices):
         "--max-concurrency --prefill-chunk --kv-codec --gpu-memory-util --api-key "
         "--mtp-steps --dflash2-dir --no-cudagraph' ;;\n"
         "  *) exit 1 ;;\nesac\n"
+        "# ONECAT_VISION vision_tp (upstream PR #2001 markers)\n"
     )
     binary.chmod(0o755)
     return runtimes.inspect_runtime({"id": "rt", "python_path": str(binary), "name": "1CatRT"})
@@ -189,7 +190,7 @@ def test_muse_draft_is_optional_and_precision_specific(repo, native, monkeypatch
         },
     )
     profile, _ = engine.validate_profile(catalog.create_default_profile(target["model_id"]))
-    assert not profile["vision_enabled"] and profile["tool_parser"] == "muse_glimmer"
+    assert profile["vision_enabled"] and profile["tool_parser"] == "muse_glimmer"
     assert model_controls.sampling_for_request(profile) == {
         "temperature": 1.0,
         "top_p": 0.95,
@@ -210,6 +211,7 @@ def test_muse_draft_is_optional_and_precision_specific(repo, native, monkeypatch
 
     wrong = draft(MUSE if repo.endswith("NVFP4") else MUSE + "-NVFP4")
     caps = catalog.capabilities(target["path"], "rt")
+    assert caps["vision"] and caps["max_images"] == 4
     assert not caps["draft_local_path"] and caps["draft_bytes"] > 0
     assert caps["draft_download_revision"] == "master"
     profile["speculative_config"] = dict(caps["draft_speculative_config"], model=wrong)
@@ -277,6 +279,73 @@ def test_native_catalog_kv_estimates_follow_attention_layout(devices):
     assert estimate(NEMO, "mtp") == (8 * (512 + 136) + 1024 + 136) // 4
     assert estimate(MUSE) == 13 * 2 * 128
     assert estimate(MUSE, "dflash") == estimate(MUSE) + 5 * 2 * 2 * 128 * 2
+
+
+def test_muse_vision_requires_2001_runtime(tmp_path, devices, monkeypatch):
+    # A pre-#2001 binary (no ONECAT_VISION/vision_tp markers) stays text-only.
+    binary = tmp_path / "onecat-old"
+    binary.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        "  --version) echo 'onecat 2.0.0' ;;\n"
+        "  'serve --help') echo '--model --served-name --tp --host --port --max-context "
+        "--max-concurrency --prefill-chunk --kv-codec --gpu-memory-util --api-key "
+        "--mtp-steps --dflash2-dir --no-cudagraph' ;;\n"
+        "  *) exit 1 ;;\nesac\n"
+    )
+    binary.chmod(0o755)
+    old = runtimes.inspect_runtime({"id": "rt-old", "python_path": str(binary), "name": "1CatRT old"})
+    assert not old["capabilities"]["muse_glimmer_vision"]
+    target = _download(
+        monkeypatch,
+        MUSE + "-NVFP4",
+        {
+            "config.json": b'{"model_type":"muse_glimmer","vision_config":{}}',
+            "model.safetensors": b"target",
+        },
+    )
+    caps = catalog.capabilities(target["path"], "rt-old")
+    assert not caps["vision"] and caps["max_images"] == 0
+    profile, _ = engine.validate_profile(catalog.create_default_profile(target["model_id"]))
+    assert not profile["vision_enabled"]
+    profile["vision_enabled"] = True
+    with pytest.raises(ValueError, match="Vision is not validated"):
+        catalog.validate_features(profile)
+
+
+def test_runtime_env_onecat_vision_toggle(native, devices):
+    base = {
+        "catalog_id": MUSE + "-NVFP4",
+        "gpu_uuids": [d["uuid"] for d in devices[:2]],
+    }
+    assert engine.runtime_env(native, {**base, "vision_enabled": True})["ONECAT_VISION"] == "1"
+    assert engine.runtime_env(native, {**base, "vision_enabled": False})["ONECAT_VISION"] == "0"
+    assert "ONECAT_VISION" not in engine.runtime_env(
+        native, {"catalog_id": NEMO, "gpu_uuids": [], "vision_enabled": True}
+    )
+
+
+def test_muse_vision_vram_delta(devices):
+    from onecat.vram import _vision_vram_gib, estimate_vram
+
+    vision = {
+        "hidden": 1536, "intermediate": 8960, "layers": 50, "patch": 14, "merge": 2,
+        "out_hidden": 6144, "projector": 4096, "text_hidden": 6656,
+    }
+    assert abs(sum(_vision_vram_gib(vision, 1)) - 4.22) < 0.15
+    assert abs(sum(_vision_vram_gib(vision, 2)) - 2.50) < 0.15
+    assert abs(sum(_vision_vram_gib(vision, 4)) - 1.64) < 0.15
+
+    kwargs = dict(
+        catalog_id=MUSE + "-NVFP4", devices=devices, tensor_parallel_size=2,
+        kv_cache_dtype="fp8_e4m3",
+    )
+    off = estimate_vram(**kwargs)
+    on = estimate_vram(**kwargs, vision_enabled=True)
+    assert off["vision_vram_gib"] == 0.0
+    assert abs(on["vision_vram_gib"] - 2.50) < 0.15
+    assert abs((on["static_per_gpu_gb"] - off["static_per_gpu_gb"]) - on["vision_vram_gib"]) < 0.02
+    assert on["kv_pool_per_gpu_gb"] < off["kv_pool_per_gpu_gb"]
 
 
 def test_flash_next_companion_dflash2_draft_catalog_wiring():

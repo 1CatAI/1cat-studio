@@ -30,6 +30,9 @@ export type VramEstimate = {
   draft_total_gb: number;
   draft_per_gpu_gb: number;
   runtime_overhead_per_gpu_gb: number;
+  vision_enabled?: boolean;
+  vision_vram_gib?: number;
+  vision_estimate_approx?: boolean;
   static_per_gpu_gb: number;
   kv_pool_per_gpu_gb: number;
   kv_one_seq_per_gpu_gb: number;
@@ -300,6 +303,19 @@ export function VramMeter({
             />
           </b>
         </span>
+        {(safeEst.vision_vram_gib ?? 0) > 0 && (
+          <span className="oc-vram-legend-pop">
+            <i className="oc-vram-dot" style={{ background: "var(--oc-accent, #22d3ee)" }} />
+            {t("视觉塔", "Vision")}{" "}
+            <b>
+              <SpringNumber
+                value={Number(safeEst.vision_vram_gib!.toFixed(1))}
+                format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                suffix="G"
+              />
+            </b>
+          </span>
+        )}
         <span>
           <i className="oc-vram-dot oc-vram-seg-kv" />
           KV{" "}
