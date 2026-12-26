@@ -719,6 +719,7 @@ def create_app() -> FastAPI:
             "autostart_profile",
             "restore_model_on_boot",
             "auto_restart_on_crash",
+            "telemetry_crash_reports",
             "host",
             "port",
             "locale",

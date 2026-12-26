@@ -744,6 +744,7 @@ export type Settings = {
   autostart_profile: string | null;
   restore_model_on_boot: boolean;
   auto_restart_on_crash?: boolean;
+  telemetry_crash_reports?: boolean;
   default_runtime_id?: string | null;
   host: string;
   port: number;

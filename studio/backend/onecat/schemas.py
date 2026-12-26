@@ -20,6 +20,7 @@ class StudioSettings(StrictModel):
     idle_unload_minutes: int = Field(ge=0, le=1440, strict=True)
     restore_model_on_boot: bool = Field(default=False, strict=True)
     auto_restart_on_crash: bool = Field(default=False, strict=True)
+    telemetry_crash_reports: bool = Field(default=True, strict=True)
     autostart_profile: str | None
     host: Literal["127.0.0.1", "0.0.0.0"]
     port: int = Field(ge=1024, le=65535, strict=True)

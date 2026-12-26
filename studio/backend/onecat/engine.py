@@ -518,6 +518,19 @@ def status() -> dict:
                     "crash_detail": crash_detail,
                 },
             )
+            with contextlib.suppress(Exception):
+                from . import crash_reporter
+
+                log_name = str(cur.get("log_file") or "engine.log")
+                crash_reporter.report_llm_failure(
+                    event_type="llm_runtime_crash",
+                    profile=cur.get("profile") or db.get("profiles", cur.get("profile_id", "")),
+                    error=crash_msg,
+                    logfile=state_root() / "logs" / log_name,
+                    runtime_id=cur.get("runtime_id"),
+                    crash_kind=crash_detail.get("kind"),
+                    exit_code=crash_detail.get("exit_code"),
+                )
             if patched:
                 cur = patched
                 changed_any = True
@@ -545,6 +558,19 @@ def status() -> dict:
     data = private_state()
     if data.get("pid") and not same_process(data["pid"], data.get("process_created")):
         crash_msg, crash_detail = diagnose_unexpected_exit(data)
+        with contextlib.suppress(Exception):
+            from . import crash_reporter
+
+            log_name = str(data.get("log_file") or "engine.log")
+            crash_reporter.report_llm_failure(
+                event_type="llm_runtime_crash",
+                profile=data.get("profile") or db.get("profiles", data.get("profile_id", "")),
+                error=crash_msg,
+                logfile=state_root() / "logs" / log_name,
+                runtime_id=data.get("runtime_id"),
+                crash_kind=crash_detail.get("kind"),
+                exit_code=crash_detail.get("exit_code"),
+            )
         data = (
             patch_instance(
                 data,
@@ -2325,6 +2351,17 @@ def start(job: Job, profile_id: str):
             with contextlib.suppress(OSError):
                 logfile.write_text(redact_log(logfile.read_text(errors="replace"), key))
                 logfile.chmod(0o600)
+        if not isinstance(error, Cancelled):
+            with contextlib.suppress(Exception):
+                from . import crash_reporter
+
+                crash_reporter.report_llm_failure(
+                    event_type="llm_startup_failed",
+                    profile=profile,
+                    error=redact_log(str(error), key)[-2900:],
+                    logfile=logfile,
+                    runtime_id=profile.get("runtime_id"),
+                )
         # Only surface failure on legacy engine/active when no peer instance remains running.
         if not running_instances():
             db.put(

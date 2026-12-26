@@ -129,6 +129,7 @@ def settings() -> dict:
         "autostart_profile": None,
         "restore_model_on_boot": bool(stored.get("autostart_profile")),
         "auto_restart_on_crash": False,
+        "telemetry_crash_reports": True,
         "update_channel": None,
         "default_runtime_id": None,
         "host": "0.0.0.0",

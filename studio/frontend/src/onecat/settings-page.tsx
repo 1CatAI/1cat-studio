@@ -377,6 +377,14 @@ export function SettingsPage() {
                   "Auto-restart inference engine after unexpected crash (max 3 retries / 10 min)",
                 )}
               </label>
+              <label className="oc-toggle-row">
+                <Switch checked={settings.telemetry_crash_reports !== false}
+                  onCheckedChange={(value) => change("telemetry_crash_reports", value)} />
+                {t(
+                  "自动上报匿名引擎崩溃与安装异常日志（不含隐私和对话内容，用于优化 Studio 与 1CatRT）",
+                  "Automatically send anonymous engine crash & install failure logs (no prompts or personal data)",
+                )}
+              </label>
               <Field label={t(
                   "空闲卸载分钟数（0 为关闭）",
                   "Idle unload minutes (0 = disabled)",

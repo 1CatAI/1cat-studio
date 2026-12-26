@@ -231,6 +231,17 @@ def instance(identity: str) -> dict:
             identity,
             {"state": "failed", "error": "Creative service process exited; load it again"},
         )
+        try:
+            from .. import crash_reporter
+
+            crash_reporter.report_creative_failure(
+                event_type="creative_runtime_crash",
+                service=db.get("creative_services", identity),
+                error="Creative service process exited unexpectedly",
+                logfile=state_root() / "logs" / f"creative-{identity}.log",
+            )
+        except Exception:
+            pass
     return result
 
 
@@ -547,11 +558,23 @@ def lifecycle(job: Job):
         raise
     except BaseException as error:
         identity = job.payload["service_id"]
+        err_msg = str(error) or type(error).__name__
         db.patch(
             "creative_instances",
             identity,
-            {"state": "failed", "error": str(error) or type(error).__name__, "job_id": job.id},
+            {"state": "failed", "error": err_msg, "job_id": job.id},
         )
+        try:
+            from .. import crash_reporter
+
+            crash_reporter.report_creative_failure(
+                event_type="creative_startup_failed",
+                service=db.get("creative_services", identity),
+                error=err_msg,
+                logfile=state_root() / "logs" / f"creative-{identity}.log",
+            )
+        except Exception:
+            pass
         raise
 
 

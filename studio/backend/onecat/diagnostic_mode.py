@@ -54,6 +54,7 @@ SAFE_SETTINGS_KEYS = (
     "idle_unload_minutes",
     "restore_model_on_boot",
     "autostart_profile",
+    "telemetry_crash_reports",
     "host",
     "port",
     "locale",
@@ -1391,20 +1392,20 @@ async def monitor() -> None:
 
     while True:
         try:
-            from . import ssh_assist
+            from . import crash_reporter, ssh_assist
 
             ssh_assist.check_expiry()
+            if crash_reporter.has_pending():
+                await asyncio.to_thread(crash_reporter.flush_pending)
             sess = _load_session()
             now = time.time()
             if not sess.get("enabled"):
                 _wake_event.clear()
-                if ssh_assist.is_active():
-                    try:
-                        await asyncio.wait_for(_wake_event.wait(), timeout=15.0)
-                    except asyncio.TimeoutError:
-                        continue
-                else:
-                    await _wake_event.wait()
+                wait_sec = 15.0 if ssh_assist.is_active() else 30.0
+                try:
+                    await asyncio.wait_for(_wake_event.wait(), timeout=wait_sec)
+                except asyncio.TimeoutError:
+                    continue
                 # Seed already-failed jobs when newly enabled so we don't replay ancient history as new
                 seen_failed_jobs = {
                     str(j.get("id")) for j in _collect_jobs() if j.get("status") == "failed" and j.get("id")
