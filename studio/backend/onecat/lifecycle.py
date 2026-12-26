@@ -234,22 +234,38 @@ def _reconcile_one(data: dict) -> bool:
                 pass
         return True
     if healthy(data):
+        now = time.time()
+        job_needs_settle = bool(
+            job
+            and job.get("state") != "completed"
+            and not same_process(job.get("pid"), job.get("process_created"))
+        )
+        # Avoid hammering SQLite with fsyncs every 1s when an instance is already
+        # steadily healthy; still persist immediately on any state/error change or
+        # every 30s as a liveness heartbeat.
+        steady_ready = (
+            data.get("state") == "ready"
+            and data.get("phase") == "ready"
+            and not data.get("error")
+            and int(data.get("health_failures") or 0) == 0
+            and bool(data.get("ready_at"))
+            and not job_needs_settle
+            and (now - float(data.get("health_checked_at") or 0)) < 30.0
+        )
+        if steady_ready:
+            return False
         if patch_instance(
             data,
             {
                 "state": "ready",
                 "phase": "ready",
                 "error": None,
-                "health_checked_at": time.time(),
+                "health_checked_at": now,
                 "health_failures": 0,
-                "ready_at": data.get("ready_at") or time.time(),
+                "ready_at": data.get("ready_at") or now,
             },
         ):
-            if (
-                job
-                and job.get("state") != "completed"
-                and not same_process(job.get("pid"), job.get("process_created"))
-            ):
+            if job_needs_settle:
                 db.patch(
                     "jobs",
                     job["id"],
@@ -257,7 +273,7 @@ def _reconcile_one(data: dict) -> bool:
                         "state": "completed",
                         "stage": "ready",
                         "progress": 100,
-                        "finished_at": time.time(),
+                        "finished_at": now,
                         "error": None,
                         "result": {
                             "recovered": True,

@@ -70,9 +70,17 @@ def create_job(kind: str, payload: dict) -> dict:
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+        try:
+            proc_created = psutil.Process(process.pid).create_time()
+        except psutil.NoSuchProcess:
+            # Fast worker may have already completed and exited before we inspected it.
+            latest = db.get("jobs", id) or {}
+            if latest.get("state") in TERMINAL:
+                return latest
+            raise
         db.patch(
             "jobs", id,
-            {"pid": process.pid, "process_created": psutil.Process(process.pid).create_time()},
+            {"pid": process.pid, "process_created": proc_created},
         )
     except (OSError, psutil.Error) as error:
         if db.get("jobs", id)["state"] not in TERMINAL:
@@ -88,15 +96,19 @@ def list_jobs() -> list[dict]:
             record["state"] not in TERMINAL and not record.get("pid")
             and time.time() - record.get("created_at", time.time()) > 30
         ):
-            record = db.patch("jobs", record["id"], {
-                "state": "paused"
-                if record.get("pause_requested")
-                else ("cancelled" if record.get("cancel_requested") else "failed"),
-                "error": "Download paused; resume anytime"
-                if record.get("pause_requested")
-                else "Background task could not start; retry the operation",
-                "finished_at": time.time(),
-            })
+            latest = db.get("jobs", record["id"]) or {}
+            if latest.get("state") in TERMINAL or latest.get("pid"):
+                record = latest
+            else:
+                record = db.patch("jobs", record["id"], {
+                    "state": "paused"
+                    if latest.get("pause_requested")
+                    else ("cancelled" if latest.get("cancel_requested") else "failed"),
+                    "error": "Download paused; resume anytime"
+                    if latest.get("pause_requested")
+                    else "Background task could not start; retry the operation",
+                    "finished_at": time.time(),
+                })
         if record["state"] not in TERMINAL and record.get("pid"):
             if (
                 (
@@ -130,23 +142,29 @@ def list_jobs() -> list[dict]:
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     pass
             if not same_process(record["pid"], record.get("process_created")):
-                is_paused = bool(record.get("pause_requested"))
-                is_cancelled = bool(record.get("cancel_requested"))
-                record = db.patch(
-                    "jobs",
-                    record["id"],
-                    {
-                        "state": "paused" if is_paused else ("cancelled" if is_cancelled else "failed"),
-                        "error": "Download paused; partial files kept for resume"
-                        if is_paused
-                        else (
-                            "Operation cancelled; partial downloads can be resumed"
-                            if is_cancelled
-                            else "Worker exited before completing the operation"
-                        ),
-                        "finished_at": time.time(),
-                    },
-                )
+                # Re-read the job row before declaring failure: a fast worker can
+                # commit state="completed" and exit between all_records() and same_process().
+                latest = db.get("jobs", record["id"]) or {}
+                if latest.get("state") in TERMINAL:
+                    record = latest
+                else:
+                    is_paused = bool(latest.get("pause_requested"))
+                    is_cancelled = bool(latest.get("cancel_requested"))
+                    record = db.patch(
+                        "jobs",
+                        record["id"],
+                        {
+                            "state": "paused" if is_paused else ("cancelled" if is_cancelled else "failed"),
+                            "error": "Download paused; partial files kept for resume"
+                            if is_paused
+                            else (
+                                "Operation cancelled; partial downloads can be resumed"
+                                if is_cancelled
+                                else "Worker exited before completing the operation"
+                            ),
+                            "finished_at": time.time(),
+                        },
+                    )
         result.append({k: v for k, v in record.items() if k != "payload"})
     return result
 

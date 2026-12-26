@@ -149,6 +149,11 @@ SECRET_OPTION = re.compile(
 def secret_values() -> tuple[str, ...]:
     values = [engine.private_state().get("api_key")]
     values.extend(
+        inst.get("api_key")
+        for inst in engine.list_instances()
+        if isinstance(inst, dict)
+    )
+    values.extend(
         item.get(field)
         for item in db.all_records("secrets")
         for field in ("api_key", "token")

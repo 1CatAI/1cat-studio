@@ -378,6 +378,41 @@ def instance_log_path(data: dict | None = None) -> Path:
     return logs_dir / "engine.log"
 
 
+def prune_old_logs(keep: int = 40) -> int:
+    """Bound accumulation of historical engine-*.log / job-*.log files without touching active logs."""
+    logs_dir = state_root() / "logs"
+    if not logs_dir.is_dir():
+        return 0
+    protected: set[str] = {"engine.log"}
+    try:
+        for inst in [private_state(), *list_instances()]:
+            if isinstance(inst, dict) and inst.get("log_file"):
+                protected.add(str(inst["log_file"]))
+        legacy = logs_dir / "engine.log"
+        if legacy.is_symlink():
+            protected.add(Path(os.readlink(legacy)).name)
+    except OSError:
+        pass
+    removed = 0
+    for pattern in ("engine-*.log", "job-*.log"):
+        files: list[tuple[float, Path]] = []
+        for path in logs_dir.glob(pattern):
+            if path.name in protected or path.is_symlink():
+                continue
+            try:
+                files.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+        files.sort(key=lambda item: item[0], reverse=True)
+        for _, stale in files[max(1, keep) :]:
+            try:
+                stale.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def diagnose_unexpected_exit(data: dict) -> tuple[str, dict]:
     """Identify root cause when a running engine exits unexpectedly (prioritizing OOM over cascading Xid/CUDA errors)."""
     log_path = instance_log_path(data)
@@ -951,7 +986,12 @@ def list_pack_cache() -> dict:
                 "rank_files": len(ranks),
                 "bytes": size,
                 "model_path": meta.get("source_model") or meta.get("model_path"),
-                "architecture": meta.get("architecture") or meta.get("arch"),
+                "architecture": (
+                    meta.get("architecture")
+                    or meta.get("model_arch")
+                    or meta.get("arch")
+                    or meta.get("model_family")
+                ),
                 "tp": meta.get("tp_size") or meta.get("tp") or len(ranks),
                 "modified_at": child.stat().st_mtime,
             }
@@ -2193,6 +2233,7 @@ def start(job: Job, profile_id: str):
     command = build_argv(profile, runtime, port, key)
 
     ensure_saved(profile["gpu_uuids"])
+    prune_old_logs()
     safe_job_id = re.sub(r"[^a-zA-Z0-9_-]", "_", job.id)
     logfile = logs_dir / f"engine-{safe_job_id}.log"
     try:

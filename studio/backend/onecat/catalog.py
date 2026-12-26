@@ -284,9 +284,25 @@ def supported():
         reverse=True,
     )
     local = db.all_records("models")
+    verified_local_ids = {m["id"] for m in local if m.get("path") and model_entry(m["path"])}
+    support_items = directory().get("support", [])
+    support_checkpoints = [entry(item.get("catalog_id")) for item in support_items]
+    incomplete_map = None
+    missing_cids = [
+        cp["id"]
+        for item, cp in zip(support_items, support_checkpoints)
+        if cp
+        and not any(
+            m.get("catalog_id") == item.get("catalog_id") and m["id"] in verified_local_ids
+            for m in local
+        )
+    ]
+    if missing_cids:
+        from .models import incomplete_download_bytes_map
+
+        incomplete_map = incomplete_download_bytes_map(missing_cids, local_models=local)
     result = []
-    for item in directory().get("support", []):
-        checkpoint = entry(item.get("catalog_id"))
+    for item, checkpoint in zip(support_items, support_checkpoints):
         reasons = compatibility(checkpoint, devices=devices) if checkpoint else []
         model = next(
             (
@@ -294,7 +310,7 @@ def supported():
                 for m in local
                 if m.get("catalog_id") == item.get("catalog_id")
                 and checkpoint
-                and model_entry(m["path"])
+                and m["id"] in verified_local_ids
             ),
             None,
         )
@@ -350,9 +366,7 @@ def supported():
             )
         incomplete_bytes = 0
         if checkpoint and not model and (not job or job.get("state") in {"completed", "failed", "cancelled", "paused"}):
-            from .models import incomplete_download_bytes
-
-            incomplete_bytes = incomplete_download_bytes(checkpoint["id"])
+            incomplete_bytes = (incomplete_map or {}).get(checkpoint["id"], 0)
         max_context = (
             (model.get("max_context") if model else None)
             or (checkpoint.get("max_context") if checkpoint else None)
@@ -387,6 +401,7 @@ def supported():
                         "bytes_per_second",
                         "result",
                         "cancel_requested",
+                        "pause_requested",
                     )
                     if k in job
                 }

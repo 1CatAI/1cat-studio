@@ -384,6 +384,45 @@ def incomplete_download_bytes(catalog_id: str) -> int:
     return total
 
 
+def incomplete_download_bytes_map(catalog_ids: list[str], *, local_models: list[dict] | None = None) -> dict[str, int]:
+    """Compute partial download bytes for many catalog IDs in one directory pass."""
+    prefixes = {cid: cid.replace("/", "--") + "--" for cid in catalog_ids if cid and "/" in cid}
+    if not prefixes:
+        return {}
+    try:
+        managed = Path(db.settings()["model_directory"]).expanduser().resolve()
+    except OSError:
+        return {}
+    if not managed.is_dir():
+        return {}
+    registered = set()
+    for rec in (local_models if local_models is not None else db.all_records("models")):
+        raw = rec.get("path")
+        if raw:
+            try:
+                registered.add(Path(raw).expanduser().resolve())
+            except OSError:
+                pass
+    totals: dict[str, int] = {}
+    for child in managed.iterdir():
+        if not child.is_dir():
+            continue
+        matched_cid = next((cid for cid, pref in prefixes.items() if child.name.startswith(pref)), None)
+        if not matched_cid:
+            continue
+        try:
+            resolved = child.resolve()
+        except OSError:
+            continue
+        if resolved == managed or not resolved.is_relative_to(managed) or resolved in registered:
+            continue
+        try:
+            totals[matched_cid] = totals.get(matched_cid, 0) + _dir_size(resolved)
+        except OSError:
+            pass
+    return totals
+
+
 def remove_incomplete_download(catalog_id: str) -> dict:
     from .jobs import TERMINAL
 

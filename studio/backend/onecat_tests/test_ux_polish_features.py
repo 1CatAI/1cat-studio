@@ -724,3 +724,179 @@ def test_models_remove_guards_all_running_instances(tmp_path, monkeypatch):
         models.remove("m-sec", remove_files=False)
 
 
+def test_lifecycle_throttles_steady_ready_writes(monkeypatch):
+    from onecat import lifecycle
+
+    patched_calls = []
+    monkeypatch.setattr(lifecycle, "same_process", lambda pid, created: True)
+    monkeypatch.setattr(lifecycle, "healthy", lambda data: True)
+    monkeypatch.setattr(lifecycle, "patch_instance", lambda data, patch: patched_calls.append(patch) or True)
+
+    now = time.time()
+    steady = {
+        "instance_id": "inst-steady",
+        "state": "ready",
+        "phase": "ready",
+        "pid": 12345,
+        "process_created": 100.0,
+        "error": None,
+        "health_failures": 0,
+        "ready_at": now - 60,
+        "health_checked_at": now - 5,
+        "job_id": "",
+    }
+    # Within 30s steady ready window -> must skip SQLite write
+    assert lifecycle._reconcile_one(steady) is False
+    assert patched_calls == []
+
+    # After 30s -> heartbeat write fires
+    steady["health_checked_at"] = now - 35
+    assert lifecycle._reconcile_one(steady) is True
+    assert len(patched_calls) == 1
+
+    # State recovery (loading -> ready) writes immediately regardless of health_checked_at
+    steady["state"] = "loading"
+    steady["health_checked_at"] = now - 1
+    assert lifecycle._reconcile_one(steady) is True
+    assert len(patched_calls) == 2
+
+
+def test_jobs_list_preserves_completed_job_on_toctou_race(monkeypatch):
+    from onecat import jobs
+
+    db.put(
+        "jobs",
+        "job-race-1",
+        {
+            "id": "job-race-1",
+            "kind": "creative_load",
+            "payload": {},
+            "state": "running",
+            "stage": "ready",
+            "pid": 999991,
+            "process_created": 1.0,
+            "created_at": time.time() - 5,
+        },
+    )
+
+    # Simulate worker committing state="completed" right as same_process() sees it exited
+    def fake_same_process(pid, created):
+        db.patch("jobs", "job-race-1", {"state": "completed", "progress": 100, "finished_at": time.time()})
+        return False
+
+    monkeypatch.setattr(jobs, "same_process", fake_same_process)
+    listed = jobs.list_jobs()
+    rec = next(j for j in listed if j["id"] == "job-race-1")
+    assert rec["state"] == "completed"
+    assert db.get("jobs", "job-race-1")["state"] == "completed"
+
+
+def test_vram_estimate_skips_external_scan_when_excluded(monkeypatch):
+    from onecat import vram
+
+    called = {"n": 0}
+    monkeypatch.setattr(vram, "_external_vram_summary", lambda sel: called.__setitem__("n", called["n"] + 1) or (0.0, None, 32.0))
+    fake_gpus = [
+        {"index": 0, "uuid": "GPU-0", "name": "Tesla V100-SXM2-32GB", "memory_total_mib": 32768, "memory_used_mib": 0, "processes": []}
+    ]
+    est = vram.estimate_vram(
+        catalog_id="RedHatAI/Qwen3.8-27B-NVFP4",
+        weight_bytes=20_000_000_000,
+        devices=fake_gpus,
+        tensor_parallel_size=1,
+        max_model_len=32768,
+        include_external_usage=False,
+    )
+    assert called["n"] == 0
+    assert est["min_available_per_gpu_gb"] == 32.0
+
+
+def test_gpu_control_snapshot_cache_and_invalidation(monkeypatch):
+    from onecat import gpu_control
+
+    gpu_control.invalidate_snapshot_cache()
+    calls = {"n": 0}
+
+    def fake_run(cmd, **kwargs):
+        calls["n"] += 1
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"GPU-0": {"power_limit_w": 250}}), stderr="")
+
+    monkeypatch.setattr(gpu_control.subprocess, "run", fake_run)
+    r1 = gpu_control.helper("snapshot", uuids=["GPU-0"])
+    r2 = gpu_control.helper("snapshot", uuids=["GPU-0"])
+    assert r1 == r2 and calls["n"] == 1
+
+    # Any mutating action invalidates cached snapshot immediately
+    gpu_control.helper("apply", settings={})
+    assert calls["n"] == 2
+    gpu_control.helper("snapshot", uuids=["GPU-0"])
+    assert calls["n"] == 3
+
+
+def test_updates_classifies_1catrt_v2_when_manifest_omits_kind(monkeypatch):
+    from onecat import updates
+
+    monkeypatch.setattr(
+        updates,
+        "_catalog_runtime_candidate",
+        lambda force=False: {"id": "mirror-2.0.1", "version": "2.0.1", "runtime_kind": "native_v2", "bytes": 632211461},
+    )
+    manifest = {
+        "runtime": {
+            "name": "1CatRT 2.0.1",
+            "version": "2.0.1",
+            "size": 632211461,
+            "notes": "1CatRT 2.0.1",
+        }
+    }
+    rt_upd = updates._build_runtime_update(manifest, {"version": "2.0.1"})
+    assert rt_upd is not None
+    assert rt_upd["runtime_kind"] == "native_v2"
+    assert rt_upd["package_format"] == "native-v2-tar.gz"
+
+
+def test_pack_cache_model_arch_prune_logs_and_incomplete_map(client, tmp_path):
+    from onecat import auth, engine
+    from onecat.config import state_root
+
+    # 1. list_pack_cache reads model_arch from pack_meta.json
+    pack_dir = engine.native_v2_pack_cache_dir() / "abc123"
+    pack_dir.mkdir(parents=True, exist_ok=True)
+    (pack_dir / "rank0.1cw").write_bytes(b"1234")
+    (pack_dir / "pack_meta.json").write_text(
+        json.dumps({"source_model": "/m/qwen4", "model_arch": "Qwen4MoeForConditionalGeneration", "tp_size": 4})
+    )
+    packs = engine.list_pack_cache()
+    item = next(i for i in packs["items"] if i["id"] == "abc123")
+    assert item["architecture"] == "Qwen4MoeForConditionalGeneration"
+    assert item["tp"] == 4
+
+    # 2. prune_old_logs keeps newest N and protects active engine log
+    logs_dir = state_root() / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    for idx in range(6):
+        f = logs_dir / f"engine-old{idx}.log"
+        f.write_text(f"log {idx}")
+        os.utime(f, (1000 + idx, 1000 + idx))
+    db.put("engine", "active", {"log_file": "engine-old0.log", "state": "ready"})
+    removed = engine.prune_old_logs(keep=2)
+    assert removed == 3  # old1, old2, old3 removed; old0 protected; old4, old5 kept
+    assert (logs_dir / "engine-old0.log").is_file()
+    assert (logs_dir / "engine-old5.log").is_file()
+
+    # 3. /api/logs/{name} & /analysis accept optional .log suffix
+    admin_key = auth.issue("log-test", scope="admin")
+    hdr = {"Authorization": f"Bearer {admin_key}"}
+    assert client.get("/api/logs/engine-old0.log", headers=hdr).status_code == 200
+    assert client.get("/api/logs/engine-old0.log/analysis", headers=hdr).status_code == 200
+
+    # 4. incomplete_download_bytes_map computes partial bytes in one pass
+    part_dir = Path(db.settings()["model_directory"]).expanduser() / "org--demo--112233445566"
+    part_dir.mkdir(parents=True, exist_ok=True)
+    (part_dir / "weights.part").write_bytes(b"x" * 123)
+    res_map = models.incomplete_download_bytes_map(["org/demo", "org/other"])
+    assert res_map.get("org/demo") == 123
+    assert res_map.get("org/other", 0) == 0
+
+
+

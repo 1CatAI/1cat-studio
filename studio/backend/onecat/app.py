@@ -481,7 +481,13 @@ def create_app() -> FastAPI:
             auth.require_admin(request)
         root = state_root()
         disk = shutil.disk_usage(root)
-        snap = gpu.snapshot()
+        snap = None
+        if telemetry.samples:
+            latest = telemetry.samples[-1]
+            if latest.get("available") and time.time() - latest.get("timestamp", 0) <= 4.0:
+                snap = latest
+        if snap is None:
+            snap = gpu.snapshot()
         gpus_out = [
             {
                 "index": g.get("index"),
@@ -1627,19 +1633,20 @@ def create_app() -> FastAPI:
 
     @admin.get("/logs/{name}")
     def logs(name: str):
+        clean = name[:-4] if name.endswith(".log") else name
         if (
-            name != "engine"
-            and not re.fullmatch(r"job-[a-f0-9]{32}", name)
-            and not re.fullmatch(r"engine-[a-zA-Z0-9_-]{1,80}", name)
+            clean != "engine"
+            and not re.fullmatch(r"job-[a-f0-9]{32}", clean)
+            and not re.fullmatch(r"engine-[a-zA-Z0-9_-]{1,80}", clean)
         ):
             raise HTTPException(404, "Log not found")
         state = engine.private_state()
-        if name == "engine":
+        if clean == "engine":
             log_path = engine.instance_log_path(state)
         else:
-            log_path = state_root() / "logs" / f"{name}.log"
+            log_path = state_root() / "logs" / f"{clean}.log"
         text = engine.read_log_tail(log_path, 50000)
-        if name == "engine" and state.get("adopted_service"):
+        if clean == "engine" and state.get("adopted_service"):
             text = subprocess.run(
                 ["journalctl", "--user", "-u", state["systemd_unit"], "-n", "200", "--no-pager"],
                 capture_output=True,
@@ -1742,22 +1749,24 @@ def create_app() -> FastAPI:
 
     @admin.get("/logs/{name}/analysis")
     def log_analysis_status(name: str):
-        if not log_diagnostics.LOG_NAME.fullmatch(name):
+        clean = name[:-4] if name.endswith(".log") else name
+        if not log_diagnostics.LOG_NAME.fullmatch(clean):
             raise HTTPException(404, "Log not found")
-        job = next((item for item in list_jobs() if item.get("analysis_source") == name), None)
+        job = next((item for item in list_jobs() if item.get("analysis_source") == clean), None)
         return {"provider": log_diagnostics.public_settings(), "job": job}
 
     @admin.post("/logs/{name}/analysis")
     def start_log_analysis(name: str):
-        if not log_diagnostics.LOG_NAME.fullmatch(name):
+        clean = name[:-4] if name.endswith(".log") else name
+        if not log_diagnostics.LOG_NAME.fullmatch(clean):
             raise HTTPException(404, "Log not found")
         provider = log_diagnostics.provider_settings()
         if not log_diagnostics.public_settings(provider)["configured"]:
             raise ValueError("请先在设置中配置分析 API。 / Configure the analysis API in Settings.")
         for job in list_jobs():
-            if job.get("analysis_source") == name and job["state"] not in TERMINAL:
+            if job.get("analysis_source") == clean and job["state"] not in TERMINAL:
                 return job
-        return scheduled_job("analyze_log", log_diagnostics.capture(name, provider))
+        return scheduled_job("analyze_log", log_diagnostics.capture(clean, provider))
 
     @admin.get("/jobs/{id}/download")
     def task_download(id: str):

@@ -568,25 +568,45 @@ def _format_tokens_short(tokens: int) -> str:
     return str(max(0, tokens))
 
 
+_OWNED_PIDS_CACHE: tuple[tuple, float, set[int]] | None = None
+_OWNED_PIDS_TTL_S = 1.5
+
+
 def _studio_owned_pids(gpu_uuids: list[str] | set[str] | None = None) -> set[int]:
     """Return PIDs belonging to Studio's own managed/attached inference instances."""
+    global _OWNED_PIDS_CACHE
     import os
     import psutil
+    from . import engine
+    from .config import state_root
+    from .creative import services as creative_services
+
+    gpu_key = tuple(sorted(gpu_uuids)) if gpu_uuids else None
+    raw_attach = os.environ.get("ONECAT_STUDIO_ATTACH_PID", "").strip()
+    cache_key = (
+        str(state_root()),
+        gpu_key,
+        raw_attach,
+        id(engine.owned_pids),
+        id(creative_services.owned_pids),
+    )
+    now = time.monotonic()
+    if (
+        _OWNED_PIDS_CACHE is not None
+        and _OWNED_PIDS_CACHE[0] == cache_key
+        and (now - _OWNED_PIDS_CACHE[1]) < _OWNED_PIDS_TTL_S
+    ):
+        return set(_OWNED_PIDS_CACHE[2])
 
     owned: set[int] = set()
     try:
-        from . import engine
-
         owned.update(engine.owned_pids(gpu_uuids=gpu_uuids))
     except Exception:
         pass
     try:
-        from .creative import services as creative_services
-
         owned.update(creative_services.owned_pids())
     except Exception:
         pass
-    raw_attach = os.environ.get("ONECAT_STUDIO_ATTACH_PID", "").strip()
     if raw_attach.isdigit():
         pid = int(raw_attach)
         owned.add(pid)
@@ -596,6 +616,7 @@ def _studio_owned_pids(gpu_uuids: list[str] | set[str] | None = None) -> set[int
                 owned.add(child.pid)
         except Exception:
             pass
+    _OWNED_PIDS_CACHE = (cache_key, now, set(owned))
     return owned
 
 
@@ -933,7 +954,11 @@ def estimate_vram(
             advice_en += f" ({offloaded_weights_gb:.1f} GB N-gram table stays in pinned host RAM, not GPU VRAM.)"
 
     # Shared-GPU external process awareness & dynamic safe utilization recommendation.
-    ext_used_gb, ext_gpu_idx, min_avail_gb = _external_vram_summary(selected)
+    # Skip expensive /proc process-tree traversal when external usage is excluded (e.g. catalog browsing).
+    if include_external_usage:
+        ext_used_gb, ext_gpu_idx, min_avail_gb = _external_vram_summary(selected)
+    else:
+        ext_used_gb, ext_gpu_idx, min_avail_gb = 0.0, None, min_gpu_gb
     headroom_after_alloc_gb = (
         round(min_avail_gb - budget_per_gpu_gb, 2) if min_gpu_gb > 0 else None
     )

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 from __future__ import annotations
 
+import atexit
 import collections
 import json
 import os
@@ -15,6 +16,135 @@ import httpx
 import psutil
 
 from .config import state_root
+
+_nvml_session_lock = threading.Lock()
+_nvml_session_mod_id: int | None = None
+_nvml_session_mod: object | None = None
+_nvml_driver_cache: str | None = None
+_nvml_handles_cache: list[tuple[int, object, dict]] = []
+_proc_meta_cache: dict[int, tuple[float, str, str, str | None]] = {}
+_PROC_META_TTL_SEC = 5.0
+
+
+def _is_real_pynvml(nv) -> bool:
+    return bool(getattr(nv, "__file__", None))
+
+
+def _reset_nvml_session_locked() -> None:
+    global _nvml_session_mod_id, _nvml_session_mod, _nvml_driver_cache, _nvml_handles_cache
+    mod = _nvml_session_mod
+    _nvml_session_mod_id = None
+    _nvml_session_mod = None
+    _nvml_driver_cache = None
+    _nvml_handles_cache = []
+    if mod is not None:
+        with suppress(Exception):
+            mod.nvmlShutdown()
+
+
+def _shutdown_nvml_atexit() -> None:
+    with _nvml_session_lock:
+        _reset_nvml_session_locked()
+
+
+atexit.register(_shutdown_nvml_atexit)
+
+
+def _read_nvml(nv, fn, *args):
+    if fn is None:
+        return None
+    try:
+        value = fn(*args)
+        return value.decode() if isinstance(value, bytes) else value
+    except nv.NVMLError:
+        return None
+
+
+def _ensure_nvml_session_locked(nv) -> tuple[str | None, list[tuple[int, object, dict]]]:
+    """Keep a persistent NVML session & device handle cache for real pynvml."""
+    global _nvml_session_mod_id, _nvml_session_mod, _nvml_driver_cache, _nvml_handles_cache
+    mod_id = id(nv)
+    if _nvml_session_mod_id == mod_id and _nvml_handles_cache:
+        return _nvml_driver_cache, _nvml_handles_cache
+
+    if _nvml_session_mod_id is not None and _nvml_session_mod_id != mod_id:
+        _reset_nvml_session_locked()
+
+    nv.nvmlInit()
+    _nvml_session_mod_id = mod_id
+    _nvml_session_mod = nv
+
+    count = _read_nvml(nv, nv.nvmlDeviceGetCount)
+    if count is None:
+        _reset_nvml_session_locked()
+        raise RuntimeError("NVML could not enumerate GPUs")
+
+    driver = _read_nvml(nv, getattr(nv, "nvmlSystemGetDriverVersion", None))
+    entries: list[tuple[int, object, dict]] = []
+    for index in range(count):
+        handle = _read_nvml(nv, nv.nvmlDeviceGetHandleByIndex, index)
+        if handle is None:
+            continue
+        constraints = _read_nvml(nv, getattr(nv, "nvmlDeviceGetPowerManagementLimitConstraints", None), handle)
+        defaults = _read_nvml(nv, getattr(nv, "nvmlDeviceGetPowerManagementDefaultLimit", None), handle)
+        mem_clock = _read_nvml(nv, getattr(nv, "nvmlDeviceGetClockInfo", None), handle, getattr(nv, "NVML_CLOCK_MEM", 2))
+        clocks = (
+            _read_nvml(nv, getattr(nv, "nvmlDeviceGetSupportedGraphicsClocks", None), handle, mem_clock)
+            if mem_clock
+            else []
+        )
+        if not clocks:
+            stock = _read_nvml(nv, getattr(nv, "nvmlDeviceGetSupportedMemoryClocks", None), handle) or []
+            clocks = (
+                _read_nvml(nv, getattr(nv, "nvmlDeviceGetSupportedGraphicsClocks", None), handle, max(stock))
+                if stock
+                else []
+            )
+        capability = _read_nvml(nv, getattr(nv, "nvmlDeviceGetCudaComputeCapability", None), handle)
+        pci = _read_nvml(nv, getattr(nv, "nvmlDeviceGetPciInfo", None), handle)
+        bus_id = _norm_pci_bus_id(getattr(pci, "busId", None)) if pci is not None else ""
+        entries.append(
+            (
+                index,
+                handle,
+                {
+                    "uuid": _read_nvml(nv, nv.nvmlDeviceGetUUID, handle),
+                    "name": _read_nvml(nv, nv.nvmlDeviceGetName, handle),
+                    "compute_capability": list(capability) if capability else None,
+                    "default_power_limit_w": defaults / 1000 if defaults is not None else None,
+                    "power_min_w": constraints[0] / 1000 if constraints else None,
+                    "power_max_w": constraints[1] / 1000 if constraints else None,
+                    "supported_graphics_clocks_mhz": sorted(clocks or []),
+                    "pci_bus_id": bus_id,
+                },
+            )
+        )
+    _nvml_driver_cache = driver
+    _nvml_handles_cache = entries
+    return driver, entries
+
+
+def _proc_metadata_cached(pid: int, now_mono: float) -> tuple[str, str, str | None]:
+    cached = _proc_meta_cache.get(pid)
+    if cached is not None and (now_mono - cached[0]) < _PROC_META_TTL_SEC:
+        return cached[1], cached[2], cached[3]
+    cmdline = ""
+    username = None
+    try:
+        ps = psutil.Process(pid)
+        name = ps.name()
+        with suppress(psutil.Error):
+            cmdline = " ".join(ps.cmdline())[:180]
+        with suppress(psutil.Error):
+            username = ps.username()
+    except psutil.Error:
+        name = "unknown"
+    if len(_proc_meta_cache) > 512:
+        stale = [k for k, v in _proc_meta_cache.items() if (now_mono - v[0]) >= _PROC_META_TTL_SEC]
+        for k in stale:
+            _proc_meta_cache.pop(k, None)
+    _proc_meta_cache[pid] = (now_mono, name, cmdline, username)
+    return name, cmdline, username
 
 PROTECTED_PROCESS_NAMES = frozenset(
     {
@@ -45,19 +175,92 @@ def snapshot() -> dict:
     """Board telemetry only. Unsupported counters remain null rather than invented zeroes."""
     try:
         import pynvml as nv
-
-        nv.nvmlInit()
     except Exception as error:
         return {"available": False, "gpus": [], "error": str(error), "timestamp": time.time()}
 
     def read(fn, *args):
-        if fn is None:
-            return None
-        try:
-            value = fn(*args)
-            return value.decode() if isinstance(value, bytes) else value
-        except nv.NVMLError:
-            return None
+        return _read_nvml(nv, fn, *args)
+
+    now_mono = time.monotonic()
+
+    if _is_real_pynvml(nv):
+        with _nvml_session_lock:
+            for attempt in range(2):
+                try:
+                    driver, entries = _ensure_nvml_session_locked(nv)
+                    gpus = []
+                    failed_all = bool(entries)
+                    for index, handle, static in entries:
+                        memory = read(nv.nvmlDeviceGetMemoryInfo, handle)
+                        util = read(nv.nvmlDeviceGetUtilizationRates, handle)
+                        energy = read(nv.nvmlDeviceGetTotalEnergyConsumption, handle)
+                        power = read(nv.nvmlDeviceGetPowerUsage, handle)
+                        limit = read(nv.nvmlDeviceGetEnforcedPowerLimit, handle)
+                        mem_clock = read(nv.nvmlDeviceGetClockInfo, handle, nv.NVML_CLOCK_MEM)
+                        gfx_clock = read(nv.nvmlDeviceGetClockInfo, handle, nv.NVML_CLOCK_GRAPHICS)
+                        temp = read(nv.nvmlDeviceGetTemperature, handle, nv.NVML_TEMPERATURE_GPU)
+                        if memory is not None or power is not None or temp is not None:
+                            failed_all = False
+                        processes = []
+                        for proc in read(nv.nvmlDeviceGetComputeRunningProcesses, handle) or []:
+                            raw_mem = getattr(proc, "usedGpuMemory", None)
+                            mem_mib = (
+                                round(raw_mem / 1048576)
+                                if isinstance(raw_mem, int) and 0 <= raw_mem < (1 << 60)
+                                else None
+                            )
+                            pid = int(proc.pid)
+                            name, cmdline, username = _proc_metadata_cached(pid, now_mono)
+                            processes.append(
+                                {
+                                    "pid": pid,
+                                    "name": name,
+                                    "memory_mib": mem_mib,
+                                    "cmdline": cmdline,
+                                    "username": username,
+                                }
+                            )
+                        gpus.append(
+                            {
+                                "index": index,
+                                "uuid": static["uuid"],
+                                "name": static["name"],
+                                "compute_capability": static["compute_capability"],
+                                "memory_total_mib": round(memory.total / 1048576) if memory else None,
+                                "memory_used_mib": round(memory.used / 1048576) if memory else None,
+                                "utilization": util.gpu if util else None,
+                                "temperature_c": temp,
+                                "power_w": power / 1000 if power is not None else None,
+                                "power_limit_w": limit / 1000 if limit is not None else None,
+                                "default_power_limit_w": static["default_power_limit_w"],
+                                "power_min_w": static["power_min_w"],
+                                "power_max_w": static["power_max_w"],
+                                "graphics_clock_mhz": gfx_clock,
+                                "memory_clock_mhz": mem_clock,
+                                "supported_graphics_clocks_mhz": static["supported_graphics_clocks_mhz"],
+                                "energy_j": energy / 1000 if energy is not None else None,
+                                "processes": processes,
+                            }
+                        )
+                    if failed_all and attempt == 0:
+                        _reset_nvml_session_locked()
+                        continue
+                    return {
+                        "available": True,
+                        "timestamp": time.time(),
+                        "gpus": gpus,
+                        "driver": driver,
+                        "scope": "gpu_boards",
+                    }
+                except Exception as error:
+                    _reset_nvml_session_locked()
+                    if attempt == 1:
+                        return {"available": False, "gpus": [], "error": str(error), "timestamp": time.time()}
+
+    try:
+        nv.nvmlInit()
+    except Exception as error:
+        return {"available": False, "gpus": [], "error": str(error), "timestamp": time.time()}
 
     gpus = []
     try:
@@ -101,20 +304,11 @@ def snapshot() -> dict:
                     if isinstance(raw_mem, int) and 0 <= raw_mem < (1 << 60)
                     else None
                 )
-                cmdline = ""
-                username = None
-                try:
-                    ps = psutil.Process(proc.pid)
-                    name = ps.name()
-                    with suppress(psutil.Error):
-                        cmdline = " ".join(ps.cmdline())[:180]
-                    with suppress(psutil.Error):
-                        username = ps.username()
-                except psutil.Error:
-                    name = "unknown"
+                pid = int(proc.pid)
+                name, cmdline, username = _proc_metadata_cached(pid, now_mono)
                 processes.append(
                     {
-                        "pid": int(proc.pid),
+                        "pid": pid,
                         "name": name,
                         "memory_mib": mem_mib,
                         "cmdline": cmdline,
@@ -415,8 +609,6 @@ def nvlink_snapshot() -> dict:
     now_mono = time.monotonic()
     try:
         import pynvml as nv
-
-        nv.nvmlInit()
     except Exception as error:
         return {
             "available": False,
@@ -430,13 +622,7 @@ def nvlink_snapshot() -> dict:
         }
 
     def read(fn, *args):
-        if fn is None:
-            return None
-        try:
-            value = fn(*args)
-            return value.decode() if isinstance(value, bytes) else value
-        except nv.NVMLError:
-            return None
+        return _read_nvml(nv, fn, *args)
 
     uuid_to_idx: dict[str, int] = {}
     gpu_meta: list[dict] = []
@@ -447,269 +633,334 @@ def nvlink_snapshot() -> dict:
     hw_delta_bytes_this_tick = 0
     hw_pair_deltas: dict[tuple[int, int], int] = {}
 
-    try:
-        count = read(nv.nvmlDeviceGetCount) or 0
-        if count <= 0:
-            return {
-                "available": False,
-                "reason": "no_gpu",
-                "timestamp": now_wall,
-                "gpus": [],
-                "links": [],
-                "pairs": [],
-                "history": [],
-            }
-
-        handles = []
-        bus_to_idx: dict[str, int] = {}
-        for idx in range(count):
-            handle = read(nv.nvmlDeviceGetHandleByIndex, idx)
-            if handle is None:
-                continue
-            pci = read(nv.nvmlDeviceGetPciInfo, handle)
-            bus_id = _norm_pci_bus_id(getattr(pci, "busId", None)) if pci is not None else ""
-            if bus_id:
-                bus_to_idx[bus_id] = idx
-            uuid = read(nv.nvmlDeviceGetUUID, handle) or f"gpu-{idx}"
-            uuid_to_idx[uuid] = idx
-            power_mw = read(getattr(nv, "nvmlDeviceGetPowerUsage", None), handle)
-            util = read(getattr(nv, "nvmlDeviceGetUtilizationRates", None), handle)
-            temp = read(
-                getattr(nv, "nvmlDeviceGetTemperature", None),
-                handle,
-                getattr(nv, "NVML_TEMPERATURE_GPU", 0),
-            )
-            mem = read(getattr(nv, "nvmlDeviceGetMemoryInfo", None), handle)
-            pcie_tx_kbs = read(
-                getattr(nv, "nvmlDeviceGetPcieThroughput", None),
-                handle,
-                getattr(nv, "NVML_PCIE_UTIL_TX_BYTES", 0),
-            )
-            pcie_rx_kbs = read(
-                getattr(nv, "nvmlDeviceGetPcieThroughput", None),
-                handle,
-                getattr(nv, "NVML_PCIE_UTIL_RX_BYTES", 1),
-            )
-            meta = {
-                "index": idx,
-                "uuid": uuid,
-                "name": read(nv.nvmlDeviceGetName, handle) or f"GPU {idx}",
-                "pci_bus_id": bus_id,
-                "active_links": 0,
-                "tx_gbps": 0.0,
-                "rx_gbps": 0.0,
-                "max_link_gbps": 0.0,
-                "power_w": round(power_mw / 1000.0, 1) if power_mw is not None else None,
-                "utilization": int(util.gpu) if util is not None else None,
-                "temperature_c": int(temp) if temp is not None else None,
-                "memory_pct": round((mem.used / mem.total) * 100.0, 1) if mem and mem.total else None,
-                "pcie_tx_mbps": round(pcie_tx_kbs / 1024.0, 1) if pcie_tx_kbs is not None else None,
-                "pcie_rx_mbps": round(pcie_rx_kbs / 1024.0, 1) if pcie_rx_kbs is not None else None,
-            }
-            handles.append((idx, handle, meta))
-            gpu_meta.append(meta)
-
-        max_probe = min(int(getattr(nv, "NVML_NVLINK_MAX_LINKS", 18)), 18)
-        fi_data_tx = getattr(nv, "NVML_FI_DEV_NVLINK_THROUGHPUT_DATA_TX", 138)
-        fi_data_rx = getattr(nv, "NVML_FI_DEV_NVLINK_THROUGHPUT_DATA_RX", 139)
-        fi_raw_tx = getattr(nv, "NVML_FI_DEV_NVLINK_THROUGHPUT_RAW_TX", 140)
-        fi_raw_rx = getattr(nv, "NVML_FI_DEV_NVLINK_THROUGHPUT_RAW_RX", 141)
-        fi_speed_common = getattr(nv, "NVML_FI_DEV_NVLINK_SPEED_MBPS_COMMON", 90)
-        fi_remote_id = getattr(nv, "NVML_FI_DEV_NVLINK_REMOTE_NVLINK_ID", 146)
-        fi_err_replay = getattr(nv, "NVML_FI_DEV_NVLINK_ERROR_DL_REPLAY", 161)
-        fi_err_recovery = getattr(nv, "NVML_FI_DEV_NVLINK_ERROR_DL_RECOVERY", 162)
-        fi_err_crc = getattr(nv, "NVML_FI_DEV_NVLINK_ERROR_DL_CRC", 163)
-        active_state = getattr(nv, "NVML_FEATURE_ENABLED", 1)
-        dev_type_switch = getattr(nv, "NVML_NVLINK_DEVICE_TYPE_SWITCH", 2)
-
-        for idx, handle, meta in handles:
-            gpu_uuid = meta["uuid"]
-            with _nvlink_lock:
-                cached = _nvlink_topo_cache.get(gpu_uuid)
-                hw_unsupported_known = gpu_uuid in _nvlink_hw_unsupported_uuids
-
-            if cached is not None and (now_mono - cached[0]) < _NVLINK_TOPO_CACHE_TTL_SEC:
-                topo_info = cached[1]
-                active_indices: list[tuple[int, int]] = topo_info["active_indices"]
-                common_speed_gbps: float | None = topo_info["common_speed_gbps"]
-                per_link_remote_port: dict[int, int | None] = topo_info["remote_ports"]
-                per_link_remote_meta: dict[int, tuple[str, int | None, str]] = topo_info["remote_meta"]
-            else:
-                active_indices = []
-                for link in range(max_probe):
-                    state = read(nv.nvmlDeviceGetNvLinkState, handle, link)
-                    if state is None:
-                        if link >= 6:
-                            break
-                        continue
-                    if state == active_state:
-                        ver_code = read(nv.nvmlDeviceGetNvLinkVersion, handle, link) or 0
-                        active_indices.append((link, int(ver_code)))
-
-                common_speed_gbps = None
-                per_link_remote_port = {}
-                per_link_remote_meta = {}
-                if active_indices:
-                    static_specs: list[tuple[int, int]] = [(fi_speed_common, 0)]
-                    for link, _ in active_indices:
-                        static_specs.append((fi_remote_id, link))
-                    static_vals = _nvml_field_values_chunked(nv, handle, static_specs)
-                    if static_vals is not None and len(static_vals) == len(static_specs):
-                        sp_mbps = _field_val_to_float(nv, static_vals[0])
-                        if sp_mbps and sp_mbps > 0:
-                            common_speed_gbps = round(sp_mbps / 1000.0, 2)
-                        for pos, (link, _) in enumerate(active_indices):
-                            rem_v = _field_val_to_float(nv, static_vals[1 + pos])
-                            per_link_remote_port[link] = int(rem_v) if rem_v is not None else None
-
-                    for link, _ in active_indices:
-                        remote_pci = read(nv.nvmlDeviceGetNvLinkRemotePciInfo, handle, link)
-                        remote_bus = (
-                            _norm_pci_bus_id(getattr(remote_pci, "busId", None))
-                            if remote_pci is not None
-                            else ""
-                        )
-                        peer_gpu = bus_to_idx.get(remote_bus)
-                        remote_type = read(nv.nvmlDeviceGetNvLinkRemoteDeviceType, handle, link)
-                        if peer_gpu is not None:
-                            peer_type = "gpu"
-                        elif remote_type == dev_type_switch:
-                            peer_type = "nvswitch"
-                        else:
-                            peer_type = "other"
-                        per_link_remote_meta[link] = (remote_bus, peer_gpu, peer_type)
-
-                with _nvlink_lock:
-                    _nvlink_topo_cache[gpu_uuid] = (
-                        now_mono,
-                        {
-                            "active_indices": active_indices,
-                            "common_speed_gbps": common_speed_gbps,
-                            "remote_ports": per_link_remote_port,
-                            "remote_meta": per_link_remote_meta,
-                        },
+    use_persistent = _is_real_pynvml(nv)
+    nvml_ctx = _nvml_session_lock if use_persistent else suppress()
+    with nvml_ctx:
+        if not use_persistent:
+            try:
+                nv.nvmlInit()
+            except Exception as error:
+                return {
+                    "available": False,
+                    "reason": "no_gpu",
+                    "error": str(error),
+                    "timestamp": now_wall,
+                    "gpus": [],
+                    "links": [],
+                    "pairs": [],
+                    "history": [],
+                }
+        try:
+            handles = []
+            bus_to_idx: dict[str, int] = {}
+            if use_persistent:
+                try:
+                    _, session_entries = _ensure_nvml_session_locked(nv)
+                except Exception as error:
+                    _reset_nvml_session_locked()
+                    return {
+                        "available": False,
+                        "reason": "no_gpu",
+                        "error": str(error),
+                        "timestamp": now_wall,
+                        "gpus": [],
+                        "links": [],
+                        "pairs": [],
+                        "history": [],
+                    }
+                if not session_entries:
+                    return {
+                        "available": False,
+                        "reason": "no_gpu",
+                        "timestamp": now_wall,
+                        "gpus": [],
+                        "links": [],
+                        "pairs": [],
+                        "history": [],
+                    }
+                for idx, handle, static in session_entries:
+                    bus_id = static.get("pci_bus_id") or ""
+                    if bus_id:
+                        bus_to_idx[bus_id] = idx
+                    uuid = static.get("uuid") or f"gpu-{idx}"
+                    uuid_to_idx[uuid] = idx
+                    power_mw = read(getattr(nv, "nvmlDeviceGetPowerUsage", None), handle)
+                    util = read(getattr(nv, "nvmlDeviceGetUtilizationRates", None), handle)
+                    temp = read(
+                        getattr(nv, "nvmlDeviceGetTemperature", None),
+                        handle,
+                        getattr(nv, "NVML_TEMPERATURE_GPU", 0),
                     )
+                    mem = read(getattr(nv, "nvmlDeviceGetMemoryInfo", None), handle)
+                    meta = {
+                        "index": idx,
+                        "uuid": uuid,
+                        "name": static.get("name") or f"GPU {idx}",
+                        "pci_bus_id": bus_id,
+                        "active_links": 0,
+                        "tx_gbps": 0.0,
+                        "rx_gbps": 0.0,
+                        "max_link_gbps": 0.0,
+                        "power_w": round(power_mw / 1000.0, 1) if power_mw is not None else None,
+                        "utilization": int(util.gpu) if util is not None else None,
+                        "temperature_c": int(temp) if temp is not None else None,
+                        "memory_pct": round((mem.used / mem.total) * 100.0, 1) if mem and mem.total else None,
+                        "pcie_tx_mbps": None,
+                        "pcie_rx_mbps": None,
+                    }
+                    handles.append((idx, handle, meta))
+                    gpu_meta.append(meta)
+            else:
+                count = read(nv.nvmlDeviceGetCount) or 0
+                if count <= 0:
+                    return {
+                        "available": False,
+                        "reason": "no_gpu",
+                        "timestamp": now_wall,
+                        "gpus": [],
+                        "links": [],
+                        "pairs": [],
+                        "history": [],
+                    }
+                for idx in range(count):
+                    handle = read(nv.nvmlDeviceGetHandleByIndex, idx)
+                    if handle is None:
+                        continue
+                    pci = read(nv.nvmlDeviceGetPciInfo, handle)
+                    bus_id = _norm_pci_bus_id(getattr(pci, "busId", None)) if pci is not None else ""
+                    if bus_id:
+                        bus_to_idx[bus_id] = idx
+                    uuid = read(nv.nvmlDeviceGetUUID, handle) or f"gpu-{idx}"
+                    uuid_to_idx[uuid] = idx
+                    power_mw = read(getattr(nv, "nvmlDeviceGetPowerUsage", None), handle)
+                    util = read(getattr(nv, "nvmlDeviceGetUtilizationRates", None), handle)
+                    temp = read(
+                        getattr(nv, "nvmlDeviceGetTemperature", None),
+                        handle,
+                        getattr(nv, "NVML_TEMPERATURE_GPU", 0),
+                    )
+                    mem = read(getattr(nv, "nvmlDeviceGetMemoryInfo", None), handle)
+                    meta = {
+                        "index": idx,
+                        "uuid": uuid,
+                        "name": read(nv.nvmlDeviceGetName, handle) or f"GPU {idx}",
+                        "pci_bus_id": bus_id,
+                        "active_links": 0,
+                        "tx_gbps": 0.0,
+                        "rx_gbps": 0.0,
+                        "max_link_gbps": 0.0,
+                        "power_w": round(power_mw / 1000.0, 1) if power_mw is not None else None,
+                        "utilization": int(util.gpu) if util is not None else None,
+                        "temperature_c": int(temp) if temp is not None else None,
+                        "memory_pct": round((mem.used / mem.total) * 100.0, 1) if mem and mem.total else None,
+                        "pcie_tx_mbps": None,
+                        "pcie_rx_mbps": None,
+                    }
+                    handles.append((idx, handle, meta))
+                    gpu_meta.append(meta)
 
-            if not active_indices:
-                continue
+            max_probe = min(int(getattr(nv, "NVML_NVLINK_MAX_LINKS", 18)), 18)
+            fi_data_tx = getattr(nv, "NVML_FI_DEV_NVLINK_THROUGHPUT_DATA_TX", 138)
+            fi_data_rx = getattr(nv, "NVML_FI_DEV_NVLINK_THROUGHPUT_DATA_RX", 139)
+            fi_raw_tx = getattr(nv, "NVML_FI_DEV_NVLINK_THROUGHPUT_RAW_TX", 140)
+            fi_raw_rx = getattr(nv, "NVML_FI_DEV_NVLINK_THROUGHPUT_RAW_RX", 141)
+            fi_speed_common = getattr(nv, "NVML_FI_DEV_NVLINK_SPEED_MBPS_COMMON", 90)
+            fi_remote_id = getattr(nv, "NVML_FI_DEV_NVLINK_REMOTE_NVLINK_ID", 146)
+            fi_err_replay = getattr(nv, "NVML_FI_DEV_NVLINK_ERROR_DL_REPLAY", 161)
+            fi_err_recovery = getattr(nv, "NVML_FI_DEV_NVLINK_ERROR_DL_RECOVERY", 162)
+            fi_err_crc = getattr(nv, "NVML_FI_DEV_NVLINK_ERROR_DL_CRC", 163)
+            active_state = getattr(nv, "NVML_FEATURE_ENABLED", 1)
+            dev_type_switch = getattr(nv, "NVML_NVLINK_DEVICE_TYPE_SWITCH", 2)
 
-            per_link_kib: dict[int, tuple[int | None, int | None]] = {}
-            per_link_errors: dict[int, int] = {}
+            for idx, handle, meta in handles:
+                gpu_uuid = meta["uuid"]
+                with _nvlink_lock:
+                    cached = _nvlink_topo_cache.get(gpu_uuid)
+                    hw_unsupported_known = gpu_uuid in _nvlink_hw_unsupported_uuids
 
-            # Query error counters in small chunks (<= 12 fields per NVML call).
-            err_specs: list[tuple[int, int]] = []
-            for link, _ in active_indices:
-                err_specs.append((fi_err_crc, link))
-                err_specs.append((fi_err_replay, link))
-                err_specs.append((fi_err_recovery, link))
-            err_vals = _nvml_field_values_chunked(nv, handle, err_specs)
-            if err_vals is not None and len(err_vals) == len(err_specs):
-                for pos, (link, _) in enumerate(active_indices):
-                    base = pos * 3
-                    e1 = _field_val_to_float(nv, err_vals[base]) or 0.0
-                    e2 = _field_val_to_float(nv, err_vals[base + 1]) or 0.0
-                    e3 = _field_val_to_float(nv, err_vals[base + 2]) or 0.0
-                    per_link_errors[link] = int(e1 + e2 + e3)
+                if cached is not None and (now_mono - cached[0]) < _NVLINK_TOPO_CACHE_TTL_SEC:
+                    topo_info = cached[1]
+                    active_indices: list[tuple[int, int]] = topo_info["active_indices"]
+                    common_speed_gbps: float | None = topo_info["common_speed_gbps"]
+                    per_link_remote_port: dict[int, int | None] = topo_info["remote_ports"]
+                    per_link_remote_meta: dict[int, tuple[str, int | None, str]] = topo_info["remote_meta"]
+                else:
+                    active_indices = []
+                    for link in range(max_probe):
+                        state = read(nv.nvmlDeviceGetNvLinkState, handle, link)
+                        if state is None:
+                            if link >= 6:
+                                break
+                            continue
+                        if state == active_state:
+                            ver_code = read(nv.nvmlDeviceGetNvLinkVersion, handle, link) or 0
+                            active_indices.append((link, int(ver_code)))
 
-            if not hw_unsupported_known:
-                bw_specs: list[tuple[int, int]] = []
-                for link, _ in active_indices:
-                    bw_specs.append((fi_data_tx, link))
-                    bw_specs.append((fi_data_rx, link))
-                bw_vals = _nvml_field_values_chunked(nv, handle, bw_specs)
-                if bw_vals is not None and len(bw_vals) == len(bw_specs):
-                    for pos, (link, _) in enumerate(active_indices):
-                        tx_v = _field_val_to_float(nv, bw_vals[pos * 2])
-                        rx_v = _field_val_to_float(nv, bw_vals[pos * 2 + 1])
-                        per_link_kib[link] = (
-                            int(tx_v) if tx_v is not None else None,
-                            int(rx_v) if rx_v is not None else None,
+                    common_speed_gbps = None
+                    per_link_remote_port = {}
+                    per_link_remote_meta = {}
+                    if active_indices:
+                        static_specs: list[tuple[int, int]] = [(fi_speed_common, 0)]
+                        for link, _ in active_indices:
+                            static_specs.append((fi_remote_id, link))
+                        static_vals = _nvml_field_values_chunked(nv, handle, static_specs)
+                        if static_vals is not None and len(static_vals) == len(static_specs):
+                            sp_mbps = _field_val_to_float(nv, static_vals[0])
+                            if sp_mbps and sp_mbps > 0:
+                                common_speed_gbps = round(sp_mbps / 1000.0, 2)
+                            for pos, (link, _) in enumerate(active_indices):
+                                rem_v = _field_val_to_float(nv, static_vals[1 + pos])
+                                per_link_remote_port[link] = int(rem_v) if rem_v is not None else None
+
+                        for link, _ in active_indices:
+                            remote_pci = read(nv.nvmlDeviceGetNvLinkRemotePciInfo, handle, link)
+                            remote_bus = (
+                                _norm_pci_bus_id(getattr(remote_pci, "busId", None))
+                                if remote_pci is not None
+                                else ""
+                            )
+                            peer_gpu = bus_to_idx.get(remote_bus)
+                            remote_type = read(nv.nvmlDeviceGetNvLinkRemoteDeviceType, handle, link)
+                            if peer_gpu is not None:
+                                peer_type = "gpu"
+                            elif remote_type == dev_type_switch:
+                                peer_type = "nvswitch"
+                            else:
+                                peer_type = "other"
+                            per_link_remote_meta[link] = (remote_bus, peer_gpu, peer_type)
+
+                    with _nvlink_lock:
+                        _nvlink_topo_cache[gpu_uuid] = (
+                            now_mono,
+                            {
+                                "active_indices": active_indices,
+                                "common_speed_gbps": common_speed_gbps,
+                                "remote_ports": per_link_remote_port,
+                                "remote_meta": per_link_remote_meta,
+                            },
                         )
 
-                # Fallback to RAW throughput counters if DATA counters were unsupported.
-                if all(
-                    per_link_kib.get(link, (None, None))[0] is None for link, _ in active_indices
-                ):
-                    raw_specs: list[tuple[int, int]] = []
+                if not active_indices:
+                    continue
+
+                per_link_kib: dict[int, tuple[int | None, int | None]] = {}
+                per_link_errors: dict[int, int] = {}
+
+                # Query error counters in small chunks (<= 12 fields per NVML call).
+                err_specs: list[tuple[int, int]] = []
+                for link, _ in active_indices:
+                    err_specs.append((fi_err_crc, link))
+                    err_specs.append((fi_err_replay, link))
+                    err_specs.append((fi_err_recovery, link))
+                err_vals = _nvml_field_values_chunked(nv, handle, err_specs)
+                if err_vals is not None and len(err_vals) == len(err_specs):
+                    for pos, (link, _) in enumerate(active_indices):
+                        base = pos * 3
+                        e1 = _field_val_to_float(nv, err_vals[base]) or 0.0
+                        e2 = _field_val_to_float(nv, err_vals[base + 1]) or 0.0
+                        e3 = _field_val_to_float(nv, err_vals[base + 2]) or 0.0
+                        per_link_errors[link] = int(e1 + e2 + e3)
+
+                if not hw_unsupported_known:
+                    bw_specs: list[tuple[int, int]] = []
                     for link, _ in active_indices:
-                        raw_specs.append((fi_raw_tx, link))
-                        raw_specs.append((fi_raw_rx, link))
-                    raw_vals = _nvml_field_values_chunked(nv, handle, raw_specs)
-                    if raw_vals is not None and len(raw_vals) == len(raw_specs):
+                        bw_specs.append((fi_data_tx, link))
+                        bw_specs.append((fi_data_rx, link))
+                    bw_vals = _nvml_field_values_chunked(nv, handle, bw_specs)
+                    if bw_vals is not None and len(bw_vals) == len(bw_specs):
                         for pos, (link, _) in enumerate(active_indices):
-                            tx_v = _field_val_to_float(nv, raw_vals[pos * 2])
-                            rx_v = _field_val_to_float(nv, raw_vals[pos * 2 + 1])
+                            tx_v = _field_val_to_float(nv, bw_vals[pos * 2])
+                            rx_v = _field_val_to_float(nv, bw_vals[pos * 2 + 1])
                             per_link_kib[link] = (
                                 int(tx_v) if tx_v is not None else None,
                                 int(rx_v) if rx_v is not None else None,
                             )
 
-                if all(
-                    per_link_kib.get(link, (None, None))[0] is None for link, _ in active_indices
-                ):
-                    with _nvlink_lock:
-                        _nvlink_hw_unsupported_uuids.add(gpu_uuid)
+                    # Fallback to RAW throughput counters if DATA counters were unsupported.
+                    if all(
+                        per_link_kib.get(link, (None, None))[0] is None for link, _ in active_indices
+                    ):
+                        raw_specs: list[tuple[int, int]] = []
+                        for link, _ in active_indices:
+                            raw_specs.append((fi_raw_tx, link))
+                            raw_specs.append((fi_raw_rx, link))
+                        raw_vals = _nvml_field_values_chunked(nv, handle, raw_specs)
+                        if raw_vals is not None and len(raw_vals) == len(raw_specs):
+                            for pos, (link, _) in enumerate(active_indices):
+                                tx_v = _field_val_to_float(nv, raw_vals[pos * 2])
+                                rx_v = _field_val_to_float(nv, raw_vals[pos * 2 + 1])
+                                per_link_kib[link] = (
+                                    int(tx_v) if tx_v is not None else None,
+                                    int(rx_v) if rx_v is not None else None,
+                                )
 
-            for link, ver_code in active_indices:
-                ver_str, default_gbps = _NVLINK_VERSION_MAP.get(ver_code, ("", 25.0))
-                speed_gbps = common_speed_gbps or default_gbps
-                if ver_str:
-                    detected_versions.append(ver_str)
-                detected_speeds.append(speed_gbps)
+                    if all(
+                        per_link_kib.get(link, (None, None))[0] is None for link, _ in active_indices
+                    ):
+                        with _nvlink_lock:
+                            _nvlink_hw_unsupported_uuids.add(gpu_uuid)
 
-                remote_bus, peer_gpu, peer_type = per_link_remote_meta.get(
-                    link, ("", None, "other")
-                )
+                for link, ver_code in active_indices:
+                    ver_str, default_gbps = _NVLINK_VERSION_MAP.get(ver_code, ("", 25.0))
+                    speed_gbps = common_speed_gbps or default_gbps
+                    if ver_str:
+                        detected_versions.append(ver_str)
+                    detected_speeds.append(speed_gbps)
 
-                tx_kib, rx_kib = per_link_kib.get(link, (None, None))
-                tx_gbps = 0.0
-                rx_gbps = 0.0
-                if tx_kib is not None and rx_kib is not None:
-                    hw_counters_supported = True
-                    key = (gpu_uuid, link)
-                    with _nvlink_lock:
-                        prev = _nvlink_prev.get(key)
-                        _nvlink_prev[key] = (now_mono, tx_kib, rx_kib)
-                    if prev is not None:
-                        dt = now_mono - prev[0]
-                        if 0.05 <= dt <= 30.0:
-                            d_tx = tx_kib - prev[1]
-                            d_rx = rx_kib - prev[2]
-                            if d_tx >= 0:
-                                tx_gbps = round((d_tx * 1024.0) / (dt * 1e9), 3)
-                                hw_delta_bytes_this_tick += d_tx * 1024
-                            if d_rx >= 0:
-                                rx_gbps = round((d_rx * 1024.0) / (dt * 1e9), 3)
-                            if peer_type == "gpu" and peer_gpu is not None and idx < peer_gpu:
-                                p_delta = (max(0, d_tx) + max(0, d_rx)) * 1024
-                                if p_delta > 0:
-                                    hw_pair_deltas[(idx, peer_gpu)] = (
-                                        hw_pair_deltas.get((idx, peer_gpu), 0) + p_delta
-                                    )
+                    remote_bus, peer_gpu, peer_type = per_link_remote_meta.get(
+                        link, ("", None, "other")
+                    )
 
-                meta["active_links"] += 1
-                meta["tx_gbps"] = round(meta["tx_gbps"] + tx_gbps, 3)
-                meta["rx_gbps"] = round(meta["rx_gbps"] + rx_gbps, 3)
-                meta["max_link_gbps"] = max(meta["max_link_gbps"], speed_gbps)
-                all_links.append(
-                    {
-                        "gpu": idx,
-                        "link": link,
-                        "remote_link": per_link_remote_port.get(link),
-                        "errors": per_link_errors.get(link, 0),
-                        "active": True,
-                        "version": ver_str or "NVLink",
-                        "peer_gpu": peer_gpu,
-                        "peer_type": peer_type,
-                        "remote_pci_bus_id": remote_bus,
-                        "speed_gbps": speed_gbps,
-                        "tx_gbps": tx_gbps,
-                        "rx_gbps": rx_gbps,
-                    }
-                )
-    finally:
-        with suppress(nv.NVMLError):
-            nv.nvmlShutdown()
+                    tx_kib, rx_kib = per_link_kib.get(link, (None, None))
+                    tx_gbps = 0.0
+                    rx_gbps = 0.0
+                    if tx_kib is not None and rx_kib is not None:
+                        hw_counters_supported = True
+                        key = (gpu_uuid, link)
+                        with _nvlink_lock:
+                            prev = _nvlink_prev.get(key)
+                            _nvlink_prev[key] = (now_mono, tx_kib, rx_kib)
+                        if prev is not None:
+                            dt = now_mono - prev[0]
+                            if 0.05 <= dt <= 30.0:
+                                d_tx = tx_kib - prev[1]
+                                d_rx = rx_kib - prev[2]
+                                if d_tx >= 0:
+                                    tx_gbps = round((d_tx * 1024.0) / (dt * 1e9), 3)
+                                    hw_delta_bytes_this_tick += d_tx * 1024
+                                if d_rx >= 0:
+                                    rx_gbps = round((d_rx * 1024.0) / (dt * 1e9), 3)
+                                if peer_type == "gpu" and peer_gpu is not None and idx < peer_gpu:
+                                    p_delta = (max(0, d_tx) + max(0, d_rx)) * 1024
+                                    if p_delta > 0:
+                                        hw_pair_deltas[(idx, peer_gpu)] = (
+                                            hw_pair_deltas.get((idx, peer_gpu), 0) + p_delta
+                                        )
+
+                    meta["active_links"] += 1
+                    meta["tx_gbps"] = round(meta["tx_gbps"] + tx_gbps, 3)
+                    meta["rx_gbps"] = round(meta["rx_gbps"] + rx_gbps, 3)
+                    meta["max_link_gbps"] = max(meta["max_link_gbps"], speed_gbps)
+                    all_links.append(
+                        {
+                            "gpu": idx,
+                            "link": link,
+                            "remote_link": per_link_remote_port.get(link),
+                            "errors": per_link_errors.get(link, 0),
+                            "active": True,
+                            "version": ver_str or "NVLink",
+                            "peer_gpu": peer_gpu,
+                            "peer_type": peer_type,
+                            "remote_pci_bus_id": remote_bus,
+                            "speed_gbps": speed_gbps,
+                            "tx_gbps": tx_gbps,
+                            "rx_gbps": rx_gbps,
+                        }
+                    )
+        finally:
+            if not use_persistent:
+                with suppress(nv.NVMLError):
+                    nv.nvmlShutdown()
 
     if not all_links:
         return {
