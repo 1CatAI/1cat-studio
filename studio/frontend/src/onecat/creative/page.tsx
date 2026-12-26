@@ -898,16 +898,16 @@ export default function CreativePage() {
             legacySizes={outputSizes}
             loading={!catalog}
           />
-          {kind === "image" && draft.model.startsWith("h3-image-") && (
+          {kind === "image" && draft.model.startsWith("h3-image-") && draft.width * draft.height < 4194304 && (
             <label>
-              <span>{t("生成画质", "Render tier")}</span>
+              <span>{t("精绘模式", "Detail pass")}</span>
               <select
-                aria-label={t("生成画质", "Render tier")}
+                aria-label={t("精绘模式", "Detail pass")}
                 value={draft.min_generation_area}
                 onChange={(e) => update({ min_generation_area: Number(e.target.value) })}
               >
-                <option value={4194304}>{t("2K 精绘（推荐）", "2K High Detail")}</option>
-                <option value={1048576}>{t("1K 极速预览", "1K Fast Preview")}</option>
+                <option value={4194304}>{t("2K 内部精绘（推荐）", "2K supersampled")}</option>
+                <option value={1048576}>{t("按输出尺寸直出", "Native size (fast)")}</option>
               </select>
             </label>
           )}

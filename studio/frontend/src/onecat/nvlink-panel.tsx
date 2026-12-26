@@ -783,7 +783,7 @@ export function NVLinkPanel() {
 
           <div className="perf-nvlink-chart">
             <ResponsiveContainer width="100%" height={138} minWidth={0}>
-              <AreaChart data={historyPoints} margin={{ top: 8, right: 6, bottom: 0, left: -12 }}>
+              <AreaChart data={historyPoints} margin={{ top: 8, right: 8, bottom: 0, left: 2 }}>
                 <defs>
                   <linearGradient id={scopeTxId} x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#38bdf8" stopOpacity={0.42} />
@@ -815,7 +815,7 @@ export function NVLinkPanel() {
                   tickLine={false}
                   axisLine={false}
                   tick={SCOPE_AXIS_TICK}
-                  width={42}
+                  width={48}
                   tickFormatter={(v) => (Number(v) >= 1 ? `${Number(v).toFixed(0)}G` : `${Math.round(Number(v) * 1000)}M`)}
                 />
                 <Tooltip

@@ -367,25 +367,38 @@ export function SettingsPage() {
             <h2>{t("服务与资源策略", "Service and resource policy")}</h2>
             <div className="oc-form-grid">
               <label className="oc-toggle-row">
-                <Switch checked={settings.restore_model_on_boot}
-                  onCheckedChange={(value) => change("restore_model_on_boot", value)} />
-                {t("开机自动加载上次使用的模型", "Restore the last model on boot")}
+                <Switch
+                  aria-label={t("开机自动加载上次使用的模型", "Restore the last model on boot")}
+                  checked={settings.restore_model_on_boot}
+                  onCheckedChange={(value) => change("restore_model_on_boot", value)}
+                />
+                <span>{t("开机自动加载上次使用的模型", "Restore the last model on boot")}</span>
               </label>
               <label className="oc-toggle-row">
-                <Switch checked={Boolean(settings.auto_restart_on_crash)}
-                  onCheckedChange={(value) => change("auto_restart_on_crash", value)} />
-                {t(
-                  "推理引擎异常退出后自动重启（10 分钟内最多重试 3 次）",
-                  "Auto-restart inference engine after unexpected crash (max 3 retries / 10 min)",
-                )}
+                <Switch
+                  aria-label={t("推理引擎异常退出后自动重启", "Auto-restart inference engine after unexpected crash")}
+                  checked={Boolean(settings.auto_restart_on_crash)}
+                  onCheckedChange={(value) => change("auto_restart_on_crash", value)}
+                />
+                <span>
+                  {t(
+                    "推理引擎异常退出后自动重启（10 分钟内最多重试 3 次）",
+                    "Auto-restart inference engine after unexpected crash (max 3 retries / 10 min)",
+                  )}
+                </span>
               </label>
               <label className="oc-toggle-row">
-                <Switch checked={settings.telemetry_crash_reports !== false}
-                  onCheckedChange={(value) => change("telemetry_crash_reports", value)} />
-                {t(
-                  "自动上报匿名引擎崩溃与安装异常日志（不含隐私和对话内容，用于优化 Studio 与 1CatRT）",
-                  "Automatically send anonymous engine crash & install failure logs (no prompts or personal data)",
-                )}
+                <Switch
+                  aria-label={t("自动上报匿名引擎崩溃与安装异常日志", "Automatically send anonymous engine crash logs")}
+                  checked={settings.telemetry_crash_reports !== false}
+                  onCheckedChange={(value) => change("telemetry_crash_reports", value)}
+                />
+                <span>
+                  {t(
+                    "自动上报匿名引擎崩溃与安装异常日志（不含隐私和对话内容，用于优化 Studio 与 1CatRT）",
+                    "Automatically send anonymous engine crash & install failure logs (no prompts or personal data)",
+                  )}
+                </span>
               </label>
               <Field label={t(
                   "空闲卸载分钟数（0 为关闭）",

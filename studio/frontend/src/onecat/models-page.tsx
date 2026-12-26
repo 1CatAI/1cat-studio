@@ -675,7 +675,7 @@ export function ProfileEditor({
               </span>
             ) : null}
           </span>
-          <div className="oc-actions" role="group" aria-label={t("服务并发", "Concurrency")}>
+          <div className="oc-actions" style={{ gap: 6 }} role="group" aria-label={t("服务并发", "Concurrency")}>
             {Array.from(
               new Set(
                 isNativeV2
@@ -689,6 +689,7 @@ export function ProfileEditor({
                   key={value}
                   type="button"
                   size="sm"
+                  style={{ minWidth: 44, paddingInline: 9 }}
                   aria-pressed={!p.auto_profile && p.max_num_seqs === value}
                   variant={!p.auto_profile && p.max_num_seqs === value ? "secondary" : "outline"}
                   onClick={() => {
@@ -1448,9 +1449,12 @@ export function ModelsPage() {
       if (aDraft !== bDraft) return aDraft - bDraft;
       return (b.bytes || 0) - (a.bytes || 0);
     });
+  const primaryDownloaded = allDownloaded.filter((m) => m.role !== "draft");
+  const draftDownloadedCount = allDownloaded.length - primaryDownloaded.length;
   const totalDownloadedBytes = allDownloaded.reduce((acc, m) => acc + (m.bytes || 0), 0);
-  const runningDownloadedCount = allDownloaded.filter(
-    (m) => engine?.state === "ready" && engine?.profile?.model_path === m.path,
+  const liveEngines = engine?.instances?.length ? engine.instances : engine ? [engine] : [];
+  const runningDownloadedCount = primaryDownloaded.filter((m) =>
+    liveEngines.some((inst) => inst.state === "ready" && inst.profile?.model_path === m.path),
   ).length;
   return (
     <Page
@@ -1470,7 +1474,7 @@ export function ModelsPage() {
           </TabsTrigger>
           <TabsTrigger value="local">
             {t("已下载", "Downloaded")}
-            {allDownloaded.length > 0 && <span className="oc-tab-count">{allDownloaded.length}</span>}
+            {primaryDownloaded.length > 0 && <span className="oc-tab-count">{primaryDownloaded.length}</span>}
           </TabsTrigger>
           <TabsTrigger value="profiles">
             {t("启动预设", "Launch profiles")}
@@ -1486,8 +1490,8 @@ export function ModelsPage() {
               <p className="oc-muted">
                 {allDownloaded.length > 0
                   ? t(
-                      `共 ${allDownloaded.length} 个本地就绪模型${runningDownloadedCount ? ` · ${runningDownloadedCount} 个运行中` : ""}${totalDownloadedBytes > 0 ? ` · 占用 ${bytes(totalDownloadedBytes)}` : ""}`,
-                      `${allDownloaded.length} models ready${runningDownloadedCount ? ` · ${runningDownloadedCount} running` : ""}${totalDownloadedBytes > 0 ? ` · ${bytes(totalDownloadedBytes)} on disk` : ""}`,
+                      `共 ${primaryDownloaded.length} 个本地就绪模型${draftDownloadedCount > 0 ? `（另含 ${draftDownloadedCount} 个加速草稿）` : ""}${runningDownloadedCount ? ` · ${runningDownloadedCount} 个运行中` : ""}${totalDownloadedBytes > 0 ? ` · 占用 ${bytes(totalDownloadedBytes)}` : ""}`,
+                      `${primaryDownloaded.length} models ready${draftDownloadedCount > 0 ? ` (+${draftDownloadedCount} draft)` : ""}${runningDownloadedCount ? ` · ${runningDownloadedCount} running` : ""}${totalDownloadedBytes > 0 ? ` · ${bytes(totalDownloadedBytes)} on disk` : ""}`,
                     )
                   : t(
                       "从「全部模型」下载，或点击右上角导入本地权重目录。",
