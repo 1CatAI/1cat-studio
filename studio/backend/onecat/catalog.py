@@ -1553,6 +1553,29 @@ def _model_capabilities(path, runtime_id, runtime, catalog_id: str | None = None
             if is_v2 and "dflash" in accelerators and "dflash2" not in accelerators:
                 accelerators.append("dflash2")
             req_rt = _required_runtime_label(item)
+            # Muse-Glimmer vision needs a 1CatRT build with upstream PR #2001;
+            # older builds only load the text weights, so keep the toggle hidden.
+            vision = bool(item.get("vision", False))
+            vision_reason = item.get("vision_reason") or (
+                ""
+                if vision
+                else (
+                    "当前检查点与运行环境尚未验证图片输入 / "
+                    "Image input is not validated for this checkpoint and runtime"
+                )
+            )
+            max_images = int(item.get("max_images", 4))
+            if (
+                vision
+                and "Muse-Glimmer" in str(item.get("id") or "")
+                and not _runtime_has_muse_glimmer_vision(runtime)
+            ):
+                vision = False
+                max_images = 0
+                vision_reason = (
+                    "当前 1CatRT 仅加载 Muse-Glimmer 文本权重（需 #2001 运行时） / "
+                    "This 1CatRT build loads Muse-Glimmer text weights only (needs the #2001 runtime)"
+                )
             return {
                 "verified": True,
                 "runtime_compatible": matched,
@@ -1571,17 +1594,9 @@ def _model_capabilities(path, runtime_id, runtime, catalog_id: str | None = None
                         "No validated tool parser for this checkpoint and runtime"
                     )
                 ),
-                "vision": item.get("vision", False),
-                "vision_reason": item.get("vision_reason")
-                or (
-                    ""
-                    if item.get("vision")
-                    else (
-                        "当前检查点与运行环境尚未验证图片输入 / "
-                        "Image input is not validated for this checkpoint and runtime"
-                    )
-                ),
-                "max_images": item.get("max_images", 4),
+                "vision": vision,
+                "vision_reason": vision_reason,
+                "max_images": max_images,
                 "accelerators": accelerators,
                 "mtp_token_options": [1, 2, 3, 4] if "mtp" in accelerators else [],
                 "default_speculative_config": copy.deepcopy(item.get("default_speculative_config")),
@@ -1680,8 +1695,13 @@ def _model_capabilities(path, runtime_id, runtime, catalog_id: str | None = None
                 ""
                 if inferred_vision
                 else (
-                    "当前检查点不包含视觉塔 / "
-                    "Checkpoint does not include a vision tower"
+                    "当前 1CatRT 仅加载 Muse-Glimmer 文本权重（需 #2001 运行时） / "
+                    "This 1CatRT build loads Muse-Glimmer text weights only (needs the #2001 runtime)"
+                    if model_type_lc in {"muse_glimmer", "muse_glimmer_text"}
+                    else (
+                        "当前检查点不包含视觉塔 / "
+                        "Checkpoint does not include a vision tower"
+                    )
                 )
             ),
             "reason": "",
@@ -1800,6 +1820,12 @@ def _model_max_context(path: str | None, verified_item: dict | None = None) -> i
     return None
 
 
+def _runtime_has_muse_glimmer_vision(runtime: dict | None) -> bool:
+    """True when the installed 1CatRT build carries upstream PR #2001 vision support."""
+    caps = (runtime or {}).get("capabilities") if isinstance(runtime, dict) else None
+    return bool(isinstance(caps, dict) and caps.get("muse_glimmer_vision"))
+
+
 def _infer_local_vision(folder: Path, runtime: dict) -> tuple[bool, int]:
     """Detect native multimodal vision support on locally imported checkpoints."""
     if not folder.is_dir():
@@ -1824,6 +1850,10 @@ def _infer_local_vision(folder: Path, runtime: dict) -> tuple[bool, int]:
     if model_type == "mistral5":
         return (True, 4) if bool(cfg.get("vision_encoder")) else (False, 0)
     if model_type in {"muse_glimmer", "muse_glimmer_text"}:
+        # Vision needs both the checkpoint's vision tower and a 1CatRT build
+        # with upstream PR #2001 (ONECAT_VISION / vision_tp sidecar packs).
+        if isinstance(cfg.get("vision_config"), dict) and _runtime_has_muse_glimmer_vision(runtime):
+            return True, 4
         return False, 0
     if not isinstance(cfg.get("vision_config"), dict):
         return False, 0

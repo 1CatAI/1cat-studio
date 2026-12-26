@@ -1139,6 +1139,8 @@ def create_app() -> FastAPI:
             draft_repo_id=str(payload.get("draft_repo_id") or "") or None,
             ple_offload=str(payload.get("ple_offload") or "auto"),
             auto_profile=bool(payload.get("auto_profile")),
+            vision_enabled=bool(payload.get("vision_enabled")),
+            max_images=int(payload.get("max_images") or 4),
         )
         runtime_id_str = str(payload.get("runtime_id") or "").strip()
         if runtime_id_str and model_path_str:

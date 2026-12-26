@@ -882,7 +882,7 @@
       "quantization": "NVFP4",
       "runtime_kind": "1catrt",
       "runtime_versions": [
-        "1CatRT main · #1966"
+        "1CatRT main · #2001"
       ],
       "gpu": {
         "compute_capability": [
@@ -897,11 +897,12 @@
       "evidence": [
         "https://modelscope.cn/models/meta-models/Muse-Glimmer-1.5-30B-NVFP4",
         "https://github.com/1CatAI/1CatRT/pull/1954",
-        "https://github.com/1CatAI/1CatRT/pull/1966"
+        "https://github.com/1CatAI/1CatRT/pull/1966",
+        "https://github.com/1CatAI/1CatRT/pull/2001"
       ],
       "tool_parser": "muse_glimmer",
       "max_context": 1048576,
-      "vision": false,
+      "vision": true, "max_images": 4,
       "accelerators": [
         "dflash"
       ],
@@ -911,7 +912,7 @@
         "num_speculative_tokens": 7,
         "model": ""
       },
-      "vision_reason": "当前 1CatRT 仅加载 Muse-Glimmer 文本权重 / 1CatRT loads the Muse-Glimmer text weights only",
+      "vision_reason": "已验证图文输入（需 #2001 运行时，首次开启需现场打包视觉权重） / Image input validated (needs the #2001 runtime; first enable packs the vision weights)",
       "recommended": {
         "dtype": "half",
         "tensor_parallel_size": 2,
@@ -1071,7 +1072,7 @@
       "quantization": "BF16",
       "runtime_kind": "1catrt",
       "runtime_versions": [
-        "1CatRT main · #1966"
+        "1CatRT main · #2001"
       ],
       "gpu": {
         "compute_capability": [
@@ -1086,11 +1087,12 @@
       "evidence": [
         "https://modelscope.cn/models/meta-models/Muse-Glimmer-1.5-30B",
         "https://github.com/1CatAI/1CatRT/pull/1954",
-        "https://github.com/1CatAI/1CatRT/pull/1966"
+        "https://github.com/1CatAI/1CatRT/pull/1966",
+        "https://github.com/1CatAI/1CatRT/pull/2001"
       ],
       "tool_parser": "muse_glimmer",
       "max_context": 1048576,
-      "vision": false,
+      "vision": true, "max_images": 4,
       "accelerators": [
         "dflash"
       ],
@@ -1100,7 +1102,7 @@
         "num_speculative_tokens": 7,
         "model": ""
       },
-      "vision_reason": "当前 1CatRT 仅加载 Muse-Glimmer 文本权重 / 1CatRT loads the Muse-Glimmer text weights only",
+      "vision_reason": "已验证图文输入（需 #2001 运行时，首次开启需现场打包视觉权重） / Image input validated (needs the #2001 runtime; first enable packs the vision weights)",
       "recommended": {
         "dtype": "half",
         "tensor_parallel_size": 4,

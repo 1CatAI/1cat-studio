@@ -81,6 +81,34 @@ function gpuSelectionLabel(uuids: string[] | undefined, devices?: GPU[], tp?: nu
     : `TP${count}`;
 }
 
+// Stable, order-insensitive serialization for comparing a saved profile against
+// the engine's launch-time snapshot. Speculative configs have aliases the
+// engine treats identically (build_argv maps both "dflash" and "dflash2" to
+// --dflash2-dir, and dynamic defaults to on), so canonicalize those before
+// comparing; otherwise the "restart to apply" banner shows forever.
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function canonicalProfileValue(key: string, value: unknown): unknown {
+  if (key === "speculative_config" && value && typeof value === "object" && !Array.isArray(value)) {
+    const spec = { ...(value as Record<string, unknown>) };
+    if (spec.method === "dflash") spec.method = "dflash2";
+    if (spec.dynamic === true) delete spec.dynamic;
+    return spec;
+  }
+  return value;
+}
+
+function profileSettingChanged(key: string, saved: unknown, running: unknown): boolean {
+  return stableStringify(canonicalProfileValue(key, saved)) !== stableStringify(canonicalProfileValue(key, running));
+}
+
 export function newProfile(model: Model, runtimeId: string, isV2 = false): Profile {
   return {
     name: modelLabel(model.name),
@@ -428,6 +456,8 @@ export function ProfileEditor({
         draft_repo_id: caps?.draft_repo_id || undefined,
         ple_offload: p.ple_offload || "auto",
         auto_profile: !!p.auto_profile,
+        vision_enabled: !!p.vision_enabled,
+        max_images: p.max_images || 4,
         hicache_gb: p.hicache_gb || 0,
         pack_dir: p.pack_dir || undefined,
         compact_prefill_lane: !!p.compact_prefill_lane,
@@ -456,6 +486,8 @@ export function ProfileEditor({
     p.gpu_memory_utilization,
     p.ple_offload,
     p.auto_profile,
+    p.vision_enabled,
+    p.max_images,
     p.hicache_gb,
     p.pack_dir,
     p.compact_prefill_lane,
@@ -1786,7 +1818,7 @@ export function ModelsPage() {
                       : t("未运行", "Stopped")}
                   </span>
                 </div>
-                {engine?.profile_id === p.id && engine?.profile && ["max_model_len", "dtype", "kv_cache_dtype", "tensor_parallel_size", "gpu_uuids", "runtime_id", "ple_offload", "speculative_config", "tool_calling", "vision_enabled", "extra_args"].some(key => JSON.stringify(p[key as keyof Profile]) !== JSON.stringify(engine?.profile?.[key as keyof Profile])) &&
+                {engine?.profile_id === p.id && engine?.profile && ["max_model_len", "dtype", "kv_cache_dtype", "tensor_parallel_size", "gpu_uuids", "runtime_id", "ple_offload", "speculative_config", "tool_calling", "vision_enabled", "extra_args"].some(key => profileSettingChanged(key, p[key as keyof Profile], engine?.profile?.[key as keyof Profile])) &&
                   <p className="oc-profile-change">{t("重启模型后应用已保存的设置。", "Restart the model to apply the saved settings.")}</p>}
                 <div className="oc-actions oc-spaced">
                   <Action
