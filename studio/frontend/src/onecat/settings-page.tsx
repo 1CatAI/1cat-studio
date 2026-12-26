@@ -279,10 +279,12 @@ export function SettingsPage() {
         </div>
         {runtimes?.items.map((r) => {
           const isDefault = settings.default_runtime_id === r.id;
-          const isInUse =
-            !!engine &&
-            ["ready", "loading", "unavailable"].includes(engine.state) &&
-            engine.profile?.runtime_id === r.id;
+          const activeList = engine?.instances?.length ? engine.instances : engine ? [engine] : [];
+          const isInUse = activeList.some(
+            (inst) =>
+              ["ready", "loading", "unavailable"].includes(inst.state) &&
+              inst.profile?.runtime_id === r.id,
+          );
           return (
             <div className="oc-list-row" key={r.id}>
               <div>

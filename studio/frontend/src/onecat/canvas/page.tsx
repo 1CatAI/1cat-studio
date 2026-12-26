@@ -1072,7 +1072,8 @@ function CanvasEditor({
 												.map((edge, index) => {
 													const n = project.nodes.find(
 														(n) => n.id === edge.source,
-													)!;
+													);
+													if (!n) return null;
 													return (
 														<div key={edge.id}>
 															<span>

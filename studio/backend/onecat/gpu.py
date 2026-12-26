@@ -295,7 +295,7 @@ def _poll_engine_nvlink(uuid_to_idx: dict[str, int], now_mono: float) -> dict | 
     sources: list[str] = []
     any_ok = False
 
-    with httpx.Client(timeout=0.35) as client:
+    with httpx.Client(timeout=0.35, trust_env=False) as client:
         for key, label, base_url, api_key, pid, uuids in targets:
             ep_key = (base_url, pid)
             with _nvlink_lock:
@@ -924,23 +924,65 @@ def nvlink_snapshot() -> dict:
     }
 
 
+_helper_check_lock = threading.Lock()
+_helper_check_cache: tuple[tuple, float, dict] | None = None
+_HELPER_CHECK_TTL_SEC = 60.0
+
+
 def helper_path() -> Path:
     return Path(os.environ.get("ONECAT_GPU_HELPER", "/usr/local/libexec/onecat-gpu-helper"))
 
 
-def control_available() -> bool:
+def invalidate_helper_cache() -> None:
+    global _helper_check_cache
+    with _helper_check_lock:
+        _helper_check_cache = None
+
+
+def helper_check_info(*, force: bool = False) -> dict:
+    """Cached `sudo -n onecat-gpu-helper check` to avoid spawning sudo every 2s."""
+    global _helper_check_cache
     helper = helper_path()
     if not helper.is_file():
-        return False
+        return {}
+    try:
+        helper_mtime = helper.stat().st_mtime_ns
+    except OSError:
+        return {}
+    policy_path = Path("/etc/onecat-studio/gpu-helper.json")
+    try:
+        policy_mtime = policy_path.stat().st_mtime_ns
+    except OSError:
+        policy_mtime = 0
+    cache_key = (str(helper), helper_mtime, policy_mtime, id(subprocess.run))
+    now = time.monotonic()
+    if not force:
+        with _helper_check_lock:
+            if (
+                _helper_check_cache is not None
+                and _helper_check_cache[0] == cache_key
+                and (now - _helper_check_cache[1]) < _HELPER_CHECK_TTL_SEC
+            ):
+                return dict(_helper_check_cache[2])
     try:
         result = subprocess.run(
-            ["sudo", "-n", str(helper), "check"], capture_output=True, timeout=10
+            ["sudo", "-n", str(helper), "check"],
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
-        if result.returncode:
-            return False
-        return bool(json.loads(result.stdout).get("available"))
+        data = json.loads(result.stdout) if result.returncode == 0 else {}
+        if not isinstance(data, dict):
+            data = {}
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        return False
+        data = {}
+    with _helper_check_lock:
+        _helper_check_cache = (cache_key, time.monotonic(), dict(data))
+    return data
+
+
+def control_available() -> bool:
+    return bool(helper_check_info().get("available"))
 
 
 def selected_devices(uuids: list[str]) -> list[dict]:
@@ -1098,22 +1140,8 @@ def _can_signal_directly(pid: int) -> bool:
 
 
 def _helper_clear_supported() -> bool:
-    helper = helper_path()
-    if not helper.is_file():
-        return False
-    try:
-        result = subprocess.run(
-            ["sudo", "-n", str(helper), "check"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if result.returncode != 0:
-            return False
-        data = json.loads(result.stdout)
-        return bool(data.get("available")) and "clear-vram" in (data.get("capabilities") or [])
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return False
+    data = helper_check_info()
+    return bool(data.get("available")) and "clear-vram" in (data.get("capabilities") or [])
 
 
 def vram_occupancy(gpu_uuids: list[str] | None = None) -> dict:
@@ -1272,11 +1300,23 @@ def clear_vram(
 
     stopped_studio = False
     if scope == "all" and pids is None:
-        state = engine.private_state()
-        if state.get("state") in {"ready", "loading", "unavailable", "stopping"} or state.get("pid"):
-            engine.stop(_DirectStopJob(), force=True)
-            stopped_studio = True
         target_uuid_set = {g["uuid"] for g in before["gpus"] if g.get("uuid")}
+        if gpu_uuids:
+            to_stop = engine.overlapping_instances(target_uuid_set)
+        else:
+            to_stop = engine.running_instances()
+            if not to_stop:
+                st = engine.private_state()
+                if st.get("state") in {"ready", "loading", "unavailable", "stopping"} or st.get("pid"):
+                    to_stop = [st]
+        for inst in to_stop:
+            iid = engine.instance_id_of(inst)
+            pid_prof = inst.get("profile_id")
+            if iid or pid_prof:
+                engine.stop(_DirectStopJob(), force=True, instance_id=iid or None, profile_id=pid_prof)
+            else:
+                engine.stop(_DirectStopJob(), force=True)
+            stopped_studio = True
         for record in db.all_records("creative_services"):
             if record.get("kind") not in {"h3-local", "image-local"}:
                 continue

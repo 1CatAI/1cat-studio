@@ -35,19 +35,8 @@ def installer():
     return next((path for path in candidates if path.is_file()), candidates[0])
 
 
-def helper_check():
-    if not gpu.helper_path().is_file():
-        return {}
-    try:
-        result = subprocess.run(
-            ["sudo", "-n", str(gpu.helper_path()), "check"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        return json.loads(result.stdout) if result.returncode == 0 else {}
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return {}
+def helper_check(*, force: bool = False):
+    return gpu.helper_check_info(force=force)
 
 
 def stored_binding():
@@ -274,6 +263,7 @@ def configure(job: Job):
                 "System authorization was not completed. Approve the server desktop dialog; headless servers need administrator authorization during installation."
             )
         job.update("checking_gpu_control")
+        gpu.invalidate_helper_cache()
         checked = helper_check()
         if not checked.get("available"):
             raise ValueError(
@@ -364,9 +354,13 @@ def _run_su_pty(sudo_user: str, command: list[str], password: str, timeout: int 
             elif proc.poll() is not None:
                 break
         if proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=5)
-            return 124, "Authorization timed out"
+            remaining = max(0.5, deadline - time.monotonic())
+            try:
+                proc.wait(timeout=min(5.0, remaining))
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+                return 124, "Authorization timed out"
         out_text = b"".join(output_chunks).decode(errors="replace")
         return proc.returncode, out_text.replace("__ONECAT_SUDO_PW__:", "")
     finally:
@@ -473,6 +467,7 @@ def authorize_with_sudo(payload: dict) -> dict:
             "GPU 控制授权失败 / GPU control authorization failed: " + (detail[-600:] or f"exit {rc}")
         )
 
+    gpu.invalidate_helper_cache()
     checked = helper_check()
     if not checked.get("available"):
         raise ValueError(

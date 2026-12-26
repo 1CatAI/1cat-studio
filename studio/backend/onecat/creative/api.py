@@ -332,6 +332,19 @@ def h3_image_load(payload: H3ImageLoadRequest):
     if existing and services.instance(sid).get("state") == "ready":
         return {"service": services.public(existing), "already_ready": True}
 
+    desired_low_vram = payload.low_vram if len(uuids) == 4 else False
+    if (
+        existing
+        and existing.get("model") == root_path
+        and existing.get("checkpoint") == payload.model
+        and existing.get("runtime_id") == runtime["id"]
+        and list(existing.get("gpu_uuids") or []) == uuids
+        and bool(existing.get("low_vram")) == desired_low_vram
+        and (services.requires_stop(sid) or services.pending_lifecycle(sid))
+    ):
+        job = scheduled("creative_load", {"service_id": sid})
+        return {"service": services.public(existing), "job": job, "impacts": impacts_list}
+
     mode_label = "4卡全速" if len(uuids) == 4 else "2卡紧凑"
     svc = services.save(
         Service(
@@ -340,7 +353,7 @@ def h3_image_load(payload: H3ImageLoadRequest):
             kind="image-local",
             model=root_path,
             checkpoint=payload.model,
-            low_vram=payload.low_vram if len(uuids) == 4 else False,
+            low_vram=desired_low_vram,
             runtime_id=runtime["id"],
             gpu_uuids=uuids,
         )
@@ -453,6 +466,19 @@ def h3_video_load(payload: H3VideoLoadRequest):
     if existing and services.instance(sid).get("state") == "ready":
         return {"service": services.public(existing), "already_ready": True}
 
+    desired_low_vram = payload.low_vram if len(uuids) == 4 else False
+    if (
+        existing
+        and existing.get("model") == root_path
+        and existing.get("checkpoint") == payload.model
+        and existing.get("runtime_id") == runtime["id"]
+        and list(existing.get("gpu_uuids") or []) == uuids
+        and bool(existing.get("low_vram")) == desired_low_vram
+        and (services.requires_stop(sid) or services.pending_lifecycle(sid))
+    ):
+        job = scheduled("creative_load", {"service_id": sid})
+        return {"service": services.public(existing), "job": job, "impacts": impacts_list}
+
     mode_label = "4卡全速" if len(uuids) == 4 else "2卡紧凑"
     svc = services.save(
         Service(
@@ -462,7 +488,7 @@ def h3_video_load(payload: H3VideoLoadRequest):
             partition="ref2va",
             model=root_path,
             checkpoint=payload.model,
-            low_vram=payload.low_vram if len(uuids) == 4 else False,
+            low_vram=desired_low_vram,
             runtime_id=runtime["id"],
             gpu_uuids=uuids,
         )

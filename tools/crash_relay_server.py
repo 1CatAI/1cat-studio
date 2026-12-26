@@ -119,7 +119,13 @@ def _insert_report(data: dict[str, Any]) -> bool:
     error = str(data.get("error") or "")[:2000]
     log_tail = str(data.get("log_tail") or "")[:20000]
     now = time.time()
-    client_ts = float(data.get("ts") or now)
+    raw_ts = data.get("ts")
+    try:
+        client_ts = float(raw_ts) if raw_ts is not None else now
+        if not (client_ts == client_ts and abs(client_ts) != float("inf")):
+            client_ts = now
+    except (TypeError, ValueError):
+        client_ts = now
 
     with _db_lock:
         conn = _connect()
@@ -236,30 +242,53 @@ def _query_fingerprint(fp: str, limit: int = 20) -> list[dict[str, Any]]:
             conn.close()
 
 
+_conn_sem = threading.BoundedSemaphore(64)
+
+
 class CrashRelayHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 10
+
+    def handle(self) -> None:
+        if not _conn_sem.acquire(blocking=False):
+            return
+        try:
+            super().handle()
+        finally:
+            _conn_sem.release()
 
     def log_message(self, format: str, *args: Any) -> None:
         return
 
     def _client_ip(self) -> str:
-        xff = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-        return xff or (self.client_address[0] if self.client_address else "unknown")
+        peer = self.client_address[0] if self.client_address else "unknown"
+        if peer in {"127.0.0.1", "::1"}:
+            real_ip = (self.headers.get("X-Real-IP") or "").strip()
+            if real_ip:
+                return real_ip
+            xff_parts = [p.strip() for p in (self.headers.get("X-Forwarded-For") or "").split(",") if p.strip()]
+            if xff_parts:
+                return xff_parts[-1]
+        return peer
 
     def _send_json(self, code: int, obj: Any) -> None:
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.close_connection = True
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def _send_html(self, code: int, doc: str) -> None:
         body = doc.encode("utf-8")
+        self.close_connection = True
         self.send_response(code)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -291,7 +320,10 @@ class CrashRelayHandler(BaseHTTPRequestHandler):
             return
         raw = self.rfile.read(length)
         try:
-            payload = json.loads(raw.decode("utf-8"))
+            def _reject_constant(tok: str) -> None:
+                raise ValueError(f"invalid constant: {tok}")
+
+            payload = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
         except Exception:
             self._send_json(400, {"error": "invalid json"})
             return
@@ -315,7 +347,11 @@ class CrashRelayHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/diag/admin/crash-reports":
-            days = int((qs.get("days") or ["7"])[0])
+            try:
+                days = int((qs.get("days") or ["7"])[0])
+            except ValueError:
+                self._send_json(400, {"error": "invalid days"})
+                return
             ev = (qs.get("event_type") or [""])[0].strip()
             self._send_json(200, _query_summary(days=days, event_type=ev))
             return
@@ -326,7 +362,11 @@ class CrashRelayHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/diag/admin/crash-dashboard":
-            days = int((qs.get("days") or ["7"])[0])
+            try:
+                days = int((qs.get("days") or ["7"])[0])
+            except ValueError:
+                self._send_json(400, {"error": "invalid days"})
+                return
             summary = _query_summary(days=days)
             rows_html = []
             for g in summary["groups"]:
@@ -357,9 +397,13 @@ th{{color:#8b949e;font-weight:600}}code{{background:#161b22;padding:2px 6px;bord
         self._send_json(404, {"error": "not found"})
 
 
+class _DaemonThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+
 def main() -> None:
     _connect().close()
-    server = ThreadingHTTPServer((BIND_HOST, BIND_PORT), CrashRelayHandler)
+    server = _DaemonThreadingHTTPServer((BIND_HOST, BIND_PORT), CrashRelayHandler)
     print(f"1Cat Crash Relay listening on http://{BIND_HOST}:{BIND_PORT} (db={DB_PATH})", flush=True)
     server.serve_forever()
 

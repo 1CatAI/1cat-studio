@@ -405,7 +405,7 @@ def _collect_gpu_info() -> dict[str, Any]:
 
     return {
         "available": bool(snap.get("available", bool(devices))),
-        "driver_version": driver_version or snap.get("driver_version"),
+        "driver_version": driver_version or snap.get("driver") or snap.get("driver_version"),
         "error": redact_text(error or snap.get("error"), max_len=500) if (error or snap.get("error")) else None,
         "gpu_helper_ready": helper_ready,
         "devices": devices,
@@ -1174,7 +1174,7 @@ def disable(*, purge_remote: bool = False) -> dict[str, Any]:
         _pending_events.clear()
     _append_audit(
         "diagnostic_mode_disabled",
-        f"Disabled diagnostic mode" + (" and purged cloud data" if purge_remote else ""),
+        "Disabled diagnostic mode" + (" and purged cloud data" if purge_remote else ""),
         ok=True,
     )
     _signal_worker()

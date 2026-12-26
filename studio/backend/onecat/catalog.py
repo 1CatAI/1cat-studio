@@ -1102,7 +1102,10 @@ def backfill_default_profiles() -> list[str]:
                     "use_local_argmax_reduction": True,
                 }
                 prof_changed = True
-            selected_gpus = gpu.selected_devices(prof.get("gpu_uuids") or []) if prof.get("gpu_uuids") else []
+            try:
+                selected_gpus = gpu.selected_devices(prof.get("gpu_uuids") or []) if prof.get("gpu_uuids") else []
+            except ValueError:
+                selected_gpus = []
             if _is_32gb_tier(selected_gpus) and prof.get("max_num_batched_tokens") == 2048:
                 prof["max_num_batched_tokens"] = 8192
                 if prof.get("max_num_seqs") == 4:
@@ -1635,7 +1638,7 @@ def _model_capabilities(path, runtime_id, runtime, catalog_id: str | None = None
                     archs_lc = " ".join(str(a).lower() for a in (raw_cfg.get("architectures") or []))
                 except (OSError, ValueError):
                     pass
-            if model_type_lc in {"glm4", "glm4_moe", "glm4_moe_lite", "glm_moe_dsa", "qwen3_moe"}:
+            if model_type_lc in {"glm4", "glm4_moe", "glm4_moe_lite", "glm_moe_dsa", "glm5", "qwen3_moe"}:
                 runtime_compatible = False
                 runtime_mismatch_reason = "需要运行环境 / Requires runtime: Python 1Cat-vLLM (1.x)"
             local_accels = []

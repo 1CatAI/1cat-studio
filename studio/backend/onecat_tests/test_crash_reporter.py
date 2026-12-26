@@ -176,3 +176,96 @@ def test_crash_reporter_dedup_rate_limit_and_flush_failover(tmp_path, monkeypatc
     }
     assert {p["error_kind"] for _, p in posted} == {"disk_space", "driver_mismatch", "sigsegv"}
     assert crash_reporter.has_pending() is False
+
+
+def test_crash_reporter_reads_driver_key_scrubs_hostname_and_lifecycle_hook(tmp_path, monkeypatch):
+    import socket
+    from onecat import engine, gpu, lifecycle
+
+    monkeypatch.setattr(
+        gpu,
+        "snapshot",
+        lambda: {
+            "driver": "580.196.07",
+            "gpus": [{"name": "Tesla V100-SXM2-32GB", "memory_total_mib": 32768}],
+        },
+    )
+    host = socket.gethostname()
+    pack_dir = tmp_path / "private-pack-client-x"
+    pack_dir.mkdir()
+    ok = crash_reporter.report_llm_failure(
+        event_type="llm_runtime_crash",
+        profile={
+            "name": "MySecretClientModel",
+            "model_path": str(tmp_path / "m"),
+            "pack_dir": str(pack_dir),
+        },
+        error=f"Crash on {host} while reading {pack_dir} for MySecretClientModel",
+    )
+    assert ok is True
+    q = db.get(crash_reporter.TELEMETRY_BUCKET, crash_reporter.QUEUE_KEY)
+    rep = q["items"][-1]
+    assert rep["hardware"]["driver_version"] == "580.196.07"
+    blob = json.dumps(rep, ensure_ascii=False)
+    if len(host) >= 4:
+        assert host not in blob
+    assert "private-pack-client-x" not in blob
+    assert "MySecretClientModel" not in blob
+
+    # Verify lifecycle._reconcile_one hooks crash_reporter on unexpected exit
+    reported = []
+    monkeypatch.setattr(
+        crash_reporter,
+        "report_llm_failure",
+        lambda **kw: reported.append(kw) or True,
+    )
+    monkeypatch.setattr(lifecycle, "same_process", lambda pid, created: False)
+    monkeypatch.setattr(lifecycle, "patch_instance", lambda data, patch: True)
+    monkeypatch.setattr(
+        engine,
+        "diagnose_unexpected_exit",
+        lambda data: ("Segmentation fault", {"kind": "sigsegv", "exit_code": -11}),
+    )
+    fake_inst = {
+        "instance_id": "inst-dead",
+        "state": "ready",
+        "pid": 999999,
+        "process_created": 1234.0,
+        "owned": True,
+        "profile_id": "prof-1",
+        "profile": {"name": "demo", "model_path": str(tmp_path / "m")},
+        "runtime_id": "rt-1",
+        "log_file": "engine.log",
+    }
+    assert lifecycle._reconcile_one(fake_inst) is True
+    assert len(reported) == 1
+    assert reported[0]["event_type"] == "llm_runtime_crash"
+    assert reported[0]["crash_kind"] == "sigsegv"
+    assert reported[0]["exit_code"] == -11
+
+
+def test_crash_relay_rejects_nan_timestamp(tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    relay_path = Path(__file__).resolve().parents[3] / "tools" / "crash_relay_server.py"
+    spec = importlib.util.spec_from_file_location("crash_relay_server_test", relay_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "DB_PATH", tmp_path / "relay.db")
+
+    # NaN / Inf timestamps should safely fall back to finite wall clock time
+    assert mod._insert_report(
+        {
+            "report_id": "rep-nan-1",
+            "ts": float("nan"),
+            "fingerprint": "fp-1",
+            "event_type": "llm_runtime_crash",
+            "error_kind": "sigsegv",
+        }
+    ) is True
+    samples = mod._query_fingerprint("fp-1")
+    assert len(samples) == 1
+    assert samples[0]["report_id"] == "rep-nan-1"
+

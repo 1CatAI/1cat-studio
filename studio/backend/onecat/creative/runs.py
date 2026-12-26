@@ -563,16 +563,22 @@ def track_native(job, run, http, meter, prefix, identity, mime, filename):
             )
         if db.get("jobs", job.id, {}).get("cancel_requested") and not cancel_attempted:
             cancel_attempted = True
-            if prefix == "/v1/images/jobs":
-                cancelled = http.delete(endpoint)
-            elif run["snapshot"]["service"]["kind"] == "h3-local":
-                cancelled = http.post(endpoint + "/cancel")
-            else:
-                cancelled = http.delete(endpoint)
-            if cancelled.is_success:
-                answer = cancelled.json()
-                if answer.get("status") in {"cancelled", "canceled"} or answer.get("deleted"):
-                    raise Cancelled("Generation cancelled by the media service")
+            try:
+                if prefix == "/v1/images/jobs":
+                    cancelled = http.delete(endpoint)
+                elif run["snapshot"]["service"]["kind"] == "h3-local":
+                    cancelled = http.post(endpoint + "/cancel")
+                else:
+                    cancelled = http.delete(endpoint)
+                if cancelled.is_success:
+                    answer = cancelled.json() if cancelled.content else {}
+                    if (
+                        isinstance(answer, dict)
+                        and (answer.get("status") in {"cancelled", "canceled"} or answer.get("deleted"))
+                    ):
+                        raise Cancelled("Generation cancelled by the media service")
+            except (httpx.HTTPError, ValueError):
+                pass
             db.patch(
                 "creative_runs",
                 run["id"],

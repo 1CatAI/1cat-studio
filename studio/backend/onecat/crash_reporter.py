@@ -16,11 +16,13 @@ Privacy & reliability contract:
 
 from __future__ import annotations
 
+import getpass
 import hashlib
 import json
 import os
 import platform
 import re
+import socket
 import threading
 import time
 import uuid
@@ -133,12 +135,30 @@ def sanitize_text(
     max_lines: int = MAX_LOG_LINES,
     max_bytes: int = MAX_LOG_BYTES,
     extra_paths: list[str] | None = None,
+    extra_literals: list[str] | None = None,
 ) -> str:
-    """Strictly redact secrets, prompts, LAN IPs, GPU UUIDs, and local user paths."""
+    """Strictly redact secrets, prompts, hostnames, usernames, LAN IPs, GPU UUIDs, and local paths."""
     if not text:
         return ""
     cleaned = diagnostic_mode.redact_text(str(text), max_len=max_bytes * 2)
     roots = _sensitive_roots(extra_paths)
+
+    literals: list[tuple[str, str]] = []
+    with suppress(Exception):
+        host = socket.gethostname().strip()
+        if host and len(host) >= 3 and host.lower() not in {"localhost", "studio"}:
+            literals.append((host, "<HOST>"))
+            short_host = host.split(".")[0]
+            if short_host and len(short_host) >= 3 and short_host != host:
+                literals.append((short_host, "<HOST>"))
+    with suppress(Exception):
+        user = getpass.getuser().strip()
+        if user and len(user) >= 3 and user.lower() not in {"root", "onecat", "ubuntu", "user"}:
+            literals.append((user, "<USER>"))
+    for lit in extra_literals or []:
+        s = str(lit or "").strip()
+        if s and len(s) >= 3:
+            literals.append((s, "<PRIVATE>"))
 
     kept_lines: list[str] = []
     for line in cleaned.splitlines():
@@ -148,6 +168,9 @@ def sanitize_text(
         for raw_path, placeholder in roots:
             if raw_path in out:
                 out = out.replace(raw_path, placeholder)
+        for lit, placeholder in literals:
+            if lit in out:
+                out = out.replace(lit, placeholder)
         out = _USER_PATH_RE.sub(r"\1<USER>", out)
         out = _ROOT_PATH_RE.sub(r"\1<PATH>", out)
         out = _GPU_UUID_RE.sub("<GPU_UUID>", out)
@@ -163,7 +186,12 @@ def sanitize_text(
     return joined
 
 
-def _tail_sanitized_file(path: Path | None, *, extra_paths: list[str] | None = None) -> str:
+def _tail_sanitized_file(
+    path: Path | None,
+    *,
+    extra_paths: list[str] | None = None,
+    extra_literals: list[str] | None = None,
+) -> str:
     if not path or not path.is_file():
         return ""
     try:
@@ -172,7 +200,13 @@ def _tail_sanitized_file(path: Path | None, *, extra_paths: list[str] | None = N
             if size > MAX_LOG_BYTES * 2:
                 fp.seek(size - MAX_LOG_BYTES * 2)
             raw = fp.read().decode("utf-8", errors="replace")
-        return sanitize_text(raw, max_lines=MAX_LOG_LINES, max_bytes=MAX_LOG_BYTES, extra_paths=extra_paths)
+        return sanitize_text(
+            raw,
+            max_lines=MAX_LOG_LINES,
+            max_bytes=MAX_LOG_BYTES,
+            extra_paths=extra_paths,
+            extra_literals=extra_literals,
+        )
     except OSError:
         return ""
 
@@ -245,7 +279,7 @@ def _collect_anonymous_env() -> dict[str, Any]:
         from . import gpu
 
         snap = gpu.snapshot()
-        hw["driver_version"] = snap.get("driver_version")
+        hw["driver_version"] = snap.get("driver") or snap.get("driver_version")
         devs = snap.get("gpus") or []
         hw["gpu_count"] = len(devs)
         hw["gpus"] = [
@@ -521,18 +555,38 @@ def report_llm_failure(
         return False
     try:
         prof = profile if isinstance(profile, dict) else {}
-        extra_paths = [str(prof.get("model_path") or "")]
+        extra_paths = [
+            str(prof.get(k) or "")
+            for k in ("model_path", "pack_dir", "dflash2_dir", "dspark_dir", "embed_from")
+            if prof.get(k)
+        ]
         spec = prof.get("speculative_config")
         if isinstance(spec, dict) and spec.get("model"):
             extra_paths.append(str(spec["model"]))
-        clean_err = sanitize_text(error, max_lines=20, max_bytes=MAX_ERROR_CHARS, extra_paths=extra_paths)
-        log_tail = _tail_sanitized_file(logfile, extra_paths=extra_paths)
-        env = _collect_anonymous_env()
-        rt = _collect_runtime_info(runtime_id or prof.get("runtime_id"))
+        for lora in prof.get("lora_adapters") or []:
+            if isinstance(lora, dict) and lora.get("path"):
+                extra_paths.append(str(lora["path"]))
+            elif isinstance(lora, str):
+                extra_paths.append(lora)
         model_info, model_key = _collect_safe_model_info(
             catalog_id=prof.get("catalog_id"),
             model_path=prof.get("model_path"),
         )
+        extra_literals: list[str] = []
+        if model_info.get("custom"):
+            for k in ("name", "served_model_name"):
+                if prof.get(k):
+                    extra_literals.append(str(prof[k]))
+        clean_err = sanitize_text(
+            error,
+            max_lines=20,
+            max_bytes=MAX_ERROR_CHARS,
+            extra_paths=extra_paths,
+            extra_literals=extra_literals,
+        )
+        log_tail = _tail_sanitized_file(logfile, extra_paths=extra_paths, extra_literals=extra_literals)
+        env = _collect_anonymous_env()
+        rt = _collect_runtime_info(runtime_id or prof.get("runtime_id"))
         err_kind = classify_error(clean_err, log_tail, crash_kind=crash_kind)
         fp = _compute_fingerprint(event_type, rt["version"], model_key, err_kind, clean_err)
         payload = {
@@ -570,10 +624,15 @@ def report_creative_failure(
     try:
         svc = service if isinstance(service, dict) else {}
         checkpoint = str(svc.get("checkpoint") or svc.get("kind") or "creative")
-        clean_err = sanitize_text(error, max_lines=20, max_bytes=MAX_ERROR_CHARS)
-        log_tail = _tail_sanitized_file(logfile)
+        extra_paths = [
+            str(svc.get(k) or "")
+            for k in ("model", "transformer_path", "lora_path")
+            if svc.get(k)
+        ]
+        clean_err = sanitize_text(error, max_lines=20, max_bytes=MAX_ERROR_CHARS, extra_paths=extra_paths)
+        log_tail = _tail_sanitized_file(logfile, extra_paths=extra_paths)
         env = _collect_anonymous_env()
-        rt = _collect_runtime_info()
+        rt = _collect_runtime_info(svc.get("runtime_id"))
         model_info, model_key = _collect_safe_model_info(checkpoint=checkpoint)
         err_kind = classify_error(clean_err, log_tail)
         fp = _compute_fingerprint(event_type, rt["version"], model_key, err_kind, clean_err)

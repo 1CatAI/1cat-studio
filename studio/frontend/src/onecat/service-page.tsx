@@ -982,7 +982,9 @@ export function ServicePage() {
                       const { done, value } = await reader.read();
                       if (done) break;
                       buf += dec.decode(value, { stream: true });
-                      for (const line of buf.split("\n")) {
+                      const lines = buf.split("\n");
+                      buf = lines.pop() ?? "";
+                      for (const line of lines) {
                         if (!line.startsWith("data:")) continue;
                         const payload = line.slice(5).trim();
                         if (!payload || payload === "[DONE]") continue;
@@ -998,7 +1000,6 @@ export function ServicePage() {
                           /* ignore partial SSE frame */
                         }
                       }
-                      buf = buf.slice(buf.lastIndexOf("\n") + 1);
                     }
                     const tEnd = performance.now();
                     const ttftMs = Math.max(1, (firstTokenAt ?? tEnd) - t0);
@@ -1224,7 +1225,9 @@ export function ServicePage() {
         }}
         title={t("运行日志", "Runtime log")}
       >
-        {logName && <RuntimeLogActions key={logName} source={logName} text={log.data?.text || ""} />}
+        {logName && !logName.startsWith("/api/") && (
+          <RuntimeLogActions key={logName} source={logName} text={log.data?.text || ""} />
+        )}
         <ErrorNotice error={log.error} />
         <pre className="oc-log">
           {log.data?.text || t("暂时没有日志。", "No log output yet.")}

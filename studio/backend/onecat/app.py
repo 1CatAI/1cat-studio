@@ -121,109 +121,152 @@ def restore_model_on_boot():
 
 
 async def lifecycle_monitor():
+    log = logging.getLogger("onecat.lifecycle_monitor")
     await asyncio.sleep(2)
     while updates.activating():
         await asyncio.sleep(2)
-    await asyncio.to_thread(runtimes.register_staged_ota_runtime)
-    await asyncio.to_thread(runtimes.auto_register_native_v2_if_absent)
-    await asyncio.to_thread(runtimes.refresh_incomplete_metadata)
-    from .catalog import backfill_default_profiles
 
+    async def _run_startup_step(name: str, fn) -> None:
+        try:
+            await asyncio.to_thread(fn)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("lifecycle_monitor startup step failed: %s", name)
+
+    await _run_startup_step("register_staged_ota_runtime", runtimes.register_staged_ota_runtime)
+    await _run_startup_step("auto_register_native_v2_if_absent", runtimes.auto_register_native_v2_if_absent)
+    await _run_startup_step("refresh_incomplete_metadata", runtimes.refresh_incomplete_metadata)
+    from .catalog import backfill_default_profiles
     from .portable_gpu import rebind
 
-    await asyncio.to_thread(rebind)
-    await asyncio.to_thread(backfill_default_profiles)
+    await _run_startup_step("rebind", rebind)
+    await _run_startup_step("backfill_default_profiles", backfill_default_profiles)
     from .adopt import reconcile
 
     if automatic_gpu_actions():
-        await asyncio.to_thread(gpu.recover_interrupted)
-
-        await asyncio.to_thread(reconcile)
+        await _run_startup_step("gpu.recover_interrupted", gpu.recover_interrupted)
+        await _run_startup_step("adopt.reconcile", reconcile)
         from .gpu_control import reconcile_saved
 
-        await asyncio.to_thread(reconcile_saved)
+        await _run_startup_step("gpu_control.reconcile_saved", reconcile_saved)
     elif os.environ.get("ONECAT_STUDIO_ATTACH_PORT"):
-        await asyncio.to_thread(reconcile)
-    await asyncio.to_thread(restore_model_on_boot)
-    auto_restart_timestamps: list[float] = []
-    last_handled_crash_at = 0.0
-    pending_restart_at: float | None = None
-    pending_restart_profile: str | None = None
-    pending_crash_at = 0.0
+        await _run_startup_step("adopt.reconcile", reconcile)
+    await _run_startup_step("restore_model_on_boot", restore_model_on_boot)
+
+    auto_restart_timestamps: dict[str, list[float]] = {}
+    last_handled_crash_at: dict[str, float] = {}
+    pending_restart_at: dict[str, float] = {}
+    pending_crash_at: dict[str, float] = {}
     while True:
         await asyncio.sleep(2)
-        if updates.activating():
-            continue
-        if os.environ.get("ONECAT_STUDIO_ATTACH_PORT"):
-            await asyncio.to_thread(reconcile)
-        from .lifecycle import reconcile_owned
+        try:
+            if updates.activating():
+                continue
+            if os.environ.get("ONECAT_STUDIO_ATTACH_PORT"):
+                await asyncio.to_thread(reconcile)
+            from .lifecycle import reconcile_owned
 
-        if automatic_gpu_actions():
-            await asyncio.to_thread(reconcile_owned)
-        jobs = list_jobs()
-        maintenance = db.get("engine", "maintenance")
-        if maintenance:
-            job = next((j for j in jobs if j["id"] == maintenance["job_id"]), None)
-            if not job or job["state"] in TERMINAL:
-                db.delete("engine", "maintenance")
-        state = engine.status()
-        if automatic_gpu_actions() and state.get("adopted_service") and state.get("state") == "stopped":
-            await asyncio.to_thread(reconcile)
-        settings = db.settings()
-        idle = settings.get("idle_unload_minutes", 0)
-        if automatic_gpu_actions() and idle and state.get("state") == "ready" and not state.get("maintenance"):
-            if (
-                not engine.active_requests()
-                and time.time() - state.get("last_request_at", time.time()) > idle * 60
-            ):
-                scheduled_job("stop_model", {})
-        if state.get("state") == "ready":
-            pending_restart_at = None
-            pending_restart_profile = None
-        has_active_engine_job = any(
-            j.get("kind") in {"start_model", "stop_model"} and j.get("state") not in TERMINAL
-            for j in jobs
-        )
-        if (
-            automatic_gpu_actions()
-            and settings.get("auto_restart_on_crash")
-            and state.get("state") == "failed"
-            and state.get("crashed_at")
-            and state.get("profile_id")
-            and not state.get("maintenance")
-            and not state.get("adopted_service")
-            and not has_active_engine_job
-        ):
+            if automatic_gpu_actions():
+                await asyncio.to_thread(reconcile_owned)
+            jobs = list_jobs()
+            maintenance = db.get("engine", "maintenance")
+            if maintenance:
+                job = next((j for j in jobs if j["id"] == maintenance["job_id"]), None)
+                if not job or job["state"] in TERMINAL:
+                    db.delete("engine", "maintenance")
+            state = engine.status()
+            if automatic_gpu_actions() and state.get("adopted_service") and state.get("state") == "stopped":
+                await asyncio.to_thread(reconcile)
+            settings = db.settings()
+            idle = settings.get("idle_unload_minutes", 0)
             now = time.time()
-            crashed_at = float(state["crashed_at"])
-            auto_restart_timestamps = [ts for ts in auto_restart_timestamps if now - ts < 600]
-            if crashed_at > last_handled_crash_at and crashed_at != pending_crash_at:
-                if len(auto_restart_timestamps) < 3:
-                    backoff = (5, 15, 30)[len(auto_restart_timestamps)]
-                    pending_restart_at = now + backoff
-                    pending_restart_profile = str(state["profile_id"])
-                    pending_crash_at = crashed_at
-                else:
-                    last_handled_crash_at = crashed_at
-                    pending_restart_at = None
-            if (
-                pending_restart_at is not None
-                and pending_restart_profile
-                and crashed_at == pending_crash_at
-                and now >= pending_restart_at
-            ):
-                if db.get("profiles", pending_restart_profile):
-                    scheduled_job(
-                        "start_model",
-                        {"profile_id": pending_restart_profile, "auto_restart": True},
-                    )
-                    auto_restart_timestamps.append(now)
-                last_handled_crash_at = pending_crash_at
-                pending_restart_at = None
-                pending_restart_profile = None
-        elif state.get("state") != "failed":
-            pending_restart_at = None
-            pending_restart_profile = None
+            if automatic_gpu_actions() and idle and not state.get("maintenance"):
+                ready_list = engine.ready_instances()
+                if ready_list:
+                    for inst in ready_list:
+                        alias = (inst.get("profile") or {}).get("served_model_name")
+                        last_req = float(inst.get("last_request_at") or inst.get("ready_at") or now)
+                        if (
+                            not engine.active_requests(model=alias)
+                            and now - last_req > idle * 60
+                        ):
+                            iid = engine.instance_id_of(inst)
+                            stop_payload = {"instance_id": iid} if iid else {}
+                            try:
+                                scheduled_job("stop_model", stop_payload)
+                            except HTTPException:
+                                pass
+                elif state.get("state") == "ready":
+                    if (
+                        not engine.active_requests()
+                        and now - float(state.get("last_request_at") or now) > idle * 60
+                    ):
+                        try:
+                            scheduled_job("stop_model", {})
+                        except HTTPException:
+                            pass
+
+            has_active_engine_job = any(
+                j.get("kind") in {"start_model", "stop_model"} and j.get("state") not in TERMINAL
+                for j in jobs
+            )
+            tracked = engine.list_instances()
+            candidates = list(tracked)
+            if not candidates and state.get("profile_id"):
+                candidates = [state]
+            for inst in candidates:
+                pid_key = str(inst.get("profile_id") or "")
+                if not pid_key:
+                    continue
+                if inst.get("state") == "ready":
+                    pending_restart_at.pop(pid_key, None)
+                    pending_crash_at.pop(pid_key, None)
+                    continue
+                if (
+                    automatic_gpu_actions()
+                    and settings.get("auto_restart_on_crash")
+                    and inst.get("state") == "failed"
+                    and inst.get("crashed_at")
+                    and not state.get("maintenance")
+                    and not inst.get("adopted_service")
+                    and not has_active_engine_job
+                ):
+                    crashed_at = float(inst["crashed_at"])
+                    ts_list = [ts for ts in auto_restart_timestamps.get(pid_key, []) if now - ts < 600]
+                    auto_restart_timestamps[pid_key] = ts_list
+                    if crashed_at > last_handled_crash_at.get(pid_key, 0.0) and crashed_at != pending_crash_at.get(pid_key, 0.0):
+                        if len(ts_list) < 3:
+                            backoff = (5, 15, 30)[len(ts_list)]
+                            pending_restart_at[pid_key] = now + backoff
+                            pending_crash_at[pid_key] = crashed_at
+                        else:
+                            last_handled_crash_at[pid_key] = crashed_at
+                            pending_restart_at.pop(pid_key, None)
+                    if (
+                        pid_key in pending_restart_at
+                        and crashed_at == pending_crash_at.get(pid_key)
+                        and now >= pending_restart_at[pid_key]
+                    ):
+                        if db.get("profiles", pid_key):
+                            try:
+                                scheduled_job(
+                                    "start_model",
+                                    {"profile_id": pid_key, "auto_restart": True},
+                                )
+                                ts_list.append(now)
+                            except HTTPException:
+                                pass
+                        last_handled_crash_at[pid_key] = crashed_at
+                        pending_restart_at.pop(pid_key, None)
+                        pending_crash_at.pop(pid_key, None)
+                elif inst.get("state") != "failed":
+                    pending_restart_at.pop(pid_key, None)
+                    pending_crash_at.pop(pid_key, None)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("lifecycle_monitor iteration error")
 
 
 @contextlib.asynccontextmanager
@@ -1306,7 +1349,7 @@ def create_app() -> FastAPI:
         )
         result = {"profile": profile, "preflight": preflight}
         if payload.get("start"):
-            result["job"] = create_job("start_model", {"profile_id": profile["id"]})
+            result["job"] = scheduled_job("start_model", {"profile_id": profile["id"]})
         return result
 
     @admin.get("/profiles/{id}/command")
@@ -1320,7 +1363,15 @@ def create_app() -> FastAPI:
     def delete_profile(id: str):
         if not db.get("profiles", id):
             raise HTTPException(404, "Profile not found")
-        if engine.status().get("profile_id") == id and engine.status().get("pid"):
+        active_profile_ids = {
+            inst.get("profile_id")
+            for inst in engine.running_instances()
+            if inst.get("profile_id")
+        }
+        primary = engine.status()
+        if primary.get("profile_id") and primary.get("pid"):
+            active_profile_ids.add(primary.get("profile_id"))
+        if id in active_profile_ids:
             raise ValueError("Stop the active model before deleting its profile")
         list_jobs()
         if any(j["state"] not in TERMINAL and j.get("payload", {}).get("profile_id") == id
@@ -2250,11 +2301,11 @@ def create_app() -> FastAPI:
     async def api_embeddings(request: Request):
         return await proxy.forward_passthrough(request, "/v1/embeddings")
 
-    @app.post("/v1/load_lora_adapter", dependencies=[Depends(auth.require_inference)])
+    @app.post("/v1/load_lora_adapter", dependencies=[Depends(auth.require_admin)])
     async def api_load_lora(request: Request):
         return await proxy.forward_lora_control(request, "/v1/load_lora_adapter")
 
-    @app.post("/v1/unload_lora_adapter", dependencies=[Depends(auth.require_inference)])
+    @app.post("/v1/unload_lora_adapter", dependencies=[Depends(auth.require_admin)])
     async def api_unload_lora(request: Request):
         return await proxy.forward_lora_control(request, "/v1/unload_lora_adapter")
 

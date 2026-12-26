@@ -38,7 +38,7 @@ export type AgentTask = {
   settled?: boolean;
   model_label?: string; context_window?: number; codex_version?: string;
   permission?: "danger-full-access" | "workspace-write" | "read-only"; mode?: "default" | "plan"; turn_count?: number;
-  thinking?: boolean; thinking_effort?: "low" | "medium" | "high" | "xhigh" | null; current_turn?: string; turn_started_at?: number; operation?: string;
+  thinking?: boolean; thinking_effort?: "low" | "medium" | "high" | "xhigh" | "max" | null; current_turn?: string; turn_started_at?: number; operation?: string;
   execution_permission?: "workspace-write" | "read-only" | "danger-full-access";
   engine?: "dsh" | "codex" | "pi";
   collaboration?: "single" | "auto" | "swarm";

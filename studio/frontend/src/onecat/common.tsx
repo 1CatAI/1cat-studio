@@ -183,6 +183,7 @@ export function Field({
 }
 export function NumberField({
   label,
+  hint,
   value,
   onChange,
   min,
@@ -190,6 +191,7 @@ export function NumberField({
   step = 1,
 }: {
   label: string;
+  hint?: string;
   value: number;
   onChange: (value: number) => void;
   min?: number;
@@ -220,7 +222,7 @@ export function NumberField({
     }
   };
   return (
-    <Field label={label}>
+    <Field label={label} hint={hint}>
       <Input
         type="number"
         inputMode="numeric"

@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { DropdownMenu } from "radix-ui";
 import { AnimatePresence, motion } from "motion/react";
+import { toast } from "sonner";
 import {
   Check,
   ChevronRight,
@@ -110,6 +111,8 @@ export function AgentSidebar({
       await mutation(`/api/agent/tasks/${taskId}`, { title: editingTaskTitle.trim() }, "PATCH");
       setEditingTaskId(null);
       refreshData();
+    } catch (err) {
+      toast.error((err as Error).message);
     } finally {
       setBusyId(null);
     }
@@ -122,6 +125,8 @@ export function AgentSidebar({
       await mutation(`/api/agent/tasks/${taskId}`, undefined, "DELETE");
       refreshData();
       onDeletedTask(taskId);
+    } catch (err) {
+      toast.error((err as Error).message);
     } finally {
       setBusyId(null);
     }
@@ -134,6 +139,8 @@ export function AgentSidebar({
       await mutation(`/api/agent/projects/${projectId}`, { name: editingProjName.trim() }, "PATCH");
       setEditingProjId(null);
       refreshData();
+    } catch (err) {
+      toast.error((err as Error).message);
     } finally {
       setBusyId(null);
     }
@@ -146,6 +153,8 @@ export function AgentSidebar({
       await mutation(`/api/agent/projects/${projectId}`, undefined, "DELETE");
       refreshData();
       onDeletedProject(projectId);
+    } catch (err) {
+      toast.error((err as Error).message);
     } finally {
       setBusyId(null);
     }

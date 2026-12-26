@@ -568,3 +568,159 @@ def test_redhatai_qwen38_27b_nvfp4_catalog_and_vram(tmp_path):
     assert est["spec_source"] == "catalog"
     assert est["status"] in {"ok", "tight"}
 
+
+def test_helper_check_info_caching_and_invalidation(tmp_path, monkeypatch):
+    fake_helper = tmp_path / "onecat-gpu-helper"
+    fake_helper.write_text("#!/bin/sh\nexit 0\n")
+    os.chmod(fake_helper, 0o755)
+    monkeypatch.setenv("ONECAT_GPU_HELPER", str(fake_helper))
+    gpu.invalidate_helper_cache()
+
+    calls = {"n": 0}
+
+    def fake_run(cmd, **kwargs):
+        calls["n"] += 1
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout=json.dumps({"available": True, "protocol": 3, "allowed_uuids": ["GPU-0"], "supports_clear": True}),
+            stderr="",
+        )
+
+    monkeypatch.setattr(gpu.subprocess, "run", fake_run)
+    first = gpu.helper_check_info()
+    second = gpu.helper_check_info()
+    assert first["available"] is True and second["protocol"] == 3
+    assert calls["n"] == 1
+
+    # force=True bypasses cache and refreshes
+    third = gpu.helper_check_info(force=True)
+    assert third["available"] is True
+    assert calls["n"] == 2
+
+    # Explicit invalidation triggers fresh lookup
+    gpu.invalidate_helper_cache()
+    fourth = gpu.helper_check_info()
+    assert fourth["supports_clear"] is True
+    assert calls["n"] == 3
+
+
+def test_gpu_control_ensure_saved_skips_when_helper_unavailable(monkeypatch):
+    from onecat import gpu_control
+
+    monkeypatch.setattr(gpu_setup, "helper_check", lambda **kw: {"available": False, "protocol": 3})
+    called = {"recover": 0}
+    monkeypatch.setattr(gpu_control, "recover_pending", lambda: called.__setitem__("recover", called["recover"] + 1))
+
+    # No saved GPU policies and helper unavailable -> must be a clean no-op (must NOT block model launch).
+    gpu_control.ensure_saved(["GPU-0"])
+    assert called["recover"] == 0
+
+
+def test_ota_allows_paused_downloads_and_remove_incomplete_accepts_paused(tmp_path, monkeypatch):
+    from onecat import ota
+    from onecat.config import state_root
+
+    db.put(
+        "jobs",
+        "job-paused-1",
+        {
+            "id": "job-paused-1",
+            "kind": "download_model",
+            "state": "paused",
+            "stage": "paused",
+            "payload": {"catalog_id": "acme/demo-model"},
+        },
+    )
+    assert ota.busy_reason(state_root()) is None
+
+    # Also verify models.remove_incomplete_download cleans up a paused download cleanly
+    db.patch("jobs", "job-paused-1", {"payload": {"repo_id": "acme/demo-model"}})
+    target_dir = Path(db.settings()["model_directory"]).expanduser() / "acme--demo-model--abcdef123456"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    (target_dir / "partial.bin").write_bytes(b"12345")
+    res = models.remove_incomplete_download("acme/demo-model")
+    assert res["ok"] is True
+    assert res["removed_dirs"] == 1
+    assert res["freed_bytes"] >= 5
+    assert not target_dir.exists()
+
+
+def test_decode_aggregator_isolates_instances():
+    from onecat.decode_metrics import DecodeAggregator
+
+    agg = DecodeAggregator()
+    w1 = agg.begin("r1", source="api", bucket="api", instance_key="inst-a", capacity=1)
+    w2 = agg.begin("r2", source="api", bucket="api", instance_key="inst-b", capacity=1)
+    w3 = agg.begin("r3", source="api", bucket="api", instance_key="inst-a", capacity=1)
+    # inst-a has r1 active and r3 queued; inst-b has r2 active independently
+    assert w1 is False
+    assert w2 is False
+    assert w3 is True
+    agg.finish("r1")
+    assert agg._requests["r3"].waiting is False
+    agg.finish("r2")
+    agg.finish("r3")
+
+
+def test_agent_max_effort_and_creative_h3_frames_and_vram_dflash2():
+    from onecat import vram
+    from onecat.agent.api import ContinueTask, NewTask
+    from onecat.creative.generations import Intent
+
+    t_new = NewTask(request_id="req-12345678", project_id="p1", prompt="hi", thinking_effort="max")
+    t_cont = ContinueTask(request_id="req-23456789", prompt="more", thinking_effort="max")
+    assert t_new.thinking_effort == "max"
+    assert t_cont.thinking_effort == "max"
+
+    # Canvas default 107 frames must be accepted for h3-video-int8
+    req = Intent(
+        model="h3-video-int8",
+        prompt="a cat walking",
+        width=960,
+        height=544,
+        num_frames=107,
+    )
+    assert req.num_frames == 107
+
+    # vram.estimate_vram accounts for dflash2 draft weights and DB "bytes"
+    fake_gpus = [
+        {"index": 0, "uuid": "GPU-0", "name": "Tesla V100-SXM2-32GB", "memory_total_mib": 32768, "memory_used_mib": 0, "processes": []}
+    ]
+    base_est = vram.estimate_vram(
+        catalog_id="RedHatAI/Qwen3.8-27B-NVFP4",
+        weight_bytes=20_000_000_000,
+        devices=fake_gpus,
+        tensor_parallel_size=1,
+        max_model_len=32768,
+        kv_cache_dtype="fp8_e4m3",
+    )
+    dflash2_est = vram.estimate_vram(
+        catalog_id="RedHatAI/Qwen3.8-27B-NVFP4",
+        weight_bytes=20_000_000_000,
+        devices=fake_gpus,
+        tensor_parallel_size=1,
+        max_model_len=32768,
+        kv_cache_dtype="fp8_e4m3",
+        speculative_config={"method": "dflash2"},
+    )
+    assert dflash2_est["draft_total_gb"] > base_est["draft_total_gb"]
+    assert dflash2_est["static_per_gpu_gb"] > base_est["static_per_gpu_gb"]
+
+
+def test_models_remove_guards_all_running_instances(tmp_path, monkeypatch):
+    from onecat import engine
+
+    m_dir = Path(db.settings()["model_directory"]).expanduser() / "secondary-model"
+    m_dir.mkdir(parents=True, exist_ok=True)
+    db.put(
+        "models",
+        "m-sec",
+        {"id": "m-sec", "name": "Secondary", "path": str(m_dir), "bytes": 100},
+    )
+    # Primary active is another model, but running_instances() includes m-sec
+    monkeypatch.setattr(engine, "running_instances", lambda: [{"state": "ready", "profile": {"model_path": str(m_dir)}}])
+    with pytest.raises(ValueError):
+        models.remove("m-sec", remove_files=False)
+
+

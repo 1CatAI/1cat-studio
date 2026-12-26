@@ -70,6 +70,7 @@ _download_lock = threading.Lock()
 _start_lock = threading.Lock()
 _proc: subprocess.Popen[str] | None = None
 _expiry_timer: threading.Timer | None = None
+_stop_seq = 0
 _session: dict[str, Any] = {
     "active": False,
     "state": "idle",
@@ -384,6 +385,7 @@ def reconcile_on_startup() -> None:
 
 
 def _reader_loop(proc: subprocess.Popen[str], ssh_user: str) -> None:
+    global _proc, _expiry_timer
     assert proc.stdout is not None
     try:
         for raw in proc.stdout:
@@ -414,10 +416,18 @@ def _reader_loop(proc: subprocess.Popen[str], ssh_user: str) -> None:
         pass
     finally:
         rc = proc.poll()
+        if rc is None:
+            try:
+                rc = proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                with suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                with suppress(subprocess.TimeoutExpired):
+                    rc = proc.wait(timeout=2)
         clear_meta = False
         with _lock:
             if _proc is proc:
-                global _expiry_timer
+                _proc = None
                 if _expiry_timer is not None:
                     _expiry_timer.cancel()
                     _expiry_timer = None
@@ -431,7 +441,7 @@ def _reader_loop(proc: subprocess.Popen[str], ssh_user: str) -> None:
                     _session["process_created"] = None
                     if not _session.get("error"):
                         _session["error"] = f"远程协助隧道已退出 (code={rc})"
-                    _session["state"] = "failed" if rc else "idle"
+                    _session["state"] = "failed" if (rc is None or rc != 0) else "idle"
         if clear_meta:
             _persist_session_metadata(None)
 
@@ -552,6 +562,8 @@ def start(
     hours = max(MIN_DURATION_HOURS, min(MAX_DURATION_HOURS, int(duration_hours)))
 
     with _start_lock:
+        with _lock:
+            start_seq = _stop_seq
         # 1. Verify administrator password and ensure local sshd is running.
         ssh_ready, ssh_user = _run_elevated_check_and_start_ssh(sudo_password, (sudo_user or "").strip())
 
@@ -563,6 +575,8 @@ def start(
         now = time.time()
         expires_at = now + hours * 3600
         with _lock:
+            if _stop_seq != start_seq:
+                return status()
             _terminate_locked()
             _log_lines.clear()
             _active_secret_tokens[:] = [token]
@@ -625,7 +639,9 @@ def start(
 
 
 def stop() -> dict[str, Any]:
+    global _stop_seq
     with _lock:
+        _stop_seq += 1
         was_active = bool(_session.get("active") or _proc is not None)
         _terminate_locked()
         _session.update(

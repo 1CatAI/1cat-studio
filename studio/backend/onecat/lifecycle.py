@@ -203,7 +203,7 @@ def _reconcile_one(data: dict) -> bool:
     alive = same_process(data["pid"], data.get("process_created"))
     if not alive:
         crash_msg, crash_detail = engine.diagnose_unexpected_exit(data)
-        patch_instance(
+        patched = patch_instance(
             data,
             {
                 "state": "failed",
@@ -215,6 +215,23 @@ def _reconcile_one(data: dict) -> bool:
                 "crash_detail": crash_detail,
             },
         )
+        if patched:
+            try:
+                from . import crash_reporter
+                from .config import state_root
+
+                log_name = str(data.get("log_file") or "engine.log")
+                crash_reporter.report_llm_failure(
+                    event_type="llm_runtime_crash",
+                    profile=data.get("profile") or db.get("profiles", data.get("profile_id", "")),
+                    error=crash_msg or "Engine process exited unexpectedly",
+                    logfile=state_root() / "logs" / log_name,
+                    runtime_id=data.get("runtime_id"),
+                    crash_kind=crash_detail.get("kind"),
+                    exit_code=crash_detail.get("exit_code"),
+                )
+            except Exception:
+                pass
         return True
     if healthy(data):
         if patch_instance(

@@ -33,6 +33,7 @@ class _Request:
     finished: float | None = None
     last_output: float | None = None
     passthrough: bool = False
+    instance_key: str = "default"
 
     def wake(self):
         if self.loop and self.loop.is_running():
@@ -71,13 +72,18 @@ class DecodeAggregator:
         capacity=1,
         now=None,
         passthrough=False,
+        instance_key="default",
     ):
         now = time.monotonic() if now is None else now
+        ikey = str(instance_key or "default")
         with self._lock:
             self._prune(now)
             if request_id in self._requests:
                 return self._requests[request_id].waiting
-            running = sum(r.finished is None and not r.waiting for r in self._requests.values())
+            running = sum(
+                r.finished is None and not r.waiting and r.instance_key == ikey
+                for r in self._requests.values()
+            )
             request = _Request(
                 bucket if bucket in BUCKETS else "api",
                 task_id,
@@ -85,6 +91,7 @@ class DecodeAggregator:
                 max(1, capacity),
                 running >= max(1, capacity),
                 passthrough=bool(passthrough),
+                instance_key=ikey,
             )
             try:
                 request.loop = asyncio.get_running_loop()
@@ -204,9 +211,13 @@ class DecodeAggregator:
             request.finished = now
             if request.waiting:
                 request.wake()
-            running = sum(r.finished is None and not r.waiting for r in self._requests.values())
+            ikey = request.instance_key
+            running = sum(
+                r.finished is None and not r.waiting and r.instance_key == ikey
+                for r in self._requests.values()
+            )
             for queued in self._requests.values():
-                if queued.finished is not None or not queued.waiting:
+                if queued.finished is not None or not queued.waiting or queued.instance_key != ikey:
                     continue
                 if running >= queued.capacity:
                     break
@@ -326,7 +337,8 @@ class EngineMetricsRateTracker:
             running = 0
             waiting = 0
             try:
-                with urllib.request.urlopen(req, timeout=0.35) as resp:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(req, timeout=0.35) as resp:
                     text = resp.read().decode("utf-8", errors="ignore")
                 for line in text.splitlines():
                     if not line.startswith("vllm:"):

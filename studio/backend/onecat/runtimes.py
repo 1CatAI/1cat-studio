@@ -1318,10 +1318,27 @@ def _deduplicate_managed_profiles() -> list[str]:
     return removed
 
 
-def _migrate_managed_profiles_to_runtime(record: dict) -> list[str]:
-    """Point managed default presets to a newly installed OTA runtime without stopping active inference."""
+def _profile_runtime_compatible(profile: dict, runtime_record: dict) -> bool:
+    """Return True when runtime_record is compatible with the profile's model."""
     from . import catalog
 
+    catalog_id = profile.get("catalog_id")
+    if catalog_id:
+        item = catalog.entry(catalog_id)
+        if item:
+            return catalog.runtime_matches(item, runtime_record)
+    model_path = str(profile.get("model_path") or "").strip()
+    if model_path:
+        try:
+            caps = catalog.checkpoint_capabilities(model_path, runtime_record)
+            return bool(caps.get("runtime_compatible", True))
+        except Exception:
+            pass
+    return True
+
+
+def _migrate_managed_profiles_to_runtime(record: dict) -> list[str]:
+    """Point managed default presets to a newly installed OTA runtime without stopping active inference."""
     migrated: list[str] = []
     for profile in db.all_records("profiles"):
         source = profile.get("source")
@@ -1329,11 +1346,8 @@ def _migrate_managed_profiles_to_runtime(record: dict) -> list[str]:
             continue
         if profile.get("runtime_id") == record["id"]:
             continue
-        catalog_id = profile.get("catalog_id")
-        if catalog_id:
-            item = catalog.entry(catalog_id)
-            if item and not catalog.runtime_matches(item, record):
-                continue
+        if not _profile_runtime_compatible(profile, record):
+            continue
         updated = {**profile, "runtime_id": record["id"]}
         db.put("profiles", profile["id"], updated)
         migrated.append(profile["id"])
@@ -1456,24 +1470,36 @@ def _dir_size_bytes(path: Path) -> int:
 def delete_runtime(runtime_id: str) -> dict:
     """Remove a runtime record and (for Studio-managed installs) delete its files safely."""
     from . import engine, jobs as job_mod
+    from .creative import services as creative_services
 
     runtime = db.get("runtimes", runtime_id)
     if not runtime:
         raise KeyError("Runtime not found")
-    status = engine.status()
-    active_profile = status.get("profile") or {}
-    if status.get("state") in {"ready", "loading", "unavailable"} and (
-        active_profile.get("runtime_id") == runtime_id
-        or (
-            runtime.get("python_path")
-            and status.get("runtime_python")
-            and str(runtime.get("python_path")) == str(status.get("runtime_python"))
-        )
-    ):
-        raise ValueError(
-            "当前运行中的推理服务正在使用该运行环境，请先停止模型后再删除 / "
-            "Cannot delete the runtime used by an active model; stop the model first"
-        )
+    active_engines = list(engine.running_instances())
+    primary = engine.status()
+    if primary.get("state") in {"ready", "loading", "unavailable"}:
+        active_engines.append(primary)
+    for st in active_engines:
+        active_profile = st.get("profile") or {}
+        if st.get("state") in {"ready", "loading", "unavailable"} and (
+            active_profile.get("runtime_id") == runtime_id
+            or st.get("runtime_id") == runtime_id
+            or (
+                runtime.get("python_path")
+                and st.get("runtime_python")
+                and str(runtime.get("python_path")) == str(st.get("runtime_python"))
+            )
+        ):
+            raise ValueError(
+                "当前运行中的推理服务正在使用该运行环境，请先停止模型后再删除 / "
+                "Cannot delete the runtime used by an active model; stop the model first"
+            )
+    for svc in db.all_records("creative_services"):
+        if svc.get("runtime_id") == runtime_id and creative_services.requires_stop(svc["id"]):
+            raise ValueError(
+                "当前运行中的创作服务正在使用该运行环境，请先停止创作服务后再删除 / "
+                "Cannot delete the runtime used by an active creative service; stop it first"
+            )
     for job in job_mod.list_jobs():
         if job.get("state") in job_mod.TERMINAL:
             continue
@@ -1517,10 +1543,15 @@ def delete_runtime(runtime_id: str) -> dict:
     if settings.get("default_runtime_id") == runtime_id:
         settings["default_runtime_id"] = replacement["id"] if replacement else None
         db.put("settings", "main", settings)
-    if replacement:
+    if remaining:
         for profile in db.all_records("profiles"):
             if profile.get("runtime_id") == runtime_id:
-                db.put("profiles", profile["id"], {**profile, "runtime_id": replacement["id"]})
+                compat = next(
+                    (cand for cand in remaining if _profile_runtime_compatible(profile, cand)),
+                    None,
+                )
+                if compat:
+                    db.put("profiles", profile["id"], {**profile, "runtime_id": compat["id"]})
         _deduplicate_managed_profiles()
 
     return {

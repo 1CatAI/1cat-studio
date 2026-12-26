@@ -385,10 +385,12 @@ def incomplete_download_bytes(catalog_id: str) -> int:
 
 
 def remove_incomplete_download(catalog_id: str) -> dict:
+    from .jobs import TERMINAL
+
     for job in db.all_records("jobs"):
         if (
             job.get("kind") == "download_model"
-            and job.get("state") not in {"completed", "failed", "cancelled"}
+            and job.get("state") not in TERMINAL
             and job.get("payload", {}).get("repo_id") == catalog_id
         ):
             raise ValueError(
@@ -605,7 +607,7 @@ _MANAGED_DOWNLOAD_SOURCES = {"modelscope", "huggingface", "download"}
 
 
 def can_delete_files(record: dict) -> bool:
-    """True when the model folder was downloaded by Studio inside model_directory."""
+    """True when the model folder was downloaded by Studio inside a managed model directory."""
     if not record or record.get("source") not in _MANAGED_DOWNLOAD_SOURCES:
         return False
     raw_path = record.get("path")
@@ -613,33 +615,48 @@ def can_delete_files(record: dict) -> bool:
         return False
     try:
         folder = Path(raw_path).expanduser().resolve()
-        managed = Path(db.settings()["model_directory"]).expanduser().resolve()
+        managed_dirs = [
+            Path(db.settings()["model_directory"]).expanduser().resolve(),
+            (state_root() / "models").resolve(),
+        ]
     except OSError:
         return False
-    return folder != managed and folder.is_relative_to(managed)
+    for managed in managed_dirs:
+        if folder != managed and folder.is_relative_to(managed):
+            return True
+    # Also allow deleting previously Studio-downloaded models on a former storage disk
+    # when verified by Studio's own manifest file inside the folder.
+    return folder.is_dir() and (folder / "onecat-model-manifest.json").is_file()
 
 
 def remove(id: str, remove_files: bool = False) -> dict:
     record = db.get("models", id)
     if not record:
         raise ValueError("模型不存在 / Model not found")
-    from .engine import private_state
+    from .engine import private_state, running_instances
 
     try:
         record_path = Path(record["path"]).expanduser().resolve()
     except OSError:
         record_path = Path(record["path"])
 
-    current = private_state()
-    active_raw = (current.get("profile") or {}).get("model_path")
-    active_matches = False
-    if active_raw:
+    active_states = list(running_instances())
+    primary = private_state()
+    if primary.get("state") not in {None, "stopped"}:
+        active_states.append(primary)
+    active_profile_ids: set[str] = set()
+    for inst in active_states:
+        if inst.get("profile_id"):
+            active_profile_ids.add(str(inst["profile_id"]))
+        active_raw = (inst.get("profile") or {}).get("model_path")
+        if not active_raw:
+            continue
         try:
             active_matches = Path(active_raw).expanduser().resolve() == record_path
         except OSError:
             active_matches = active_raw == record["path"]
-    if current.get("state") not in {None, "stopped"} and active_matches:
-        raise ValueError("请先停止正在运行的模型后再删除 / Stop this model before removing it")
+        if inst.get("state") not in {None, "stopped"} and active_matches:
+            raise ValueError("请先停止正在运行的模型后再删除 / Stop this model before removing it")
 
     freed_bytes = 0
     removed_files = False
@@ -669,9 +686,8 @@ def remove(id: str, remove_files: bool = False) -> dict:
                 still_referenced = True
                 break
     if not still_referenced:
-        active_profile_id = current.get("profile_id")
         for profile in db.all_records("profiles"):
-            if profile.get("id") == active_profile_id:
+            if profile.get("id") in active_profile_ids:
                 continue
             p_raw = profile.get("model_path")
             if not p_raw:

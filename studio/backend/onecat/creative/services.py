@@ -382,7 +382,7 @@ def mark_stopping(identity, allow_waiting_preparations=False):
         conn.execute("BEGIN IMMEDIATE")
         if conn.execute(
             "SELECT 1 FROM records WHERE bucket='creative_runs' AND json_extract(data,'$.service_id')=? AND json_extract(data,'$.state') NOT IN ('completed','failed','cancelled') "
-            "AND (?=0 OR json_extract(data,'$.preparation_id') IS NULL OR json_extract(data,'$.upstream_id') IS NOT NULL) LIMIT 1",
+            "AND (?=0 OR json_extract(data,'$.preparation_id') IS NULL OR json_extract(data,'$.upstream_id') IS NOT NULL OR json_extract(data,'$.stage')='submitting') LIMIT 1",
             (identity, int(allow_waiting_preparations)),
         ).fetchone():
             raise ServiceBusy(
@@ -580,41 +580,54 @@ def lifecycle(job: Job):
 
 async def monitor():
     """Reconcile process and HTTP health only; never start models or change GPUs."""
+    health_failures: dict[str, int] = {}
     while True:
-        for record in db.all_records("creative_services"):
-            current = instance(record["id"])
-            if current.get("state") not in {"ready", "loading", "unavailable"}:
-                continue
-            try:
-                await asyncio.to_thread(check, record)
-            except (httpx.HTTPError, ValueError, OSError) as error:
-                if current["state"] in {"ready", "unavailable"}:
-                    # A delayed check must not overwrite a newer stop, edit,
-                    # deletion or successful health check from another worker.
-                    with db.connect() as conn:
-                        conn.execute("BEGIN IMMEDIATE")
-                        latest = conn.execute(
-                            "SELECT data FROM records WHERE bucket='creative_services' AND id=?",
-                            (record["id"],),
-                        ).fetchone()
-                        row = conn.execute(
-                            "SELECT data FROM records WHERE bucket='creative_instances' AND id=?",
-                            (record["id"],),
-                        ).fetchone()
-                        if (
-                            latest
-                            and row
-                            and json.loads(latest[0]) == record
-                            and json.loads(row[0]) == current
-                        ):
-                            current.update(
-                                state="unavailable",
-                                error=str(error) or "Creative service health check failed",
-                            )
-                            conn.execute(
-                                "UPDATE records SET data=?,updated=? WHERE bucket='creative_instances' AND id=?",
-                                (json.dumps(current), time.time(), record["id"]),
-                            )
+        try:
+            for record in db.all_records("creative_services"):
+                sid = record["id"]
+                current = instance(sid)
+                if current.get("state") not in {"ready", "loading", "unavailable"}:
+                    health_failures.pop(sid, None)
+                    continue
+                try:
+                    await asyncio.to_thread(check, record)
+                    health_failures.pop(sid, None)
+                except (httpx.HTTPError, ValueError, OSError) as error:
+                    if current["state"] in {"ready", "unavailable"}:
+                        fails = health_failures.get(sid, 0) + 1
+                        health_failures[sid] = fails
+                        if current["state"] == "ready" and fails < 3:
+                            continue
+                        # A delayed check must not overwrite a newer stop, edit,
+                        # deletion or successful health check from another worker.
+                        with db.connect() as conn:
+                            conn.execute("BEGIN IMMEDIATE")
+                            latest = conn.execute(
+                                "SELECT data FROM records WHERE bucket='creative_services' AND id=?",
+                                (sid,),
+                            ).fetchone()
+                            row = conn.execute(
+                                "SELECT data FROM records WHERE bucket='creative_instances' AND id=?",
+                                (sid,),
+                            ).fetchone()
+                            if (
+                                latest
+                                and row
+                                and json.loads(latest[0]) == record
+                                and json.loads(row[0]) == current
+                            ):
+                                current.update(
+                                    state="unavailable",
+                                    error=str(error) or "Creative service health check failed",
+                                )
+                                conn.execute(
+                                    "UPDATE records SET data=?,updated=? WHERE bucket='creative_instances' AND id=?",
+                                    (json.dumps(current), time.time(), sid),
+                                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
         await asyncio.sleep(10)
 
 
@@ -678,7 +691,12 @@ def _lifecycle(job: Job):
             job.update("releasing_model", detail="释放文本模型 / Unloading text model")
             with engine.text_maintenance(job):
                 for inst in overlapping_llms:
-                    engine.stop(job, instance_id=engine.instance_id_of(inst))
+                    iid = engine.instance_id_of(inst) or None
+                    prof_id = inst.get("profile_id")
+                    if iid or prof_id:
+                        engine.stop(job, instance_id=iid, profile_id=prof_id)
+                    else:
+                        engine.stop(job, stop_all=True)
         else:
             text = engine.private_state()
             if text.get("pid") and set(record["gpu_uuids"]).intersection(

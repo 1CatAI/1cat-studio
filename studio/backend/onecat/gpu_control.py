@@ -361,7 +361,8 @@ def execute(job: Job):
 def ensure_saved(uuids):
     policies = {u: db.get("gpu_policies", u) for u in uuids}
     values = {u: p["setting"] for u, p in policies.items() if p}
-    if not values and gpu_setup.helper_check().get("protocol", 0) < 2:
+    control = gpu_setup.helper_check()
+    if not values and (not control.get("available") or control.get("protocol", 0) < 2):
         return
     recover_pending()
     if not values:

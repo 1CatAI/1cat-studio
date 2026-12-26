@@ -514,22 +514,32 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
     }
     if (progress.error && (busy || sawRestart.current)) {
       setReconnecting(true);
+      let cancelled = false;
+      let inFlight = false;
       const timer = setInterval(async () => {
+        if (cancelled || inFlight) return;
+        inFlight = true;
         try {
           const res = await fetch("/api/health", { cache: "no-store" });
-          if (res.ok) {
+          if (res.ok && !cancelled) {
+            clearInterval(timer);
             setReconnecting(false);
             progress.refresh();
             const fresh = await api<Release>("/api/updates?force=true").catch(
               () => undefined,
             );
-            if (fresh) setChecked(fresh);
+            if (!cancelled && fresh) setChecked(fresh);
           }
         } catch {
           /* Service still restarting (~2s). */
+        } finally {
+          inFlight = false;
         }
       }, 1200);
-      return () => clearInterval(timer);
+      return () => {
+        cancelled = true;
+        clearInterval(timer);
+      };
     }
   }, [stage, busy, progress.error, progress.refresh]);
 

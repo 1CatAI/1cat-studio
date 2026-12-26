@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -172,6 +172,13 @@ export function CreativeModelPicker() {
     ? data?.video_runtimes || []
     : data?.runtimes || [];
 
+  const gpuInitializedRef = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      gpuInitializedRef.current = false;
+    }
+  }, [open]);
+
   useEffect(() => {
     if (!data) return;
     if (
@@ -180,7 +187,8 @@ export function CreativeModelPicker() {
     ) {
       setRuntimeId(availableRuntimes[0].id);
     }
-    if (gpuUuids.length === 0 && data.gpus.length >= 2) {
+    if (!gpuInitializedRef.current && gpuUuids.length === 0 && data.gpus.length >= 2) {
+      gpuInitializedRef.current = true;
       if (active?.gpu_uuids?.length) {
         setGpuUuids(active.gpu_uuids);
       } else {
@@ -243,6 +251,9 @@ export function CreativeModelPicker() {
         }),
       });
       const body = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        window.dispatchEvent(new CustomEvent("onecat:auth-expired"));
+      }
       if (res.status === 409 && body?.detail?.code === "confirm_switch_required") {
         setImpacts(body.detail.impacts || []);
         return;

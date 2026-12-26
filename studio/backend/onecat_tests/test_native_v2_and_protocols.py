@@ -1115,10 +1115,19 @@ def test_lora_adapter_proxy_routing_models_list_and_3000s_timeout(client, monkey
     real_async = httpx.AsyncClient
     monkeypatch.setattr(proxy.httpx, "AsyncClient", lambda *a, **kw: real_async(*a, transport=httpx.MockTransport(handler), **kw))
 
-    r_load = client.post(
+    # Dynamic LoRA load/unload must reject inference-scoped keys and require admin scope
+    r_forbidden = client.post(
         "/v1/load_lora_adapter",
         json={"lora_name": "math-v2", "lora_path": "/models/loras/math"},
         headers={"Authorization": f"Bearer {key}"},
+    )
+    assert r_forbidden.status_code == 403
+
+    admin_key = auth.issue("lora-admin", scope="admin")
+    r_load = client.post(
+        "/v1/load_lora_adapter",
+        json={"lora_name": "math-v2", "lora_path": "/models/loras/math"},
+        headers={"Authorization": f"Bearer {admin_key}"},
     )
     assert r_load.status_code == 200
     models_after = {m["id"] for m in client.get("/v1/models", headers={"Authorization": f"Bearer {key}"}).json()["data"]}
@@ -1126,10 +1135,17 @@ def test_lora_adapter_proxy_routing_models_list_and_3000s_timeout(client, monkey
     _, _, st2 = proxy.connection(model="math-v2")
     assert st2["instance_id"] == "inst-lora"
 
-    r_unload = client.post(
+    r_unload_forbidden = client.post(
         "/v1/unload_lora_adapter",
         json={"lora_name": "math-v2"},
         headers={"Authorization": f"Bearer {key}"},
+    )
+    assert r_unload_forbidden.status_code == 403
+
+    r_unload = client.post(
+        "/v1/unload_lora_adapter",
+        json={"lora_name": "math-v2"},
+        headers={"Authorization": f"Bearer {admin_key}"},
     )
     assert r_unload.status_code == 200
     models_final = {m["id"] for m in client.get("/v1/models", headers={"Authorization": f"Bearer {key}"}).json()["data"]}

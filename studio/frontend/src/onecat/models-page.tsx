@@ -1262,19 +1262,15 @@ export function ProfileEditor({
         </div>
         {isNativeV2 && (
           <div className="oc-form-grid">
-            <Field
+            <NumberField
               label={t("L2 主机内存 HiCache (GiB)", "L2 CPU RAM HiCache (GiB)")}
               hint={t("0 为关闭；>0 时将冷 KV 换出至锁页主机内存", "0 disables; >0 offloads cold KV blocks to pinned CPU RAM")}
-            >
-              <Input
-                type="number"
-                min={0}
-                max={512}
-                step={4}
-                value={String(p.hicache_gb ?? 0)}
-                onChange={(e) => set("hicache_gb", Math.max(0, Number(e.target.value) || 0))}
-              />
-            </Field>
+              value={p.hicache_gb ?? 0}
+              min={0}
+              max={512}
+              step={4}
+              onChange={(v) => set("hicache_gb", Math.max(0, v))}
+            />
             <Field
               label={t("默认贪婪采样 (--default-greedy)", "Default greedy (--default-greedy)")}
               hint={t("客户端未传采样参数时强制 temperature=0", "Force temperature=0 when clients omit sampling params")}
@@ -1321,23 +1317,15 @@ export function ProfileEditor({
                 </button>
               </Segments>
             </Field>
-            <Field
+            <NumberField
               label={t("单次请求超时（秒）", "Request timeout (s)")}
-              hint={t("1CatRT 默认 3000 秒，长上下文深度思考建议 ≥ 3000", "1CatRT default is 3000s; recommended ≥ 3000s for long thinking runs")}
-            >
-              <Input
-                type="number"
-                min={60}
-                max={86400}
-                step={60}
-                placeholder="3000"
-                value={p.request_timeout_s != null ? String(p.request_timeout_s) : ""}
-                onChange={(e) => {
-                  const val = e.target.value.trim();
-                  set("request_timeout_s", val ? Math.max(60, Number(val) || 3000) : null);
-                }}
-              />
-            </Field>
+              hint={t("1CatRT 默认 3000 秒，上限 7200 秒", "1CatRT default is 3000s, max 7200s")}
+              value={p.request_timeout_s ?? 3000}
+              min={10}
+              max={7200}
+              step={60}
+              onChange={(v) => set("request_timeout_s", Math.min(7200, Math.max(10, v)))}
+            />
           </div>
         )}
         <Field
@@ -1535,8 +1523,10 @@ export function ModelsPage() {
           ) : (
             <div className="oc-model-grid oc-support-grid">
               {filteredLocalModels.map((m) => {
-                const isRunning = engine?.state === "ready" && engine?.profile?.model_path === m.path;
-                const isStarting = engine?.state === "loading" && engine?.profile?.model_path === m.path;
+                const liveList = engine?.instances?.length ? engine.instances : engine ? [engine] : [];
+                const matchedInst = liveList.find((inst) => inst.profile?.model_path === m.path);
+                const isRunning = matchedInst?.state === "ready";
+                const isStarting = matchedInst?.state === "loading";
                 const hasValidatedRuntime = !!runtimes?.items.some((r) => r.validated);
                 const familyTag = localModelFamily(m);
                 const quantTag = localModelQuant(m);
@@ -1774,20 +1764,31 @@ export function ModelsPage() {
                       <p className="oc-status-good">{t("已选为开机加载预设", "Selected for boot loading")}</p>
                     )}
                   </div>
-                  <span
-                    className={
-                      engine?.profile_id === p.id
-                        ? "oc-status-good"
-                        : "oc-muted"
-                    }
-                  >
-                    {engine?.profile_id === p.id
-                      ? jobLabel(engine?.state || "", t)
-                      : t("未运行", "Stopped")}
-                  </span>
+                  {(() => {
+                    const liveList = engine?.instances?.length ? engine.instances : engine ? [engine] : [];
+                    const matched = liveList.find((inst) => inst.profile_id === p.id);
+                    const activeState = matched?.state || "";
+                    return (
+                      <span className={matched ? "oc-status-good" : "oc-muted"}>
+                        {matched ? jobLabel(activeState, t) : t("未运行", "Stopped")}
+                      </span>
+                    );
+                  })()}
                 </div>
-                {engine?.profile_id === p.id && engine?.profile && ["max_model_len", "dtype", "kv_cache_dtype", "tensor_parallel_size", "gpu_uuids", "runtime_id", "ple_offload", "speculative_config", "tool_calling", "vision_enabled", "extra_args"].some(key => JSON.stringify(p[key as keyof Profile]) !== JSON.stringify(engine?.profile?.[key as keyof Profile])) &&
-                  <p className="oc-profile-change">{t("重启模型后应用已保存的设置。", "Restart the model to apply the saved settings.")}</p>}
+                {(() => {
+                  const liveList = engine?.instances?.length ? engine.instances : engine ? [engine] : [];
+                  const matched = liveList.find((inst) => inst.profile_id === p.id);
+                  return (
+                    matched?.profile &&
+                    ["max_model_len", "dtype", "kv_cache_dtype", "tensor_parallel_size", "gpu_uuids", "runtime_id", "ple_offload", "speculative_config", "tool_calling", "vision_enabled", "extra_args"].some(
+                      (key) => JSON.stringify(p[key as keyof Profile]) !== JSON.stringify(matched.profile?.[key as keyof Profile]),
+                    ) && (
+                      <p className="oc-profile-change">
+                        {t("重启模型后应用已保存的设置。", "Restart the model to apply the saved settings.")}
+                      </p>
+                    )
+                  );
+                })()}
                 <div className="oc-actions oc-spaced">
                   <Action
                     disabled={!!engine?.maintenance}
@@ -1800,7 +1801,7 @@ export function ModelsPage() {
                     success={t("已提交启动任务", "Launch task created")}
                   >
                     <Play />
-                    {engine?.profile_id === p.id
+                    {(engine?.instances?.length ? engine.instances : engine ? [engine] : []).some((inst) => inst.profile_id === p.id && !["stopped", "failed"].includes(inst.state || "stopped"))
                       ? t("重新应用预设", "Apply profile")
                       : t("启动模型", "Start model")}
                   </Action>
@@ -1860,9 +1861,10 @@ export function ModelsPage() {
                   <Action
                     variant="ghost"
                     disabled={
-                      engine?.profile_id === p.id &&
-                      !["stopped", "failed"].includes(
-                        engine?.state || "stopped",
+                      (engine?.instances?.length ? engine.instances : engine ? [engine] : []).some(
+                        (inst) =>
+                          inst.profile_id === p.id &&
+                          !["stopped", "failed"].includes(inst.state || "stopped"),
                       )
                     }
                     run={() =>
@@ -1884,17 +1886,43 @@ export function ModelsPage() {
               accept=".json"
               onChange={async (e) => {
                 const file = e.target.files?.[0];
+                e.target.value = "";
                 if (file) {
                   try {
+                    const parsed = JSON.parse(await file.text());
+                    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                      throw new Error("invalid");
+                    }
+                    const base: Partial<Profile> = {
+                      name: "",
+                      model_path: "",
+                      runtime_id: "",
+                      served_model_name: "",
+                      dtype: "half",
+                      tensor_parallel_size: 1,
+                      gpu_uuids: [],
+                      kv_cache_dtype: "auto",
+                      attention_backend: "auto",
+                      max_model_len: 32768,
+                      max_num_batched_tokens: 4096,
+                      max_num_seqs: 4,
+                      gpu_memory_utilization: 0.85,
+                      enable_prefix_caching: true,
+                      enforce_eager: false,
+                      extra_args: [],
+                    };
                     setEditor({
                       profile: {
-                        ...JSON.parse(await file.text()),
+                        ...base,
+                        ...parsed,
+                        gpu_uuids: Array.isArray(parsed.gpu_uuids) ? parsed.gpu_uuids : [],
+                        extra_args: Array.isArray(parsed.extra_args) ? parsed.extra_args : [],
                         id: undefined,
                       },
                     });
                   } catch {
                     setCommand(
-                      t("文件不是有效的 JSON。", "Invalid JSON file."),
+                      t("文件不是有效的预设 JSON 对象。", "Invalid profile JSON object."),
                     );
                   }
                 }

@@ -543,7 +543,7 @@ def status() -> dict:
         ):
             accel = None
             try:
-                with httpx.Client(timeout=0.6) as client:
+                with httpx.Client(timeout=0.6, trust_env=False) as client:
                     accel = read_acceleration(cur, client)
             except Exception:
                 accel = None
@@ -595,7 +595,7 @@ def status() -> dict:
     ):
         accel = None
         try:
-            with httpx.Client(timeout=0.6) as client:
+            with httpx.Client(timeout=0.6, trust_env=False) as client:
                 accel = read_acceleration(data, client)
         except Exception:
             accel = None
@@ -1860,40 +1860,49 @@ def _stop_single(job: Job, data: dict, force: bool = False):
             else:
                 raise RuntimeError(stderr_bytes.decode(errors="replace"))
     elif data.get("pid") and not data.get("systemd_unit"):
-        pgid = int(data["pid"])
-        main_alive = same_process(pgid, data.get("process_created"))
+        pid = int(data["pid"])
+        main_alive = same_process(pid, data.get("process_created"))
+        is_pg_leader = False
         if main_alive:
+            with contextlib.suppress(OSError):
+                is_pg_leader = os.getpgid(pid) == pid
             job.update("stopping", ignore_cancel=True)
             with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(pgid, signal.SIGINT)
+                if is_pg_leader:
+                    os.killpg(pid, signal.SIGINT)
+                else:
+                    os.kill(pid, signal.SIGINT)
             deadline = time.monotonic() + (15 if force else 90)
-            while same_process(pgid, data.get("process_created")):
+            while same_process(pid, data.get("process_created")):
                 # Once teardown begins it must complete even when the UI cancels.
                 if time.monotonic() > deadline:
                     with contextlib.suppress(ProcessLookupError, PermissionError):
-                        os.killpg(pgid, signal.SIGKILL)
+                        if is_pg_leader:
+                            os.killpg(pid, signal.SIGKILL)
+                        else:
+                            os.kill(pid, signal.SIGKILL)
                     break
                 time.sleep(0.3)
-        # Reap any orphaned child workers (e.g. PleOffloadWorker / resource_tracker)
-        # still alive in the launched session's process group after APIServer exits.
-        if data.get("supervisor") == "process_group" or main_alive:
+        # Only reap orphaned children in the process group if our launched process
+        # was actually the session/process-group leader (never signal a recycled PGID).
+        if main_alive and is_pg_leader:
             try:
-                os.killpg(pgid, 0)
+                os.killpg(pid, 0)
             except (ProcessLookupError, PermissionError):
                 pass
             else:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(pgid, signal.SIGTERM)
+                    os.killpg(pid, signal.SIGTERM)
                 reap_deadline = time.monotonic() + 5
                 while time.monotonic() < reap_deadline:
                     try:
-                        os.killpg(pgid, 0)
+                        os.killpg(pid, 0)
                     except (ProcessLookupError, PermissionError):
                         break
                     time.sleep(0.25)
                 else:
                     with contextlib.suppress(ProcessLookupError, PermissionError):
-                        os.killpg(pgid, signal.SIGKILL)
+                        os.killpg(pid, signal.SIGKILL)
     if iid:
         db.delete("engine_instances", iid)
     active = db.get("engine", "active")

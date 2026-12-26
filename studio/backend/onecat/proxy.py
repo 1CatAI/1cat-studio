@@ -9,6 +9,7 @@ import time
 
 import httpx
 from fastapi import HTTPException, Request
+from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse, StreamingResponse
 
 from . import db, engine, telemetry
@@ -222,6 +223,7 @@ def begin(
         task_id=context.get("task_id"),
         capacity=int(state.get("profile", {}).get("max_num_seqs") or DEFAULT_MAX_NUM_SEQS),
         passthrough=passthrough,
+        instance_key=str(iid or expected_port),
     )
     return id, now
 
@@ -597,24 +599,51 @@ async def _forward(request: Request, endpoint: str, source: str):
             raise
         raise HTTPException(502, "The inference service could not be reached") from error
     if upstream.status_code >= 400 or not stream:
+        recorded_non_stream = False
         try:
             content = await upstream.aread()
             try:
                 data = json.loads(content)
             except ValueError:
                 data = {"error": {"message": content.decode(errors="replace")[:1500]}}
-            record(upstream.status_code, data.get("usage", {}), data.get("error"))
+            if not isinstance(data, dict):
+                data = {"error": {"message": str(data)[:1500]}}
+            record(upstream.status_code, data.get("usage") if isinstance(data.get("usage"), dict) else {}, data.get("error"))
+            recorded_non_stream = True
             return JSONResponse(
                 data, status_code=upstream.status_code, headers={"X-Request-ID": id}
             )
-        except (httpx.HTTPError, asyncio.CancelledError) as error:
-            record(499 if isinstance(error, asyncio.CancelledError) else 502, {}, error)
+        except asyncio.CancelledError as error:
+            if not recorded_non_stream:
+                record(499, {}, error)
+            raise
+        except httpx.HTTPError as error:
+            if not recorded_non_stream:
+                record(502, {}, error)
+            raise HTTPException(502, "The inference service could not be reached") from error
+        except Exception as error:
+            if not recorded_non_stream:
+                record(502, {}, error)
             raise
         finally:
             await upstream.aclose()
             await client.aclose()
 
+    stream_finalized = False
+
+    async def ensure_stream_finalized():
+        nonlocal stream_finalized
+        if stream_finalized:
+            return
+        stream_finalized = True
+        try:
+            record(499, {}, None)
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
     async def events():
+        nonlocal stream_finalized
         release = track_agent(agent_context)
         usage, status, error = {}, 200, None
         done = False
@@ -690,6 +719,7 @@ async def _forward(request: Request, endpoint: str, source: str):
             status, error = 502, str(exc)
             yield b'data: {"error":{"message":"Inference stream disconnected (upstream error)","type":"server_error","code":"engine_disconnected"}}\n\n'
         finally:
+            stream_finalized = True
             result = record(status, usage, error)
             await upstream.aclose()
             await client.aclose()
@@ -703,6 +733,7 @@ async def _forward(request: Request, endpoint: str, source: str):
     return StreamingResponse(
         events(),
         media_type="text/event-stream",
+        background=BackgroundTask(ensure_stream_finalized),
         headers={
             "X-Request-ID": id,
             "Cache-Control": "no-cache",
@@ -970,23 +1001,57 @@ async def forward_passthrough(request: Request, endpoint: str, source: str = "ap
         raise HTTPException(502, "The inference service could not be reached") from error
 
     if upstream.status_code >= 400 or not stream:
+        recorded_pt = False
         try:
             content = await upstream.aread()
             try:
                 data = json.loads(content)
             except ValueError:
                 data = {"error": {"message": content.decode(errors="replace")[:1500]}}
-            record_simple(upstream.status_code, data.get("usage", {}), None, data.get("error"))
+            if not isinstance(data, dict):
+                data = {"error": {"message": str(data)[:1500]}}
+            record_simple(
+                upstream.status_code,
+                data.get("usage") if isinstance(data.get("usage"), dict) else {},
+                None,
+                data.get("error"),
+            )
+            recorded_pt = True
             return JSONResponse(data, status_code=upstream.status_code, headers={"X-Request-ID": id})
-        except (httpx.HTTPError, asyncio.CancelledError) as error:
-            record_simple(499 if isinstance(error, asyncio.CancelledError) else 502, {}, None, error)
+        except asyncio.CancelledError as error:
+            if not recorded_pt:
+                record_simple(499, {}, None, error)
+            raise
+        except httpx.HTTPError as error:
+            if not recorded_pt:
+                record_simple(502, {}, None, error)
+            raise HTTPException(502, "The inference service could not be reached") from error
+        except Exception as error:
+            if not recorded_pt:
+                record_simple(502, {}, None, error)
             raise
         finally:
             decode_aggregator.finish(id)
             await upstream.aclose()
             await client.aclose()
 
+    pt_finalized = False
+
+    async def ensure_pt_finalized():
+        nonlocal pt_finalized
+        if pt_finalized:
+            return
+        pt_finalized = True
+        try:
+            record_simple(499, {}, None, None)
+        finally:
+            decode_aggregator.finish(id)
+            await upstream.aclose()
+            await client.aclose()
+
     async def passthrough_events():
+        nonlocal pt_finalized
+        release = track_agent(agent_context)
         usage: dict = {}
         first_at: float | None = None
         last_at: float | None = None
@@ -1035,7 +1100,18 @@ async def forward_passthrough(request: Request, endpoint: str, source: str = "ap
             raise
         except httpx.HTTPError as exc:
             status_code, err = 502, str(exc)
+            err_payload = json.dumps(
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "api_error",
+                        "message": "Inference stream disconnected (upstream error)",
+                    },
+                }
+            )
+            yield f"event: error\ndata: {err_payload}\n\n".encode()
         finally:
+            pt_finalized = True
             try:
                 record_simple(
                     status_code,
@@ -1049,10 +1125,12 @@ async def forward_passthrough(request: Request, endpoint: str, source: str = "ap
                 decode_aggregator.finish(id)
                 await upstream.aclose()
                 await client.aclose()
+                release()
 
     return StreamingResponse(
         passthrough_events(),
         media_type="text/event-stream",
+        background=BackgroundTask(ensure_pt_finalized),
         headers={
             "X-Request-ID": id,
             "Cache-Control": "no-cache",

@@ -223,8 +223,14 @@ class Intent(Strict):
             raise ValueError("Choose an output size supported by this native model")
         if not self.prompt.strip():
             raise ValueError("Write a prompt before generating")
-        if model["kind"] == "video" and self.num_frames not in model["frames"]:
-            raise ValueError("Choose a supported video duration")
+        if model["kind"] == "video":
+            if is_native_vid:
+                if self.num_frames not in model["frames"] and not (
+                    5 <= self.num_frames <= 363 and (self.num_frames - 5) % 17 == 0
+                ):
+                    raise ValueError("Choose a supported video duration")
+            elif self.num_frames not in model["frames"]:
+                raise ValueError("Choose a supported video duration")
         if model["kind"] == "image" and self.references:
             raise ValueError("Native image generation currently supports text to image only")
         roles = [r.role for r in self.references]

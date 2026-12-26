@@ -53,7 +53,7 @@ class NewTask(StrictModel):
     operation: Literal["turn", "review", "compact", "skills"] = "turn"
     permission: Literal["danger-full-access", "workspace-write", "read-only"] = "danger-full-access"
     thinking: bool | None = None
-    thinking_effort: Literal["low", "medium", "high", "xhigh"] | None = None
+    thinking_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     mode: Literal["default", "plan"] = "default"
     engine: Literal["dsh", "codex", "pi"] = "dsh"
     collaboration: Literal["single", "auto", "swarm"] = "single"
@@ -69,7 +69,7 @@ class ContinueTask(StrictModel):
     operation: Literal["turn", "review", "compact", "skills"] = "turn"
     permission: Literal["danger-full-access", "workspace-write", "read-only"] | None = None
     thinking: bool | None = None
-    thinking_effort: Literal["low", "medium", "high", "xhigh"] | None = None
+    thinking_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     mode: Literal["default", "plan"] | None = None
     engine: Literal["dsh", "codex", "pi"] | None = None
     collaboration: Literal["single", "auto", "swarm"] | None = None

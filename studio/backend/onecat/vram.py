@@ -580,6 +580,12 @@ def _studio_owned_pids(gpu_uuids: list[str] | set[str] | None = None) -> set[int
         owned.update(engine.owned_pids(gpu_uuids=gpu_uuids))
     except Exception:
         pass
+    try:
+        from .creative import services as creative_services
+
+        owned.update(creative_services.owned_pids())
+    except Exception:
+        pass
     raw_attach = os.environ.get("ONECAT_STUDIO_ATTACH_PID", "").strip()
     if raw_attach.isdigit():
         pid = int(raw_attach)
@@ -691,8 +697,9 @@ def estimate_vram(
     if not spec.get("weight_bytes") and model_path:
         resolved = str(Path(model_path).expanduser().resolve())
         rec = next((m for m in db.all_records("models") if m.get("path") == resolved), None)
-        if rec and rec.get("size_bytes"):
-            spec = {**spec, "weight_bytes": int(rec["size_bytes"])}
+        rec_size = (rec.get("bytes") or rec.get("size_bytes")) if rec else None
+        if rec_size:
+            spec = {**spec, "weight_bytes": int(rec_size)}
 
     raw_weight_bytes = int(spec.get("weight_bytes") or 0)
     offloaded_weight_bytes = int(spec.get("offloaded_weight_bytes") or 0)
@@ -716,7 +723,7 @@ def estimate_vram(
         weights_per_gpu_gb += 0.90
 
     spec_method = str((speculative_config or {}).get("method") or "").lower()
-    if spec_method == "dflash":
+    if spec_method in {"dflash", "dflash2"}:
         inferred_draft_repo = draft_repo_id
         if not inferred_draft_repo and spec.get("model_type") in {"qwen4_moe", "qwen4_moe_text"}:
             inferred_draft_repo = "RadixArk/Qwen4-35B-A3B-DFlash2"
@@ -767,7 +774,7 @@ def estimate_vram(
         main_kv = spec["full_attn_layers"] * (2 * spec["head_dim"] * kv_elem + 136)
         mtp_kv = 2 * spec["head_dim"] * 2 + 136 if spec_method == "mtp" else 0
         kv_bytes_per_tok_gpu = (main_kv + mtp_kv) / tp
-    if spec_method == "dflash":
+    if spec_method in {"dflash", "dflash2"}:
         draft_heads = max(1, 8 // tp) if muse else 1
         kv_bytes_per_tok_gpu += 5 * 2 * draft_heads * 128 * 2.0
 

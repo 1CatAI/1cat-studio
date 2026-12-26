@@ -200,6 +200,11 @@ function useAgentTask(id?: string) {
       void api<AgentTask>(`/api/agent/tasks/${id}`, { signal: controller.signal })
         .then((current) => {
           if (controller.signal.aborted || generation !== observed) return;
+          if (frame) {
+            cancelAnimationFrame(frame);
+            frame = 0;
+          }
+          queuedUpdates = [];
           setTask(current);
           if (!activeAgent(current.state) && current.settled !== false) {
             events.close();
@@ -575,15 +580,23 @@ export function AgentPage() {
   useEffect(() => {
     setInfoPanel(null);
     setNotice("");
-  }, [taskId]);
+    setOptimistic(null);
+  }, [taskId, projectId]);
 
-  // Clear optimistic placeholder once real task items arrive containing our prompt
+  // Clear optimistic placeholder once real task items arrive or task settles/finishes.
   useEffect(() => {
-    if (!optimistic) return;
-    if (task && task.items.some((it) => it.type === "userMessage" && it.text === optimistic.prompt)) {
+    if (!optimistic || !task) return;
+    if (
+      task.items.some(
+        (it) =>
+          (it.type === "userMessage" || it.type === "commandMessage") &&
+          (it.text === optimistic.prompt || (it.text || "").includes(optimistic.prompt)),
+      ) ||
+      (!activeAgent(task.state) && task.settled !== false)
+    ) {
       setOptimistic(null);
     }
-  }, [task?.items, optimistic]);
+  }, [task?.items, task?.state, task?.settled, optimistic]);
 
   function chooseCommand(name: string) {
     setDraft(`/${name} `);

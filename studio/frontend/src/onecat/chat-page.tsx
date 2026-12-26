@@ -128,7 +128,9 @@ export function ChatPage() {
   const { data: runs } = useQuery<{ items: ChatRun[] }>("/api/chat/runs", 8000);
   const [activeRun, setActiveRun] = useState<ChatRun>();
   const [reconnecting, setReconnecting] = useState(false);
-  const hasLiveRuns = !!activeRun || (runs?.items || []).some((r) => r.state === "running");
+  const hasLiveRuns =
+    activeRun?.state === "running" ||
+    (runs?.items || []).some((r) => r.state === "running");
   useQuery<{ items: ChatRun[] }>(hasLiveRuns ? "/api/chat/runs" : null, 1500);
   const { data: engine, error: engineError } = useQuery<Engine>("/api/inference/status", 3000);
   const [selectedAlias, setSelectedAlias] = useSelectedModelAlias();
@@ -290,7 +292,7 @@ export function ChatPage() {
     activeRun, runs?.items.find(run => run.thread_id === threadId),
     loaded?.thread.id === threadId ? loaded?.generation : undefined);
   useEffect(() => {
-    if (!threadId || !trackedRun || awaitingCommit) return;
+    if (!threadId || !trackedRun || trackedRun.state !== "running" || awaitingCommit) return;
     const observer = new AbortController();
     runObserver.current = observer;
     running.current = trackedRun.state === "running";
@@ -368,8 +370,8 @@ export function ChatPage() {
   }, [busy, awaitingCommit]);
   const [manageOpen, setManageOpen] = useState(false);
   const [newTitle, setNewTitle] = useState("");
-  const messageActions = useRef({ messages, generate });
-  messageActions.current = { messages, generate };
+  const messageActions = useRef({ messages, generate, setMaxTokens });
+  messageActions.current = { messages, generate, setMaxTokens };
   const openPreview = useCallback(
     (messageId: string, index: number) => setPreview({ messageId, index }),
     [],
@@ -380,7 +382,7 @@ export function ChatPage() {
   );
   const regenerateMessage = useCallback((index: number, automatic = false) => {
     const current = messageActions.current;
-    if (automatic) setMaxTokens(null);
+    if (automatic) current.setMaxTokens(null);
     void current.generate(
       current.messages.slice(0, index),
       undefined,
@@ -1229,9 +1231,9 @@ function Timing({
   );
   useEffect(() => {
     if (!data?.metrics?.pending) return;
-    const timer = setTimeout(refresh, 1000);
-    return () => clearTimeout(timer);
-  }, [data, refresh]);
+    const timer = setInterval(refresh, 1000);
+    return () => clearInterval(timer);
+  }, [data?.metrics?.pending, refresh]);
   if (streaming)
     return (
       <span

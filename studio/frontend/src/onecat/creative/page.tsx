@@ -107,7 +107,7 @@ function restoreDraft(raw: unknown, kind: Kind): Draft {
     prompt: typeof value.prompt === "string" ? value.prompt : "",
     width: number(value.width, fallback.width),
     height: number(value.height, fallback.height),
-    num_frames: number(value.num_frames, 107),
+    num_frames: number(value.num_frames, fallback.num_frames),
     seed: number(value.seed, 42),
     min_generation_area: number(value.min_generation_area, 4194304),
     ref_image_size: value.ref_image_size === "max" ? "max" : "match",
@@ -241,69 +241,79 @@ export default function CreativePage() {
     return () => window.removeEventListener(CREATIVE_MODEL_EVENT, onHeaderSelect);
   }, [setKind, setImageDraft, setVideoDraft, catalog]);
 
-  // Auto-sync the composer form with the active loaded native 1CatRT model, and migrate
-  // stale localStorage drafts from legacy vLLM recipes (e.g. old "h3" / "h3-fasth3") onto
-  // the native 1CatRT model so the form never asks to re-download 90+ GB legacy weights.
+  // Auto-sync the composer form only when the active native model transitions or on first catalog
+  // migration of stale legacy vLLM drafts, so manual dropdown switches are never snapped back.
+  const syncedNativeVidRef = useRef<string | null>(null);
+  const migratedLegacyVidRef = useRef(false);
   useEffect(() => {
     if (!catalog?.models?.length) return;
     const nativeVid = catalog.models.find((m) => m.id === "h3-video-int8" && m.runtime_available);
+    if (!nativeVid) return;
     const activeVidRunning =
       activeNativeVideo &&
       activeNativeVideo.checkpoint === "h3-video-int8" &&
       ["ready", "loading"].includes(activeNativeVideo.instance?.state || "");
-    const curVid = restoreDraft(videoDraft, "video");
-    const curVidModel = catalog.models.find((m) => m.id === curVid.model);
-    const isLegacyVid = ["h3", "h3-turbo8", "h3-int8-20step", "h3-fasth3"].includes(curVid.model);
-    if (
-      nativeVid &&
-      curVid.model !== "h3-video-int8" &&
-      (activeVidRunning || (isLegacyVid && (curVidModel?.download_bytes ?? 1) > 0))
-    ) {
+    const activeKey = activeVidRunning ? `${activeNativeVideo.id}:${activeNativeVideo.checkpoint}` : null;
+    const transitionSync = Boolean(activeKey && syncedNativeVidRef.current !== activeKey);
+    if (!activeKey) syncedNativeVidRef.current = null;
+
+    setVideoDraft((prev) => {
+      const curVid = restoreDraft(prev, "video");
+      const curVidModel = catalog.models.find((m) => m.id === curVid.model);
+      const isLegacyVid = ["h3", "h3-turbo8", "h3-int8-20step", "h3-fasth3"].includes(curVid.model);
+      const legacyMigrate = !migratedLegacyVidRef.current && isLegacyVid && (curVidModel?.download_bytes ?? 1) > 0;
+      if (transitionSync) syncedNativeVidRef.current = activeKey;
+      if (!migratedLegacyVidRef.current) migratedLegacyVidRef.current = true;
+      if (curVid.model === "h3-video-int8" || (!transitionSync && !legacyMigrate)) return prev;
       const sizes = nativeVid.sizes || [];
       const size = sizes.some(([w, h]) => w === curVid.width && h === curVid.height)
         ? [curVid.width, curVid.height]
         : sizeForRatio(sizes, [curVid.width, curVid.height], aspectRatio(curVid.width, curVid.height)) || sizes[0];
-      setVideoDraft({
+      return {
         ...curVid,
         model: "h3-video-int8",
         fast: false,
         ...(size ? { width: size[0], height: size[1] } : {}),
         num_frames: nearestFrame(nativeVid.frames, curVid.num_frames),
         references: curVid.references.map((r) => ({ ...r, role: "reference" as const })),
-      });
-    }
-  }, [catalog, activeNativeVideo?.checkpoint, activeNativeVideo?.instance?.state, videoDraft, setVideoDraft]);
+      };
+    });
+  }, [catalog, activeNativeVideo?.id, activeNativeVideo?.checkpoint, activeNativeVideo?.instance?.state, setVideoDraft]);
 
+  const syncedNativeImgRef = useRef<string | null>(null);
+  const migratedLegacyImgRef = useRef(false);
   useEffect(() => {
     if (!catalog?.models?.length) return;
     const activeImgRunning =
       activeNativeImage &&
       activeNativeImage.checkpoint?.startsWith("h3-image-") &&
       ["ready", "loading"].includes(activeNativeImage.instance?.state || "");
-    const curImg = restoreDraft(imageDraft, "image");
-    const curImgModel = catalog.models.find((m) => m.id === curImg.model);
-    const nativeImg = catalog.models.find(
-      (m) =>
-        m.id === (activeImgRunning ? activeNativeImage.checkpoint : "h3-image-int8") &&
-        m.runtime_available,
-    );
-    const isLegacyImg = ["z-image", "z-image-turbo"].includes(curImg.model);
-    if (
-      nativeImg &&
-      curImg.model !== nativeImg.id &&
-      (activeImgRunning || (isLegacyImg && (curImgModel?.download_bytes ?? 1) > 0))
-    ) {
+    const activeKey = activeImgRunning ? `${activeNativeImage.id}:${activeNativeImage.checkpoint}` : null;
+    const transitionSync = Boolean(activeKey && syncedNativeImgRef.current !== activeKey);
+    if (!activeKey) syncedNativeImgRef.current = null;
+    const targetId = activeImgRunning ? activeNativeImage.checkpoint! : "h3-image-int8";
+    const nativeImg = catalog.models.find((m) => m.id === targetId && m.runtime_available);
+    if (!nativeImg) return;
+
+    setImageDraft((prev) => {
+      const curImg = restoreDraft(prev, "image");
+      const curImgModel = catalog.models.find((m) => m.id === curImg.model);
+      const isLegacyImg = ["z-image", "z-image-turbo"].includes(curImg.model);
+      const legacyMigrate = !migratedLegacyImgRef.current && isLegacyImg && (curImgModel?.download_bytes ?? 1) > 0;
+      if (transitionSync) syncedNativeImgRef.current = activeKey;
+      if (!migratedLegacyImgRef.current) migratedLegacyImgRef.current = true;
+      if (curImg.model === nativeImg.id || (!transitionSync && !legacyMigrate)) return prev;
       const sizes = nativeImg.sizes || [];
       const size = sizes.some(([w, h]) => w === curImg.width && h === curImg.height)
         ? [curImg.width, curImg.height]
         : sizeForRatio(sizes, [curImg.width, curImg.height], aspectRatio(curImg.width, curImg.height)) || sizes[0];
-      setImageDraft({
+      return {
         ...curImg,
         model: nativeImg.id,
         ...(size ? { width: size[0], height: size[1] } : {}),
-      });
-    }
-  }, [catalog, activeNativeImage?.checkpoint, activeNativeImage?.instance?.state, imageDraft, setImageDraft]);
+      };
+    });
+  }, [catalog, activeNativeImage?.id, activeNativeImage?.checkpoint, activeNativeImage?.instance?.state, setImageDraft]);
   const hasAnyActiveRun =
     hasActiveHistory ||
     submitted.some((r) => !terminal(r.state)) ||
