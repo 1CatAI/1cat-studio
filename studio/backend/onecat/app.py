@@ -249,6 +249,9 @@ async def lifespan(app: FastAPI):
         conn.execute(
             "UPDATE requests SET metrics=json_set(metrics, '$.pending', json('false')) WHERE metrics IS NOT NULL"
         )
+    from . import ssh_assist
+
+    await asyncio.to_thread(ssh_assist.reconcile_on_startup)
     from .adopt import attach_from_env
 
     await asyncio.to_thread(attach_from_env)
@@ -261,6 +264,8 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(ssh_assist.stop)
         monitor.cancel()
         sampler.cancel()
         diag_monitor.cancel()

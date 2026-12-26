@@ -87,7 +87,20 @@ def _detect_quantization(folder: Path, config: dict) -> str:
                         return "fp8"
                 except (OSError, ValueError):
                     pass
-            raw_groups = json.dumps(quant.get("config_groups") or {}).lower()
+            groups = quant.get("config_groups")
+            if isinstance(groups, dict):
+                for group in groups.values():
+                    if not isinstance(group, dict):
+                        continue
+                    weights = group.get("weights")
+                    if not isinstance(weights, dict):
+                        continue
+                    num_bits = weights.get("num_bits")
+                    w_type = str(weights.get("type") or "").strip().lower()
+                    scale_dtype = str(weights.get("scale_dtype") or "").strip().lower()
+                    if num_bits == 4 and w_type == "float" and "float8_e4m3" in scale_dtype:
+                        return "nvfp4"
+            raw_groups = json.dumps(groups or {}).lower()
             name_low = folder.name.lower()
             if "nvfp4" in raw_groups or "nvfp4" in name_low:
                 return "nvfp4"

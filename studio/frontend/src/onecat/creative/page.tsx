@@ -180,6 +180,8 @@ export default function CreativePage() {
     [uploading, setUploading] = useState(false);
   const [detail, setDetail] = useState<Run | null>(null);
   const [tracked, setTracked] = useState<Record<string, Run>>({});
+  const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
+  const [dismissedIds, setDismissedIds] = useState<Record<string, boolean>>({});
   const [now, setNow] = useState(Date.now() / 1000);
   const lock = useRef(false),
     promptRef = useRef<HTMLTextAreaElement>(null),
@@ -356,7 +358,9 @@ export default function CreativePage() {
         ...(history?.items || []),
       ].map((r) => [r.id, r]),
     ).values(),
-  ].sort((a, b) => b.created_at - a.created_at);
+  ]
+    .filter((r) => !dismissedIds[r.id])
+    .sort((a, b) => b.created_at - a.created_at);
   const firstPage = new Set(history?.items.map((r) => r.id));
   const activeOutsidePage = records
     .filter((r) => !terminal(r.state) && !firstPage.has(r.id))
@@ -442,6 +446,10 @@ export default function CreativePage() {
     }
   }
   async function dismissRun(runId: string) {
+    if (deletingIds[runId] || dismissedIds[runId]) return;
+    setDeletingIds((prev) => ({ ...prev, [runId]: true }));
+    setDismissedIds((prev) => ({ ...prev, [runId]: true }));
+    setDetail((cur) => (cur?.id === runId ? null : cur));
     try {
       await api(`/api/creative/runs/${runId}`, { method: "DELETE" });
       if (!alive.current) return;
@@ -453,10 +461,24 @@ export default function CreativePage() {
         delete next[runId];
         return next;
       });
-      setDetail((cur) => (cur?.id === runId ? null : cur));
       refresh();
     } catch (e) {
-      if (alive.current) setError((e as Error).message);
+      if (alive.current) {
+        setDismissedIds((prev) => {
+          const next = { ...prev };
+          delete next[runId];
+          return next;
+        });
+        setError((e as Error).message);
+      }
+    } finally {
+      if (alive.current) {
+        setDeletingIds((prev) => {
+          const next = { ...prev };
+          delete next[runId];
+          return next;
+        });
+      }
     }
   }
   async function confirm() {
@@ -537,14 +559,17 @@ export default function CreativePage() {
         { first: 0, last: 1, reference: 2 }[b.role],
     );
     const value: Draft = saved
-      ? {
-          ...saved,
-          references: (run.reference_assets || []).map((asset, i) => ({
-            asset_id: asset.id,
-            asset,
-            role: ordered[i]?.role || "reference",
-          })),
-        }
+      ? restoreDraft(
+          {
+            ...saved,
+            references: (run.reference_assets || []).map((asset, i) => ({
+              asset_id: asset.id,
+              asset,
+              role: ordered[i]?.role || "reference",
+            })),
+          },
+          targetKind,
+        )
       : restoreDraft({ ...initial(targetKind), ...run.parameters, model: run.model_id || initial(targetKind).model, prompt: run.prompt }, targetKind);
     if (vary) value.seed = newSeed();
     (targetKind === "video" ? setVideoDraft : setImageDraft)(value);
@@ -1010,6 +1035,7 @@ export default function CreativePage() {
               {terminal(run.state) && (
                 <button
                   type="button"
+                  disabled={!!deletingIds[run.id]}
                   className={`oc-generation-card-dismiss${run.state === "failed" || run.state === "cancelled" ? " always-visible" : ""}`}
                   aria-label={t("删除此记录", "Remove this item")}
                   title={t("删除此记录", "Remove this item")}

@@ -149,33 +149,44 @@ function layoutNodes(gpus: NVLinkGpu[], hasSwitch: boolean): {
   switchPos?: NodePos;
   width: number;
   height: number;
+  cardW: number;
+  cardH: number;
 } {
-  const width = 620;
-  const height = 340;
-  const nodes: Record<number, NodePos> = {};
   const count = gpus.length;
+  const dense = count > 4;
+  const cardW = dense ? 136 : 156;
+  const cardH = dense ? 68 : 76;
+  const width = dense ? 780 : 620;
+  const height = dense ? (hasSwitch ? 370 : 460) : 340;
+  const nodes: Record<number, NodePos> = {};
 
   if (hasSwitch) {
     const switchPos = { x: width / 2, y: height / 2 };
     const topCount = Math.ceil(count / 2);
     const botCount = count - topCount;
-    gpus.forEach((g, i) => {
-      if (i < topCount) {
-        const step = width / (topCount + 1);
-        nodes[g.index] = { x: step * (i + 1), y: 56 };
-      } else {
-        const j = i - topCount;
-        const step = width / (botCount + 1);
-        nodes[g.index] = { x: step * (j + 1), y: height - 56 };
+    const marginX = cardW / 2 + 24;
+    const placeRow = (rowCount: number, y: number, startIdx: number) => {
+      if (rowCount === 1) {
+        nodes[gpus[startIdx].index] = { x: width / 2, y };
+        return;
       }
-    });
-    return { nodes, switchPos, width, height };
+      const span = width - marginX * 2;
+      for (let j = 0; j < rowCount; j++) {
+        nodes[gpus[startIdx + j].index] = {
+          x: marginX + (span * j) / (rowCount - 1),
+          y,
+        };
+      }
+    };
+    placeRow(topCount, cardH / 2 + 20, 0);
+    if (botCount > 0) placeRow(botCount, height - cardH / 2 - 20, topCount);
+    return { nodes, switchPos, width, height, cardW, cardH };
   }
 
   if (count === 2) {
     nodes[gpus[0].index] = { x: 140, y: height / 2 };
     nodes[gpus[1].index] = { x: width - 140, y: height / 2 };
-    return { nodes, width, height };
+    return { nodes, width, height, cardW, cardH };
   }
 
   if (count === 4) {
@@ -183,13 +194,13 @@ function layoutNodes(gpus: NVLinkGpu[], hasSwitch: boolean): {
     nodes[gpus[1].index] = { x: width - 122, y: 68 };
     nodes[gpus[2].index] = { x: 122, y: height - 68 };
     nodes[gpus[3].index] = { x: width - 122, y: height - 68 };
-    return { nodes, width, height };
+    return { nodes, width, height, cardW, cardH };
   }
 
   const cx = width / 2;
   const cy = height / 2;
-  const rx = Math.min(220, width * 0.36);
-  const ry = Math.min(120, height * 0.36);
+  const rx = width / 2 - cardW / 2 - 24;
+  const ry = height / 2 - cardH / 2 - 24;
   gpus.forEach((g, i) => {
     const angle = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(1, count);
     nodes[g.index] = {
@@ -197,7 +208,7 @@ function layoutNodes(gpus: NVLinkGpu[], hasSwitch: boolean): {
       y: cy + ry * Math.sin(angle),
     };
   });
-  return { nodes, width, height };
+  return { nodes, width, height, cardW, cardH };
 }
 
 function heatStroke(gbps: number, utilPct: number, dir: "tx" | "rx"): string {
@@ -208,17 +219,22 @@ function heatStroke(gbps: number, utilPct: number, dir: "tx" | "rx"): string {
   return dir === "tx" ? "#38bdf8" : "#ff6b42";
 }
 
+// Quantize photon durations into clean tiers so SMIL <animateMotion> stays silky-smooth
+// instead of resetting every 1s tick on minor decimal jitter.
 function pulseDuration(gbps: number): number {
   if (gbps < 0.002) return 3.6;
-  const scaled = 1.95 / (1 + Math.log10(1 + gbps * 3.5));
-  return Math.max(0.32, Math.min(1.85, Number(scaled.toFixed(2))));
+  if (gbps >= 25) return 0.45;
+  if (gbps >= 10) return 0.65;
+  if (gbps >= 3) return 0.95;
+  if (gbps >= 0.5) return 1.35;
+  return 1.85;
 }
 
-function photonCount(gbps: number): number {
+function photonCount(gbps: number, dense: boolean): number {
   if (gbps < 0.002) return 1;
-  if (gbps >= 20) return 5;
-  if (gbps >= 5) return 4;
-  if (gbps >= 0.5) return 3;
+  if (dense) return gbps >= 10 ? 2 : 1;
+  if (gbps >= 20) return 4;
+  if (gbps >= 5) return 3;
   return 2;
 }
 
@@ -265,7 +281,8 @@ export function NVLinkPanel() {
   const activeGpus = data.gpus.filter((g) => g.active_links > 0);
   const displayGpus = activeGpus.length ? activeGpus : data.gpus;
   const hasSwitch = data.topology_kind === "nvswitch";
-  const { nodes, switchPos, width, height } = layoutNodes(displayGpus, hasSwitch);
+  const denseLayout = displayGpus.length > 4;
+  const { nodes, switchPos, width, height, cardW, cardH } = layoutNodes(displayGpus, hasSwitch);
 
   const totalRate = data.total_gbps || 0;
   const totalTx = data.total_tx_gbps || 0;
@@ -422,15 +439,16 @@ export function NVLinkPanel() {
               const rxW = rxFlow ? Math.min(4.2, 1.8 + Math.log10(1 + pair.rx_gbps) * 1.4) : 1.5;
               const txDur = pulseDuration(pair.tx_gbps);
               const rxDur = pulseDuration(pair.rx_gbps);
-              const txOrbs = photonCount(pair.tx_gbps);
-              const rxOrbs = photonCount(pair.rx_gbps);
+              const txOrbs = photonCount(pair.tx_gbps, denseLayout);
+              const rxOrbs = photonCount(pair.rx_gbps, denseLayout);
 
-              // Non-overlapping pill placement on 4-GPU crossing diagonals
+              // Non-overlapping pill placement on crossing diagonals / dense meshes
               const isDiagA = displayGpus.length === 4 && pair.a === 0 && pair.b === 3;
               const isDiagB = displayGpus.length === 4 && pair.a === 1 && pair.b === 2;
-              const tPos = isDiagA ? 0.30 : isDiagB ? 0.70 : 0.5;
+              const tPos = isDiagA ? 0.30 : isDiagB ? 0.70 : denseLayout && !hasSwitch ? 0.36 : 0.5;
               const lx = p1.x + dx * tPos;
               const ly = p1.y + dy * tPos;
+              const showPill = !denseLayout || hasSwitch || focusGpu != null || pairFlow;
 
               return (
                 <g key={pair.id} opacity={isFocused ? 1 : 0.16} className="perf-nvlink-edge-group">
@@ -482,7 +500,7 @@ export function NVLinkPanel() {
                         r={txFlow ? 3.2 : 2.0}
                         fill={txFlow ? "#e0f2fe" : "#38bdf8"}
                         fillOpacity={txFlow ? 0.95 : 0.32}
-                        filter={txFlow ? `url(#${glowCyanId})` : undefined}
+                        filter={txFlow && pair.tx_gbps >= 0.5 ? `url(#${glowCyanId})` : undefined}
                       >
                         <animateMotion
                           dur={`${txDur}s`}
@@ -502,7 +520,7 @@ export function NVLinkPanel() {
                         r={rxFlow ? 3.2 : 2.0}
                         fill={rxFlow ? "#ffedd5" : "#ff6b42"}
                         fillOpacity={rxFlow ? 0.95 : 0.25}
-                        filter={rxFlow ? `url(#${glowCoralId})` : undefined}
+                        filter={rxFlow && pair.rx_gbps >= 0.5 ? `url(#${glowCoralId})` : undefined}
                       >
                         <animateMotion
                           dur={`${rxDur}s`}
@@ -515,32 +533,34 @@ export function NVLinkPanel() {
                     ))}
 
                   {/* Floating telemetry badge */}
-                  <g
-                    transform={`translate(${lx}, ${ly})`}
-                    className="perf-nvlink-pill-btn"
-                    onClick={() => setExpandedPair(expandedPair === pair.id ? null : pair.id)}
-                  >
-                    <rect
-                      x={-45}
-                      y={-12}
-                      width={90}
-                      height={24}
-                      rx={12}
-                      fill={pairFlow ? "rgba(12, 18, 28, 0.94)" : "rgba(15, 18, 25, 0.88)"}
-                      stroke={pairFlow ? "#38bdf8" : "rgba(148, 163, 184, 0.22)"}
-                      strokeWidth={pairFlow ? 1.2 : 0.9}
-                    />
-                    <text
-                      textAnchor="middle"
-                      y={4}
-                      fill={pairFlow ? "#f8fafc" : "#94a3b8"}
-                      fontSize={10.5}
-                      fontWeight={650}
-                      fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                  {showPill && (
+                    <g
+                      transform={`translate(${lx}, ${ly})`}
+                      className="perf-nvlink-pill-btn"
+                      onClick={() => setExpandedPair(expandedPair === pair.id ? null : pair.id)}
                     >
-                      ×{pair.lane_count} · {pairFlow ? fmtShortRate(pair.total_gbps) : "READY"}
-                    </text>
-                  </g>
+                      <rect
+                        x={-45}
+                        y={-12}
+                        width={90}
+                        height={24}
+                        rx={12}
+                        fill={pairFlow ? "rgba(12, 18, 28, 0.94)" : "rgba(15, 18, 25, 0.88)"}
+                        stroke={pairFlow ? "#38bdf8" : "rgba(148, 163, 184, 0.22)"}
+                        strokeWidth={pairFlow ? 1.2 : 0.9}
+                      />
+                      <text
+                        textAnchor="middle"
+                        y={4}
+                        fill={pairFlow ? "#f8fafc" : "#94a3b8"}
+                        fontSize={10.5}
+                        fontWeight={650}
+                        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                      >
+                        ×{pair.lane_count} · {pairFlow ? fmtShortRate(pair.total_gbps) : "READY"}
+                      </text>
+                    </g>
+                  )}
                 </g>
               );
             })}
@@ -575,6 +595,10 @@ export function NVLinkPanel() {
               const gpuRate = g.tx_gbps + g.rx_gbps;
               const gpuActive = gpuRate >= 0.002;
               const util = Math.max(0, Math.min(100, g.utilization ?? 0));
+              const halfW = cardW / 2;
+              const halfH = cardH / 2;
+              const padX = denseLayout ? 11 : 14;
+              const innerW = cardW - padX * 2;
               const borderStroke = selected
                 ? "#ff6b42"
                 : gpuActive
@@ -601,11 +625,11 @@ export function NVLinkPanel() {
                   {/* Outer active energy halo */}
                   {(gpuActive || selected) && (
                     <rect
-                      x={-81}
-                      y={-41}
-                      width={162}
-                      height={82}
-                      rx={17}
+                      x={-(halfW + 3)}
+                      y={-(halfH + 3)}
+                      width={cardW + 6}
+                      height={cardH + 6}
+                      rx={16}
                       fill="none"
                       stroke={selected ? "#ff6b42" : "#38bdf8"}
                       strokeOpacity={0.28}
@@ -613,65 +637,65 @@ export function NVLinkPanel() {
                     />
                   )}
                   <rect
-                    x={-78}
-                    y={-38}
-                    width={156}
-                    height={76}
-                    rx={15}
+                    x={-halfW}
+                    y={-halfH}
+                    width={cardW}
+                    height={cardH}
+                    rx={14}
                     fill={`url(#${chipGradId})`}
                     stroke={borderStroke}
                     strokeWidth={selected ? 2 : 1.3}
                   />
                   {/* Specular top highlight */}
                   <line
-                    x1={-64}
-                    y1={-37}
-                    x2={64}
-                    y2={-37}
+                    x1={-(halfW - padX)}
+                    y1={-(halfH - 1)}
+                    x2={halfW - padX}
+                    y2={-(halfH - 1)}
                     stroke="rgba(255,255,255,0.18)"
                     strokeWidth={1}
                   />
 
                   {/* Top row: GPU index + Wattage + Link count */}
-                  <text x={-64} y={-16} fill="#f8fafc" fontSize={13.5} fontWeight={700}>
+                  <text x={-(halfW - padX)} y={-halfH + 20} fill="#f8fafc" fontSize={denseLayout ? 12 : 13.5} fontWeight={700}>
                     GPU {g.index}
                   </text>
                   {g.power_w != null && (
                     <text
-                      x={12}
-                      y={-16}
+                      x={8}
+                      y={-halfH + 20}
                       textAnchor="middle"
                       fill={g.power_w >= 180 ? "#fb923c" : "#94a3b8"}
-                      fontSize={10.5}
+                      fontSize={10}
                       fontWeight={600}
                       fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
                     >
                       {Math.round(g.power_w)}W
                     </text>
                   )}
-                  <text x={64} y={-16} textAnchor="end" fill="#32d74b" fontSize={10.5} fontWeight={700}>
+                  <text x={halfW - padX} y={-halfH + 20} textAnchor="end" fill="#32d74b" fontSize={10} fontWeight={700}>
                     {g.active_links}L
                   </text>
 
                   {/* Middle row: Model name + compute utilization mini gauge */}
-                  <text x={-64} y={1} fill="#94a3b8" fontSize={10}>
+                  <text x={-(halfW - padX)} y={1} fill="#94a3b8" fontSize={denseLayout ? 9.5 : 10}>
                     {shortGpuName(g.name)}
                   </text>
                   <text
-                    x={64}
+                    x={halfW - padX}
                     y={1}
                     textAnchor="end"
                     fill={util >= 70 ? "#32d74b" : "#94a3b8"}
-                    fontSize={10}
+                    fontSize={9.5}
                     fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
                   >
                     {g.utilization != null ? `${util}%` : "—"}
                   </text>
-                  <rect x={-64} y={7} width={128} height={3.5} rx={2} fill="rgba(255,255,255,0.08)" />
+                  <rect x={-(halfW - padX)} y={6} width={innerW} height={3.5} rx={2} fill="rgba(255,255,255,0.08)" />
                   <rect
-                    x={-64}
-                    y={7}
-                    width={Math.max(0, (128 * util) / 100)}
+                    x={-(halfW - padX)}
+                    y={6}
+                    width={Math.max(0, (innerW * util) / 100)}
                     height={3.5}
                     rx={2}
                     fill={util >= 80 ? "#ff6b42" : "#32d74b"}
@@ -679,21 +703,21 @@ export function NVLinkPanel() {
 
                   {/* Bottom row: Live TX / RX rates */}
                   <text
-                    x={-64}
-                    y={26}
+                    x={-(halfW - padX)}
+                    y={halfH - 11}
                     fill={g.tx_gbps >= 0.002 ? "#38bdf8" : "#64748b"}
-                    fontSize={10.5}
+                    fontSize={10}
                     fontWeight={600}
                     fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
                   >
                     ↑{fmtShortRate(g.tx_gbps)}
                   </text>
                   <text
-                    x={64}
-                    y={26}
+                    x={halfW - padX}
+                    y={halfH - 11}
                     textAnchor="end"
                     fill={g.rx_gbps >= 0.002 ? "#ff6b42" : "#64748b"}
-                    fontSize={10.5}
+                    fontSize={10}
                     fontWeight={600}
                     fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
                   >

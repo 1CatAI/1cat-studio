@@ -317,7 +317,7 @@ def _run_su_pty(sudo_user: str, command: list[str], password: str, timeout: int 
         sudo_bin = shutil.which("sudo")
         if not sudo_bin:
             raise ValueError("系统未安装 sudo / `sudo` is unavailable on this host")
-        shell_cmd = f"{shlex.quote(sudo_bin)} -S -k -p '' {quoted_cmd}"
+        shell_cmd = f"{shlex.quote(sudo_bin)} -S -k -p '__ONECAT_SUDO_PW__:' {quoted_cmd}"
 
     master_fd, slave_fd = pty.openpty()
     output_chunks: list[bytes] = []
@@ -353,9 +353,12 @@ def _run_su_pty(sudo_user: str, command: list[str], password: str, timeout: int 
                 if not sent_su_pw and (b"password" in lower or b"\xe5\xaf\x86\xe7\xa0\x81" in lower):
                     os.write(master_fd, pw_bytes)
                     sent_su_pw = True
-                    time.sleep(0.15)
-                elif sudo_user != "root" and sent_su_pw and not sent_sudo_pw:
-                    # Wait briefly after su accepts password, then feed sudo -S stdin
+                elif (
+                    sudo_user != "root"
+                    and sent_su_pw
+                    and not sent_sudo_pw
+                    and b"__onecat_sudo_pw__:" in lower
+                ):
                     os.write(master_fd, pw_bytes)
                     sent_sudo_pw = True
             elif proc.poll() is not None:
@@ -364,7 +367,8 @@ def _run_su_pty(sudo_user: str, command: list[str], password: str, timeout: int 
             proc.kill()
             proc.wait(timeout=5)
             return 124, "Authorization timed out"
-        return proc.returncode, b"".join(output_chunks).decode(errors="replace")
+        out_text = b"".join(output_chunks).decode(errors="replace")
+        return proc.returncode, out_text.replace("__ONECAT_SUDO_PW__:", "")
     finally:
         if slave_fd >= 0:
             try:

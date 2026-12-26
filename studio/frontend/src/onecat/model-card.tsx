@@ -51,15 +51,10 @@ function detectBrand(repo?: string | null): "minimax" | "meta" | null {
   if (!repo) return null;
   const raw = repo.trim().toLowerCase();
   const org = raw.split("/")[0] || raw;
-  if (org === "minimax" || org.startsWith("minimax-") || raw.includes("minimax")) {
+  if (org === "minimax" || org === "minimaxai") {
     return "minimax";
   }
-  if (
-    org === "meta-models" ||
-    org === "meta" ||
-    org === "meta-llama" ||
-    org.startsWith("meta-")
-  ) {
+  if (org === "meta" || org === "meta-models" || org === "meta-llama") {
     return "meta";
   }
   return null;

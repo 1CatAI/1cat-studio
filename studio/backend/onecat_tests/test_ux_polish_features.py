@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
+import subprocess
 import sys
 import time
 import types
@@ -12,7 +14,7 @@ from unittest import mock
 
 import pytest
 
-from onecat import db, gpu, ssh_assist
+from onecat import db, gpu, gpu_setup, models, ssh_assist
 from onecat.creative import assets, runs
 
 
@@ -67,14 +69,17 @@ def test_delete_failed_and_completed_creative_runs(tmp_path):
     with pytest.raises(ValueError, match="Cancel or finish"):
         runs.delete_run(running_id)
 
-    # Create a completed run with 2 assets: one unreferenced (deleted) and one used by a canvas (kept).
+    # Create a completed run with 3 assets: unreferenced (deleted), used by a canvas (kept),
+    # and referenced by a non-expired creative_preparations record (kept).
     assets.root().mkdir(parents=True, exist_ok=True)
     f_orphan = assets.root() / "orphan.png"
     f_thumb = assets.root() / "orphan.jpg"
     f_shared = assets.root() / "shared.png"
+    f_prep = assets.root() / "prep.png"
     f_orphan.write_bytes(b"pngdata")
     f_thumb.write_bytes(b"jpgdata")
     f_shared.write_bytes(b"sharedpng")
+    f_prep.write_bytes(b"preppng")
 
     db.put(
         "creative_assets",
@@ -87,9 +92,23 @@ def test_delete_failed_and_completed_creative_runs(tmp_path):
         {"id": "asset-shared", "filename": "shared.png", "kind": "image", "mime": "image/png", "name": "b.png"},
     )
     db.put(
+        "creative_assets",
+        "asset-prep",
+        {"id": "asset-prep", "filename": "prep.png", "kind": "image", "mime": "image/png", "name": "c.png"},
+    )
+    db.put(
         "canvases",
         "canvas-1",
         {"id": "canvas-1", "title": "t", "nodes": [{"id": "n1", "asset_id": "asset-shared"}]},
+    )
+    db.put(
+        "creative_preparations",
+        "prep-1",
+        {
+            "id": "prep-1",
+            "expires_at": time.time() + 300,
+            "intent": {"references": [{"asset_id": "asset-prep", "role": "reference"}]},
+        },
     )
     done_id = "run-done-1"
     db.put(
@@ -104,7 +123,7 @@ def test_delete_failed_and_completed_creative_runs(tmp_path):
             "stage": "completed",
             "created_at": 300.0,
             "snapshot": {},
-            "assets": ["asset-orphan", "asset-shared"],
+            "assets": ["asset-orphan", "asset-shared", "asset-prep"],
         },
     )
     runs.delete_run(done_id)
@@ -114,6 +133,8 @@ def test_delete_failed_and_completed_creative_runs(tmp_path):
     assert not f_thumb.exists()
     assert db.get("creative_assets", "asset-shared") is not None
     assert f_shared.exists()
+    assert db.get("creative_assets", "asset-prep") is not None
+    assert f_prep.exists()
 
 
 class _FakeFieldVal:
@@ -142,7 +163,7 @@ def _make_fake_nvml(*, nvlink_mesh: bool):
     nv.NVML_FI_DEV_NVLINK_THROUGHPUT_DATA_RX = 139
     nv.NVML_FI_DEV_NVLINK_THROUGHPUT_RAW_TX = 140
     nv.NVML_FI_DEV_NVLINK_THROUGHPUT_RAW_RX = 141
-    nv.NVML_FI_DEV_NVLINK_SPEED_MBPS_COMMON = 91
+    nv.NVML_FI_DEV_NVLINK_SPEED_MBPS_COMMON = 90
 
     buses = [f"00000000:{i + 1:02x}:00.0".encode() for i in range(4)]
     # Full 4-GPU V100 mesh: each GPU has 2 links to each of the 3 peer GPUs (6 links total).
@@ -152,7 +173,7 @@ def _make_fake_nvml(*, nvlink_mesh: bool):
         2: [0, 0, 1, 1, 3, 3],
         3: [0, 0, 1, 1, 2, 2],
     }
-    counters = {"step": 0}
+    counters = {"step": 0, "max_batch": 0}
 
     nv.nvmlInit = lambda: None
     nv.nvmlShutdown = lambda: None
@@ -175,6 +196,7 @@ def _make_fake_nvml(*, nvlink_mesh: bool):
     nv.nvmlDeviceGetNvLinkRemoteDeviceType = lambda idx, link: 0
 
     def get_field_values(idx, specs):
+        counters["max_batch"] = max(counters["max_batch"], len(specs))
         step = counters["step"]
         out = []
         for field_id, scope_id in specs:
@@ -234,10 +256,69 @@ def test_nvlink_snapshot_v100_mesh_rates(monkeypatch):
     assert abs(pair01["tx_gbps"] - 2.048) < 0.01
     assert abs(pair01["rx_gbps"] - 1.024) < 0.01
     assert abs(pair01["total_gbps"] - 3.072) < 0.02
+    assert pair01["cumulative_bytes"] > 0
     assert len(pair01["lanes"]) == 2
+    assert counters["max_batch"] <= gpu._NVML_FIELD_BATCH_SIZE
     assert second["session_bytes"] > 0
     assert second["peak_gbps"] >= second["total_gbps"]
     assert len(second["history"]) >= 1
+
+
+def test_nvlink_poll_engine_bearer_and_backoff(monkeypatch):
+    from onecat import engine
+
+    gpu._reset_nvlink_state()
+    monkeypatch.setattr(
+        engine,
+        "running_instances",
+        lambda: [
+            {
+                "state": "ready",
+                "port": 18080,
+                "pid": 42424,
+                "api_key": "internal-secret-token",
+                "profile": {"name": "Qwen4-35B", "gpu_uuids": ["GPU-0", "GPU-1"]},
+            }
+        ],
+    )
+    monkeypatch.setattr(engine, "private_state", lambda: {})
+    seen_headers: list[dict[str, str]] = []
+    call_count = {"n": 0}
+
+    class _FakeResp:
+        def __init__(self, status_code: int):
+            self.status_code = status_code
+
+        def json(self):
+            return {}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, headers=None):
+            call_count["n"] += 1
+            seen_headers.append(dict(headers or {}))
+            return _FakeResp(401)
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+    uuid_to_idx = {"GPU-0": 0, "GPU-1": 1}
+
+    assert gpu._poll_engine_nvlink(uuid_to_idx, 1000.0) is None
+    assert call_count["n"] == 1
+    assert seen_headers[0].get("Authorization") == "Bearer internal-secret-token"
+
+    # Within 120s backoff window, endpoint must not be hit again (zero 401 log spam).
+    assert gpu._poll_engine_nvlink(uuid_to_idx, 1030.0) is None
+    assert call_count["n"] == 1
 
 
 def test_nvlink_snapshot_engine_live_fallback_on_v100_r580(monkeypatch):
@@ -299,16 +380,19 @@ def test_ssh_assist_lifecycle_and_security(tmp_path, monkeypatch):
     # Create a tiny fake tunnel-find script that prints a public relay line and sleeps.
     fake_bin = tmp_path / "state" / "bin" / "tunnel-find"
     fake_bin.parent.mkdir(parents=True, exist_ok=True)
-    fake_bin.write_text(
+    fake_script = (
         "#!/bin/sh\n"
         "echo 'connecting token=top-secret-key-999'\n"
         "echo 'tunnel ready public=45.192.107.73:38123'\n"
-        "sleep 30\n",
-        encoding="utf-8",
-    )
+        "sleep 30\n"
+    ).encode("utf-8")
+    fake_bin.write_bytes(fake_script)
     os.chmod(fake_bin, 0o755)
+    fake_sha = hashlib.sha256(fake_script).hexdigest()
+    asset = ssh_assist._asset_name()
 
     with (
+        mock.patch.dict(ssh_assist.PINNED_SHA256, {asset: fake_sha}),
         mock.patch.object(ssh_assist, "_run_elevated_check_and_start_ssh", return_value=(True, "ubuntu")),
         mock.patch.object(ssh_assist, "_local_ssh_listening", return_value=True),
     ):
@@ -323,8 +407,17 @@ def test_ssh_assist_lifecycle_and_security(tmp_path, monkeypatch):
         assert st["public_addr"] == "45.192.107.73:38123"
         assert st["ssh_command"] == "ssh -p 38123 ubuntu@45.192.107.73"
         assert st["node_name"] == "dev-node-01"
+        assert ssh_assist.is_active() is True
         # Token must be scrubbed from logs!
         assert all("top-secret-key-999" not in line for line in st["logs"])
+
+        # Persisted metadata must never contain token or password.
+        persisted = db.get("diagnostics", "ssh_assist")
+        assert isinstance(persisted, dict)
+        assert persisted["node_name"] == "dev-node-01"
+        assert persisted["public_addr"] == "45.192.107.73:38123"
+        assert "top-secret-key-999" not in json.dumps(persisted)
+        assert "my-sudo-password" not in json.dumps(persisted)
 
         cfg_path = ssh_assist._config_path()
         assert cfg_path.is_file()
@@ -337,10 +430,83 @@ def test_ssh_assist_lifecycle_and_security(tmp_path, monkeypatch):
         stopped = ssh_assist.stop()
         assert stopped["active"] is False
         assert stopped["state"] == "idle"
+        assert ssh_assist.is_active() is False
         assert not cfg_path.exists()
+        assert db.get("diagnostics", "ssh_assist") is None
+
+    # Non-sudo service user without explicit sudo_user must fail fast with a clear message.
+    with (
+        mock.patch.object(os, "geteuid", return_value=1000),
+        mock.patch.object(gpu_setup, "_has_passwordless_sudo", return_value=False),
+        mock.patch.object(gpu_setup, "_current_user_in_sudo", return_value=False),
+        pytest.raises(ValueError, match="无 sudo 权限"),
+    ):
+        ssh_assist._run_elevated_check_and_start_ssh("pw", "")
+
+    # Startup reconciliation must terminate an orphan process matching persisted metadata and delete leftover config.
+    import psutil
+
+    orphan = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        orphan_created = psutil.Process(orphan.pid).create_time()
+        ssh_assist._config_path().parent.mkdir(parents=True, exist_ok=True)
+        ssh_assist._config_path().write_text("{}", encoding="utf-8")
+        db.put(
+            "diagnostics",
+            "ssh_assist",
+            {"pid": orphan.pid, "process_created": orphan_created, "node_name": "orphan"},
+        )
+        ssh_assist.reconcile_on_startup()
+        orphan.wait(timeout=5)
+        assert orphan.poll() is not None
+        assert not ssh_assist._config_path().exists()
+        assert db.get("diagnostics", "ssh_assist") is None
+    finally:
+        if orphan.poll() is None:
+            orphan.kill()
+            orphan.wait(timeout=5)
 
 
-def test_redhatai_qwen38_27b_nvfp4_catalog_and_vram():
+def test_ssh_assist_rejects_unpinned_binary(tmp_path, monkeypatch):
+    fake_bin = tmp_path / "state" / "bin" / "tunnel-find"
+    fake_bin.parent.mkdir(parents=True, exist_ok=True)
+    fake_bin.write_bytes(b"tampered-binary")
+    os.chmod(fake_bin, 0o755)
+
+    class _FakeStream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_bytes(self, size):
+            yield b"mitm-payload"
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def stream(self, method, url):
+            return _FakeStream()
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+    with pytest.raises(RuntimeError, match="SHA256"):
+        ssh_assist._ensure_binary()
+
+
+def test_redhatai_qwen38_27b_nvfp4_catalog_and_vram(tmp_path):
     from onecat import catalog, sm70_profiles, vram
 
     entry = catalog.entry("RedHatAI/Qwen3.8-27B-NVFP4")
@@ -349,6 +515,9 @@ def test_redhatai_qwen38_27b_nvfp4_catalog_and_vram():
     assert entry["family"] == "Qwen3.8"
     assert entry["architecture"] == "Qwen3_5ForConditionalGeneration"
     assert entry["quantization"] == "NVFP4 / FP8"
+    assert entry["runtime_kind"] == "1catrt"
+    assert "2.0.1" in entry["runtime_versions"]
+    assert entry["recommended"]["extra_args"] == []
     assert entry["vision"] is True
     assert entry["draft_repo_id"] == "incoai/Qwen3.8-27B-DFlash2"
     assert "dflash" in entry["accelerators"] and "mtp" in entry["accelerators"]
@@ -358,8 +527,31 @@ def test_redhatai_qwen38_27b_nvfp4_catalog_and_vram():
 
     support = [s for s in catalog.directory()["support"] if s["id"] == "RedHatAI/Qwen3.8-27B-NVFP4"]
     assert len(support) == 1
-    assert "RedHatAI/Qwen3.8-27B-NVFP4" in sm70_profiles.MODEL_IDS
+    assert "RedHatAI/Qwen3.8-27B-NVFP4" not in sm70_profiles.MODEL_IDS
     assert "RedHatAI/Qwen3.8-27B-NVFP4" in vram._CATALOG_KV_SPECS
+
+    defaults = catalog.launch_defaults("RedHatAI/Qwen3.8-27B-NVFP4")
+    assert defaults["profile"]["served_model_name"] == "RedHatAI-Qwen3.8-27B-NVFP4"
+    assert defaults["profile"]["extra_args"] == []
+
+    # Folder-name-independent NVFP4 quantization detection for RedHatAI compressed-tensors config.
+    custom_dir = tmp_path / "my-custom-model"
+    custom_dir.mkdir()
+    redhatai_cfg = {
+        "quantization_config": {
+            "quant_method": "compressed-tensors",
+            "config_groups": {
+                "group_0": {
+                    "weights": {
+                        "num_bits": 4,
+                        "type": "float",
+                        "scale_dtype": "torch.float8_e4m3fn",
+                    }
+                }
+            },
+        }
+    }
+    assert models._detect_quantization(custom_dir, redhatai_cfg) == "nvfp4"
 
     fake_gpus = [
         {"index": i, "uuid": f"GPU-00000000-0000-0000-0000-00000000000{i}", "name": "Tesla V100-SXM2-32GB", "memory_total_mib": 32768, "memory_used_mib": 0, "processes": []}

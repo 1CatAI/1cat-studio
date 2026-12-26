@@ -14176,11 +14176,11 @@
       ],
       "architecture": "Qwen3_5ForConditionalGeneration",
       "quantization": "NVFP4 / FP8",
+      "runtime_kind": "1catrt",
       "runtime_versions": [
-        "1.5.0",
-        "1.5.1",
-        "1.5.2.dev20261029",
-        "1.5.2"
+        "2.0.0",
+        "2.0.1",
+        "2.1.0"
       ],
       "gpu": {
         "compute_capability": [
@@ -14215,19 +14215,7 @@
         "max_num_batched_tokens": 8192,
         "max_num_seqs": 4,
         "gpu_memory_utilization": 0.8,
-        "extra_args": [
-          "--trust-remote-code",
-          "--mamba-cache-mode",
-          "align",
-          "--block-size",
-          "2048",
-          "--mamba-block-size",
-          "8192",
-          "--reasoning-parser",
-          "qwen3",
-          "--seed",
-          "0"
-        ],
+        "extra_args": [],
         "enable_prefix_caching": true,
         "served_model_name": "RedHatAI-Qwen3.8-27B-NVFP4",
         "tool_calling": true,

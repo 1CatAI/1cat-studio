@@ -24,6 +24,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from contextlib import suppress
@@ -31,8 +32,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import psutil
 
-from . import diagnostic_mode, gpu_setup
+from . import db, diagnostic_mode, gpu_setup, jobs
 from .config import state_root
 
 TUNNEL_VERSION = "0.3.5"
@@ -40,6 +42,13 @@ TUNNEL_MIRRORS = (
     "http://45.192.107.73/tf",
     "http://39.109.58.55/tf",
 )
+# Pinned official SHA256 digests for tunnel-client v0.3.5; never trust plain-HTTP checksums.txt.
+PINNED_SHA256: dict[str, str] = {
+    "tunnel-client-linux-amd64": "98efa05036f48188f9fd8dc00c3337c66228be18a63de78a97ed0692edc07a0c",
+    "tunnel-client-linux-arm64": "39ef82c53c343fb3f3d8607ad05ad68294a6780e36e74347bf90016ce8da27a",
+    "tunnel-client-darwin-amd64": "886353958f94ecbcc06e4037f370d6560fcd574914d9347fb3220feced1580d7",
+    "tunnel-client-darwin-arm64": "9ab68ce62732cb04e312705d4bafb8848aaf8ba656fe49eae136a115e9d87b9e",
+}
 TUNNEL_PRIMARY_SERVER = "45.192.107.73:8687"
 TUNNEL_FALLBACK_SERVERS = (
     "39.109.58.55:8687",
@@ -50,12 +59,17 @@ TUNNEL_TLS_PIN = "4ef3e5adc3757be1d5ba790524f13922149e2d214e4119cf70396edab1e4d4
 DEFAULT_DURATION_HOURS = 4
 MIN_DURATION_HOURS = 1
 MAX_DURATION_HOURS = 24
+_DB_BUCKET = "diagnostics"
+_DB_KEY = "ssh_assist"
 
 _PUBLIC_ADDR_RE = re.compile(r"public=([0-9.]+:[0-9]+)")
 _NODE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 _lock = threading.Lock()
+_download_lock = threading.Lock()
+_start_lock = threading.Lock()
 _proc: subprocess.Popen[str] | None = None
+_expiry_timer: threading.Timer | None = None
 _session: dict[str, Any] = {
     "active": False,
     "state": "idle",
@@ -117,51 +131,61 @@ def _default_node_name() -> str:
     return f"{host}-{suffix}"[:64]
 
 
+def _file_sha256(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as fp:
+        for chunk in iter(lambda: fp.read(65536), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest().lower()
+
+
 def _ensure_binary() -> Path:
-    target = _binary_path()
-    if target.is_file() and os.access(target, os.X_OK):
-        return target
-
     asset = _asset_name()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_bin = target.parent / f".{target.name}.{os.getpid()}.tmp"
-    last_err = "所有下载源均不可用"
+    expected_sha = PINNED_SHA256.get(asset, "").lower()
+    if not expected_sha:
+        raise RuntimeError(f"当前平台缺少已钉扎的 SHA256 校验值 ({asset}) / Missing pinned SHA256 for {asset}")
 
-    with httpx.Client(timeout=20.0, follow_redirects=True) as client:
-        for base in TUNNEL_MIRRORS:
-            try:
-                cs_resp = client.get(f"{base}/checksums.txt")
-                cs_resp.raise_for_status()
-                expected_sha = ""
-                for line in cs_resp.text.splitlines():
-                    parts = line.strip().split()
-                    if len(parts) >= 2 and parts[1] == asset:
-                        expected_sha = parts[0].lower()
-                        break
-                if not expected_sha:
-                    last_err = f"{base}: checksums.txt missing {asset}"
-                    continue
+    target = _binary_path()
+    with _download_lock:
+        if target.is_file() and os.access(target, os.X_OK):
+            with suppress(OSError):
+                if _file_sha256(target) == expected_sha:
+                    return target
 
-                hasher = hashlib.sha256()
-                with client.stream("GET", f"{base}/{asset}") as bin_resp:
-                    bin_resp.raise_for_status()
-                    with tmp_bin.open("wb") as fp:
-                        for chunk in bin_resp.iter_bytes(65536):
-                            fp.write(chunk)
-                            hasher.update(chunk)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        last_err = "所有下载源均不可用"
 
-                actual_sha = hasher.hexdigest().lower()
-                if actual_sha != expected_sha:
-                    tmp_bin.unlink(missing_ok=True)
-                    last_err = f"{base}: SHA256 校验失败 / checksum mismatch"
-                    continue
+        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+            for base in TUNNEL_MIRRORS:
+                tmp_path: Path | None = None
+                try:
+                    hasher = hashlib.sha256()
+                    with tempfile.NamedTemporaryFile(
+                        dir=target.parent,
+                        prefix=f".{target.name}.",
+                        suffix=".tmp",
+                        delete=False,
+                    ) as fp:
+                        tmp_path = Path(fp.name)
+                        with client.stream("GET", f"{base}/{asset}") as bin_resp:
+                            bin_resp.raise_for_status()
+                            for chunk in bin_resp.iter_bytes(65536):
+                                fp.write(chunk)
+                                hasher.update(chunk)
 
-                os.chmod(tmp_bin, 0o755)
-                tmp_bin.replace(target)
-                return target
-            except Exception as exc:
-                tmp_bin.unlink(missing_ok=True)
-                last_err = f"{base}: {exc}"
+                    actual_sha = hasher.hexdigest().lower()
+                    if actual_sha != expected_sha:
+                        tmp_path.unlink(missing_ok=True)
+                        last_err = f"{base}: SHA256 校验失败 / pinned checksum mismatch"
+                        continue
+
+                    os.chmod(tmp_path, 0o755)
+                    tmp_path.replace(target)
+                    return target
+                except Exception as exc:
+                    if tmp_path is not None:
+                        tmp_path.unlink(missing_ok=True)
+                    last_err = f"{base}: {exc}"
 
     raise RuntimeError(
         f"无法下载内置远程协助组件（{diagnostic_mode.redact_text(last_err, max_len=240)}）"
@@ -206,6 +230,11 @@ def _run_elevated_check_and_start_ssh(sudo_password: str, sudo_user: str) -> tup
                 timeout=25,
             )
         else:
+            if not gpu_setup._current_user_in_sudo():
+                raise ValueError(
+                    f"当前运行用户「{target_user}」无 sudo 权限，请填写宿主机管理员用户名（如 ubuntu / ymzx / root）及其密码 / "
+                    f"Current user '{target_user}' is not in sudoers; specify an administrator username"
+                )
             if not sudo_password:
                 raise ValueError("请输入本机管理员密码（sudo 密码）/ Enter administrator (sudo) password")
             res = subprocess.run(
@@ -293,6 +322,67 @@ def _scrub_line(line: str) -> str:
     return cleaned
 
 
+def _persist_session_metadata(meta: dict[str, Any] | None) -> None:
+    """Persist non-secret active tunnel metadata for crash/restart reconciliation."""
+    with suppress(Exception):
+        if meta is None:
+            db.delete(_DB_BUCKET, _DB_KEY)
+        else:
+            db.put(_DB_BUCKET, _DB_KEY, meta)
+
+
+def _session_metadata_locked(proc_created: float | None = None) -> dict[str, Any]:
+    return {
+        "pid": _session.get("pid"),
+        "process_created": proc_created if proc_created is not None else _session.get("process_created"),
+        "node_name": _session.get("node_name"),
+        "public_addr": _session.get("public_addr"),
+        "ssh_command": _session.get("ssh_command"),
+        "started_at": _session.get("started_at"),
+        "expires_at": _session.get("expires_at"),
+        "server": TUNNEL_PRIMARY_SERVER,
+    }
+
+
+def _schedule_expiry_timer_locked(expires_at: float) -> None:
+    global _expiry_timer
+    if _expiry_timer is not None:
+        _expiry_timer.cancel()
+        _expiry_timer = None
+    delay = max(0.5, float(expires_at) - time.time() + 0.5)
+    timer = threading.Timer(delay, check_expiry)
+    timer.daemon = True
+    timer.start()
+    _expiry_timer = timer
+
+
+def is_active() -> bool:
+    with _lock:
+        return bool(_session.get("active") and _proc is not None and _proc.poll() is None)
+
+
+def reconcile_on_startup() -> None:
+    """Clean up any orphan tunnel-find process and ephemeral config left by a previous crash."""
+    saved: dict[str, Any] | None = None
+    with suppress(Exception):
+        saved = db.get(_DB_BUCKET, _DB_KEY)
+    if isinstance(saved, dict):
+        pid = saved.get("pid")
+        created = saved.get("process_created")
+        if isinstance(pid, int) and isinstance(created, (int, float)) and jobs.same_process(pid, float(created)):
+            with suppress(OSError):
+                os.killpg(pid, signal.SIGTERM)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and jobs.same_process(pid, float(created)):
+                time.sleep(0.1)
+            if jobs.same_process(pid, float(created)):
+                with suppress(OSError):
+                    os.killpg(pid, signal.SIGKILL)
+        _persist_session_metadata(None)
+    with suppress(OSError):
+        _config_path().unlink(missing_ok=True)
+
+
 def _reader_loop(proc: subprocess.Popen[str], ssh_user: str) -> None:
     assert proc.stdout is not None
     try:
@@ -300,6 +390,7 @@ def _reader_loop(proc: subprocess.Popen[str], ssh_user: str) -> None:
             line = _scrub_line(raw)
             if not line:
                 continue
+            updated_meta: dict[str, Any] | None = None
             with _lock:
                 _log_lines.append(line)
                 match = _PUBLIC_ADDR_RE.search(line)
@@ -310,27 +401,46 @@ def _reader_loop(proc: subprocess.Popen[str], ssh_user: str) -> None:
                     _session["ssh_command"] = f"ssh -p {port} {ssh_user}@{host}"
                     _session["state"] = "connected"
                     _session["error"] = None
+                    if _proc is proc:
+                        updated_meta = _session_metadata_locked()
                 elif any(
                     word in line.lower()
                     for word in ("unauthorized", "invalid token", "auth failed", "handshake failed")
                 ):
                     _session["error"] = "接入密钥认证失败，请核对技术支持提供的密钥后重试 / Tunnel authentication failed"
+            if updated_meta is not None:
+                _persist_session_metadata(updated_meta)
     except Exception:
         pass
     finally:
         rc = proc.poll()
+        clear_meta = False
         with _lock:
             if _proc is proc:
+                global _expiry_timer
+                if _expiry_timer is not None:
+                    _expiry_timer.cancel()
+                    _expiry_timer = None
+                with suppress(OSError):
+                    _config_path().unlink(missing_ok=True)
+                _active_secret_tokens.clear()
+                clear_meta = True
                 if _session.get("active"):
                     _session["active"] = False
                     _session["pid"] = None
+                    _session["process_created"] = None
                     if not _session.get("error"):
                         _session["error"] = f"远程协助隧道已退出 (code={rc})"
                     _session["state"] = "failed" if rc else "idle"
+        if clear_meta:
+            _persist_session_metadata(None)
 
 
 def _terminate_locked() -> None:
-    global _proc
+    global _proc, _expiry_timer
+    if _expiry_timer is not None:
+        _expiry_timer.cancel()
+        _expiry_timer = None
     proc = _proc
     _proc = None
     if proc is not None and proc.poll() is None:
@@ -364,21 +474,33 @@ def check_expiry() -> None:
                         "public_addr": None,
                         "ssh_command": None,
                         "pid": None,
+                        "process_created": None,
                         "error": None,
                     }
                 )
     if expired:
+        _persist_session_metadata(None)
         diagnostic_mode._append_audit("ssh_assist_expired", "Temporary SSH assist auto-expired and disconnected", ok=True)
 
 
 def status() -> dict[str, Any]:
     check_expiry()
     now = time.time()
+    # Perform potentially blocking host probes outside _lock.
+    default_node = _default_node_name()
+    local_ssh_ready = _local_ssh_listening()
+    service_user = getpass.getuser()
+    user_in_sudo = gpu_setup._current_user_in_sudo()
+    passwordless_sudo = gpu_setup._has_passwordless_sudo()
+    has_preset_key = bool(_preset_key())
+    binary_cached = _binary_path().is_file()
+
     with _lock:
         alive = _proc is not None and _proc.poll() is None
         if _session.get("active") and not alive:
             _session["active"] = False
             _session["pid"] = None
+            _session["process_created"] = None
             if _session.get("state") in {"connecting", "connected"}:
                 _session["state"] = "failed"
         exp = float(_session.get("expires_at") or 0)
@@ -388,18 +510,18 @@ def status() -> dict[str, Any]:
             "state": _session.get("state") or "idle",
             "server": TUNNEL_PRIMARY_SERVER,
             "node_name": _session.get("node_name"),
-            "default_node_name": _default_node_name(),
+            "default_node_name": default_node,
             "public_addr": _session.get("public_addr"),
             "ssh_command": _session.get("ssh_command"),
             "started_at": _session.get("started_at"),
             "expires_at": _session.get("expires_at"),
             "remaining_seconds": rem,
-            "local_ssh_ready": _local_ssh_listening(),
-            "service_user": getpass.getuser(),
-            "user_in_sudo": gpu_setup._current_user_in_sudo(),
-            "passwordless_sudo": gpu_setup._has_passwordless_sudo(),
-            "has_preset_key": bool(_preset_key()),
-            "binary_cached": _binary_path().is_file(),
+            "local_ssh_ready": local_ssh_ready,
+            "service_user": service_user,
+            "user_in_sudo": user_in_sudo,
+            "passwordless_sudo": passwordless_sudo,
+            "has_preset_key": has_preset_key,
+            "binary_cached": binary_cached,
             "error": _session.get("error"),
             "logs": list(_log_lines)[-20:],
         }
@@ -429,55 +551,70 @@ def start(
 
     hours = max(MIN_DURATION_HOURS, min(MAX_DURATION_HOURS, int(duration_hours)))
 
-    # 1. Verify administrator password and ensure local sshd is running.
-    ssh_ready, ssh_user = _run_elevated_check_and_start_ssh(sudo_password, (sudo_user or "").strip())
+    with _start_lock:
+        # 1. Verify administrator password and ensure local sshd is running.
+        ssh_ready, ssh_user = _run_elevated_check_and_start_ssh(sudo_password, (sudo_user or "").strip())
 
-    # 2. Ensure official SHA256-verified tunnel client binary is present.
-    binary = _ensure_binary()
+        # 2. Ensure official pinned-SHA256 tunnel client binary is present.
+        binary = _ensure_binary()
 
-    # 3. Stop any prior session, write 0600 config, and launch embedded tunnel client.
-    global _proc
-    now = time.time()
-    with _lock:
-        _terminate_locked()
-        _log_lines.clear()
-        _active_secret_tokens[:] = [token]
-        cfg_path = _write_ephemeral_config(token, clean_node)
-        proc = subprocess.Popen(
-            [str(binary), "-config", str(cfg_path)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            start_new_session=True,
-        )
-        _proc = proc
-        _session.update(
-            {
-                "active": True,
-                "state": "connecting",
-                "node_name": clean_node,
-                "public_addr": None,
-                "ssh_command": None,
-                "started_at": now,
-                "expires_at": now + hours * 3600,
-                "local_ssh_ready": ssh_ready,
-                "error": None if ssh_ready else "本机 22 端口未监听（请确认已安装 openssh-server），隧道已建立",
-                "pid": proc.pid,
-            }
-        )
-
-    reader = threading.Thread(target=_reader_loop, args=(proc, ssh_user), daemon=True, name="ssh-assist-log")
-    reader.start()
-
-    # Wait briefly (up to 4s) so the response immediately includes the assigned public address.
-    deadline = time.monotonic() + 4.0
-    while time.monotonic() < deadline:
+        # 3. Stop any prior session, write 0600 config, and launch embedded tunnel client.
+        global _proc
+        now = time.time()
+        expires_at = now + hours * 3600
         with _lock:
-            if _session.get("public_addr") or not _session.get("active") or _proc is None or _proc.poll() is not None:
-                break
-        time.sleep(0.15)
+            _terminate_locked()
+            _log_lines.clear()
+            _active_secret_tokens[:] = [token]
+            cfg_path = _write_ephemeral_config(token, clean_node)
+            proc = subprocess.Popen(
+                [str(binary), "-config", str(cfg_path)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                start_new_session=True,
+            )
+            _proc = proc
+            proc_created: float | None = None
+            with suppress(psutil.Error):
+                proc_created = psutil.Process(proc.pid).create_time()
+            _session.update(
+                {
+                    "active": True,
+                    "state": "connecting",
+                    "node_name": clean_node,
+                    "public_addr": None,
+                    "ssh_command": None,
+                    "started_at": now,
+                    "expires_at": expires_at,
+                    "local_ssh_ready": ssh_ready,
+                    "error": None if ssh_ready else "本机 22 端口未监听（请确认已安装 openssh-server），隧道已建立",
+                    "pid": proc.pid,
+                    "process_created": proc_created,
+                }
+            )
+            _schedule_expiry_timer_locked(expires_at)
+            meta = _session_metadata_locked(proc_created)
+
+        _persist_session_metadata(meta)
+        diagnostic_mode._signal_worker()
+
+        reader = threading.Thread(target=_reader_loop, args=(proc, ssh_user), daemon=True, name="ssh-assist-log")
+        reader.start()
+
+        # Wait briefly (up to 4s) so the response immediately includes the assigned public address.
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            with _lock:
+                if _session.get("public_addr") or not _session.get("active") or _proc is None or _proc.poll() is not None:
+                    break
+            time.sleep(0.15)
+        with _lock:
+            final_meta = _session_metadata_locked() if (_session.get("active") and _proc is proc) else None
+        if final_meta is not None:
+            _persist_session_metadata(final_meta)
 
     diagnostic_mode._append_audit(
         "ssh_assist_started",
@@ -500,9 +637,11 @@ def stop() -> dict[str, Any]:
                 "started_at": None,
                 "expires_at": None,
                 "pid": None,
+                "process_created": None,
                 "error": None,
             }
         )
+    _persist_session_metadata(None)
     if was_active:
         diagnostic_mode._append_audit(
             "ssh_assist_stopped",
@@ -515,6 +654,7 @@ def stop() -> dict[str, Any]:
 def _cleanup_on_exit() -> None:
     with _lock:
         _terminate_locked()
+    _persist_session_metadata(None)
 
 
 atexit.register(_cleanup_on_exit)

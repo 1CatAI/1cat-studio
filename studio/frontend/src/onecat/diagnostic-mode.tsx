@@ -261,6 +261,15 @@ export function DiagnosticModeSection() {
   async function handleStartSshAssist(event: React.FormEvent) {
     event.preventDefault();
     if (sshBusy) return;
+    if (sshStatus?.user_in_sudo === false && !sudoUser.trim()) {
+      setSshErr(
+        t(
+          `当前运行用户「${sshStatus.service_user}」无 sudo 权限，请先填写宿主机管理员用户名（如 ubuntu / ymzx / root）`,
+          `Current user '${sshStatus.service_user}' is not in sudoers; enter an administrator username`,
+        ),
+      );
+      return;
+    }
     setSshBusy(true);
     setSshErr("");
     try {
@@ -715,14 +724,48 @@ export function DiagnosticModeSection() {
             </span>
           </div>
 
+          {typeof window !== "undefined" &&
+            window.location.protocol === "http:" &&
+            !["localhost", "127.0.0.1", "::1"].includes(window.location.hostname) && (
+              <div className="oc-diag-check-item oc-diag-level-warning">
+                <div className="oc-diag-check-body">
+                  <strong>{t("非加密 HTTP 连接提示", "Unencrypted HTTP connection")}</strong>
+                  <span>
+                    {t(
+                      "当前浏览器通过明文 HTTP 远程访问 Studio，建议仅在可信内网或通过 HTTPS / SSH 端口转发使用管理员密码授权。",
+                      "Studio is accessed remotely over plain HTTP. Prefer a trusted LAN, HTTPS, or SSH port forwarding when entering administrator passwords.",
+                    )}
+                  </span>
+                </div>
+              </div>
+            )}
+
+          {sshStatus?.user_in_sudo === false && (
+            <Field
+              label={t("宿主机管理员用户名（必填）", "Host administrator username (required)")}
+              hint={t(
+                `当前运行用户「${sshStatus.service_user}」无 sudo 权限，必须填写宿主机管理员用户名（如 ubuntu / ymzx / root）`,
+                `Current user '${sshStatus.service_user}' is not in sudoers; enter an admin username (e.g. ubuntu / ymzx / root)`,
+              )}
+            >
+              <Input
+                autoFocus
+                required
+                value={sudoUser}
+                placeholder="ubuntu / ymzx / root"
+                onChange={(e) => setSudoUser(e.target.value)}
+              />
+            </Field>
+          )}
+
           {!sshStatus?.passwordless_sudo && (
             <Field
               label={t("本机管理员密码（sudo 密码）", "Host administrator (sudo) password")}
               hint={
                 sshStatus?.user_in_sudo === false
                   ? t(
-                      `当前运行用户「${sshStatus.service_user}」无 sudo 权限，请在下方填写管理员账号及密码`,
-                      `Current user '${sshStatus.service_user}' is not in sudoers; enter an admin user below`,
+                      "输入上方管理员账号的登录/sudo 密码",
+                      "Enter the password for the administrator user above",
                     )
                   : t(
                       `验证宿主机「${sshStatus?.service_user || "当前用户"}」的 sudo 权限并确保 SSH 服务就绪`,
@@ -733,23 +776,11 @@ export function DiagnosticModeSection() {
               <Input
                 type="password"
                 autoComplete="current-password"
-                autoFocus
+                autoFocus={sshStatus?.user_in_sudo !== false}
                 required={!sshStatus?.passwordless_sudo}
                 value={sudoPassword}
                 placeholder={t("请输入 sudo / 管理员密码", "Enter sudo / administrator password")}
                 onChange={(e) => setSudoPassword(e.target.value)}
-              />
-            </Field>
-          )}
-
-          {sshStatus?.user_in_sudo === false && (
-            <Field
-              label={t("管理员用户名（如 ubuntu / root）", "Administrator username (e.g. ubuntu / root)")}
-            >
-              <Input
-                value={sudoUser}
-                placeholder="ubuntu"
-                onChange={(e) => setSudoUser(e.target.value)}
               />
             </Field>
           )}

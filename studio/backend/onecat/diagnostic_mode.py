@@ -1398,7 +1398,13 @@ async def monitor() -> None:
             now = time.time()
             if not sess.get("enabled"):
                 _wake_event.clear()
-                await _wake_event.wait()
+                if ssh_assist.is_active():
+                    try:
+                        await asyncio.wait_for(_wake_event.wait(), timeout=15.0)
+                    except asyncio.TimeoutError:
+                        continue
+                else:
+                    await _wake_event.wait()
                 # Seed already-failed jobs when newly enabled so we don't replay ancient history as new
                 seen_failed_jobs = {
                     str(j.get("id")) for j in _collect_jobs() if j.get("status") == "failed" and j.get("id")

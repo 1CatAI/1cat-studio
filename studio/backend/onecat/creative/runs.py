@@ -280,6 +280,14 @@ def delete_run(identity: str) -> dict:
             for node in canvas.get("nodes") or []:
                 if isinstance(node, dict) and node.get("asset_id"):
                     referenced.add(node["asset_id"])
+        now = time.time()
+        for prep in db.all_records("creative_preparations"):
+            if float(prep.get("expires_at") or 0) <= now:
+                continue
+            prep_intent = prep.get("intent") or {}
+            for ref in prep_intent.get("references") or []:
+                if isinstance(ref, dict) and ref.get("asset_id"):
+                    referenced.add(ref["asset_id"])
 
         for asset_id in candidate_assets:
             if asset_id in referenced:
