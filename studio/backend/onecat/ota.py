@@ -29,7 +29,7 @@ from urllib.request import Request, urlopen
 
 from . import update_protocol as protocol
 
-TERMINAL = {"completed", "failed", "cancelled"}
+TERMINAL = {"completed", "failed", "cancelled", "paused"}
 
 
 def busy_reason(state: Path) -> str | None:

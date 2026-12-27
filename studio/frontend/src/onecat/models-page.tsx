@@ -9,6 +9,7 @@ import { Link } from "@tanstack/react-router";
 import {
   Download,
   FolderInput,
+  HardDrive,
   Check,
   ChevronRight,
   Play,
@@ -23,6 +24,7 @@ import {
   Sparkles,
   Zap,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
 import { Textarea } from "@/onecat/ui";
@@ -117,6 +119,58 @@ export function newProfile(model: Model, runtimeId: string, isV2 = false): Profi
     hardware_profile: null,
     source: "custom",
   };
+}
+
+function canonicalSpeculative(
+  raw: Record<string, unknown> | null | undefined,
+  includeDynamic: boolean,
+): string {
+  if (!raw || typeof raw !== "object") return "null";
+  const entries = Object.entries(raw)
+    .filter(([k, v]) => v !== undefined && v !== null && (includeDynamic || k !== "dynamic"))
+    .map(([k, v]): [string, unknown] => {
+      if (k === "method" && (v === "dflash" || v === "dflash2")) return [k, "dflash2"];
+      return [k, v];
+    })
+    .sort(([a], [b]) => a.localeCompare(b));
+  return entries.length ? JSON.stringify(Object.fromEntries(entries)) : "null";
+}
+
+function profileHasPendingChanges(
+  saved: Profile,
+  inst?: { profile?: Profile; launched_profile?: Profile },
+): boolean {
+  const baseline = inst?.launched_profile || inst?.profile;
+  if (!baseline) return false;
+  const usingRuntimeResolved = !inst?.launched_profile;
+  if (saved.max_model_len !== baseline.max_model_len) return true;
+  if (saved.tensor_parallel_size !== baseline.tensor_parallel_size) return true;
+  if ((saved.runtime_id || "") !== (baseline.runtime_id || "")) return true;
+  if (Boolean(saved.tool_calling) !== Boolean(baseline.tool_calling)) return true;
+  if (Boolean(saved.vision_enabled) !== Boolean(baseline.vision_enabled)) return true;
+  if ((saved.ple_offload || "auto") !== (baseline.ple_offload || "auto")) return true;
+  if ((saved.hicache_mode || null) !== (baseline.hicache_mode || null)) return true;
+  if (Number(saved.hicache_gb || 0) !== Number(baseline.hicache_gb || 0)) return true;
+  if (Boolean(saved.compact_prefill_lane) !== Boolean(baseline.compact_prefill_lane)) return true;
+  if (Boolean(saved.prefill_lane) !== Boolean(baseline.prefill_lane)) return true;
+  if ((saved.qsa_index || "replicated-fp16") !== (baseline.qsa_index || "replicated-fp16")) return true;
+  if ((saved.mmproj_path || "") !== (baseline.mmproj_path || "")) return true;
+  if (JSON.stringify(saved.gpu_uuids || []) !== JSON.stringify(baseline.gpu_uuids || [])) return true;
+  if (JSON.stringify(saved.extra_args || []) !== JSON.stringify(baseline.extra_args || [])) return true;
+  const savedDtype = (saved.dtype || "auto").toLowerCase();
+  const baseDtype = (baseline.dtype || "auto").toLowerCase();
+  if (savedDtype !== baseDtype && !(usingRuntimeResolved && savedDtype === "auto")) return true;
+  const savedKv = (saved.kv_cache_dtype || "auto").toLowerCase();
+  const baseKv = (baseline.kv_cache_dtype || "auto").toLowerCase();
+  if (savedKv !== baseKv && !(usingRuntimeResolved && savedKv === "auto")) return true;
+  const savedHasDynamic = !!(saved.speculative_config && "dynamic" in saved.speculative_config);
+  if (
+    canonicalSpeculative(saved.speculative_config, savedHasDynamic) !==
+    canonicalSpeculative(baseline.speculative_config, savedHasDynamic)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function AdvancedSettings({ needsGpu, children }: { needsGpu: boolean; children: ReactNode }) {
@@ -222,6 +276,13 @@ export function ProfileEditor({
     ple_offload_supported?: boolean;
     host_ram_total_gb?: number;
     host_ram_available_gb?: number;
+    supports_hicache?: boolean;
+    supports_hicache_auto?: boolean;
+    supports_compact_prefill_lane?: boolean;
+    supports_prefill_lane_opt_in?: boolean;
+    supports_qsa_index?: boolean;
+    supports_mmproj?: boolean;
+    detected_mmproj_files?: string[];
     reason?: string;
     tool_reason?: string;
     vision_reason?: string;
@@ -429,8 +490,13 @@ export function ProfileEditor({
         ple_offload: p.ple_offload || "auto",
         auto_profile: !!p.auto_profile,
         hicache_gb: p.hicache_gb || 0,
+        hicache_mode: p.hicache_mode ?? undefined,
         pack_dir: p.pack_dir || undefined,
         compact_prefill_lane: !!p.compact_prefill_lane,
+        prefill_lane: !!p.prefill_lane,
+        qsa_index: p.qsa_index || undefined,
+        mmproj_path: p.mmproj_path || undefined,
+        l3_nvme_gb: p.l3_nvme_gb || undefined,
       })
         .then((result) => {
           if (active) setVramEstimate(result);
@@ -457,8 +523,13 @@ export function ProfileEditor({
     p.ple_offload,
     p.auto_profile,
     p.hicache_gb,
+    p.hicache_mode,
     p.pack_dir,
     p.compact_prefill_lane,
+    p.prefill_lane,
+    p.qsa_index,
+    p.mmproj_path,
+    p.l3_nvme_gb,
     specMethodKey,
     caps?.default_kv_cache_dtype,
     caps?.draft_bytes,
@@ -675,7 +746,7 @@ export function ProfileEditor({
               </span>
             ) : null}
           </span>
-          <div className="oc-actions" role="group" aria-label={t("服务并发", "Concurrency")}>
+          <div className="oc-actions" style={{ gap: 6 }} role="group" aria-label={t("服务并发", "Concurrency")}>
             {Array.from(
               new Set(
                 isNativeV2
@@ -689,6 +760,7 @@ export function ProfileEditor({
                   key={value}
                   type="button"
                   size="sm"
+                  style={{ minWidth: 44, paddingInline: 9 }}
                   aria-pressed={!p.auto_profile && p.max_num_seqs === value}
                   variant={!p.auto_profile && p.max_num_seqs === value ? "secondary" : "outline"}
                   onClick={() => {
@@ -886,12 +958,12 @@ export function ProfileEditor({
                 <p className="oc-muted" style={{ margin: "6px 0 0", fontSize: 12 }}>
                   {!runtimes?.items.length || !p.runtime_id
                     ? t(
-                        "尚未安装推理运行环境，请先在「设置 → 运行环境」安装 1Cat-vLLM 后即可使用。",
-                        "No inference runtime is installed yet; install 1Cat-vLLM in Settings → Runtime first.",
+                        "尚未安装推理运行环境，请先在「设置 → 运行环境」安装 1CatRT 后即可使用。",
+                        "No inference runtime is installed yet; install 1CatRT in Settings → Runtime first.",
                       )
                     : t(
-                        "当前运行环境版本较旧，暂不支持 --ple-offload 切换；升级 1Cat-vLLM 至 1.6.1+ 后自动生效。",
-                        "The selected runtime does not support --ple-offload yet; upgrade 1Cat-vLLM to 1.6.1+ to apply.",
+                        "当前运行环境版本较旧，暂不支持 --ple-offload 切换；升级 1CatRT / 1Cat-vLLM 至 1.6.1+ 后自动生效。",
+                        "The selected runtime does not support --ple-offload yet; upgrade 1CatRT / 1Cat-vLLM to 1.6.1+ to apply.",
                       )}
                 </p>
               )}
@@ -1262,19 +1334,136 @@ export function ProfileEditor({
         </div>
         {isNativeV2 && (
           <div className="oc-form-grid">
-            <Field
-              label={t("L2 主机内存 HiCache (GiB)", "L2 CPU RAM HiCache (GiB)")}
-              hint={t("0 为关闭；>0 时将冷 KV 换出至锁页主机内存", "0 disables; >0 offloads cold KV blocks to pinned CPU RAM")}
-            >
-              <Input
-                type="number"
+            {caps?.supports_hicache_auto ? (() => {
+              const effectiveHiMode: "auto" | "off" | "manual" =
+                p.hicache_mode ?? ((p.hicache_gb ?? 0) > 0 ? "manual" : "auto");
+              const safeRamCapGb =
+                hostAvailGb > 0
+                  ? Math.max(0, Math.floor(Math.min(hostAvailGb - 4, hostAvailGb * 0.75)))
+                  : 0;
+              return (
+                <Field
+                  label={t("主机内存扩容 (Host KV / L2)", "Host RAM Tiering (Host KV / L2)")}
+                  hint={
+                    effectiveHiMode === "auto"
+                      ? t(
+                          "自动模式（推荐）：0 字节启动锁页，按需启用 Premix L2 前缀状态池，多轮对话无损提速。",
+                          "Auto (recommended): zero startup pinning, lazily enables Premix L2 prefix state pool.",
+                        )
+                      : effectiveHiMode === "off"
+                        ? t(
+                            "显式传入 --hicache-gb 0，彻底关闭 L2 KV 与前缀状态卸载，仅驻留显存。",
+                            "Passes --hicache-gb 0 to disable all L2 KV and prefix-state offloading.",
+                          )
+                        : t(
+                            `统一锁页主机内存预算（GiB），用于 Active Sparse Host KV 扩容与 L2 HiCache${safeRamCapGb > 0 ? `；本机建议上限约 ${safeRamCapGb} GiB` : ""}。`,
+                            `Pinned CPU RAM budget (GiB) for Active Sparse Host KV + L2 HiCache${safeRamCapGb > 0 ? `; host safe cap ~${safeRamCapGb} GiB` : ""}.`,
+                          )
+                  }
+                >
+                  <Segments
+                    className="oc-segments"
+                    role="radiogroup"
+                    aria-label={t("主机内存扩容模式", "Host RAM tiering mode")}
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={effectiveHiMode === "auto"}
+                      onClick={() =>
+                        setP((prev) => ({ ...prev, hicache_mode: "auto", hicache_gb: 0 }))
+                      }
+                    >
+                      {t("自动状态池", "Auto L2")}
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={effectiveHiMode === "manual"}
+                      onClick={() =>
+                        setP((prev) => ({
+                          ...prev,
+                          hicache_mode: "manual",
+                          hicache_gb:
+                            (prev.hicache_gb ?? 0) > 0
+                              ? prev.hicache_gb
+                              : Math.min(32, safeRamCapGb > 0 ? Math.max(8, safeRamCapGb) : 32),
+                        }))
+                      }
+                    >
+                      {t("指定容量", "Manual GiB")}
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={effectiveHiMode === "off"}
+                      onClick={() =>
+                        setP((prev) => ({ ...prev, hicache_mode: "off", hicache_gb: 0 }))
+                      }
+                    >
+                      {t("关闭", "Off")}
+                    </button>
+                  </Segments>
+                  {effectiveHiMode === "manual" && (
+                    <div style={{ marginTop: 8, display: "grid", gap: 6 }}>
+                      <NumberField
+                        label={t("锁页主机内存预算 (GiB)", "Pinned CPU RAM budget (GiB)")}
+                        value={p.hicache_gb ?? 32}
+                        min={1}
+                        max={512}
+                        step={4}
+                        onChange={(v) =>
+                          setP((prev) => ({
+                            ...prev,
+                            hicache_mode: "manual",
+                            hicache_gb: Math.max(1, v),
+                          }))
+                        }
+                      />
+                      <div className="oc-ctx-pills" role="group" aria-label="Host KV presets">
+                        {[16, 32, 64, 128]
+                          .filter((g) => safeRamCapGb <= 0 || g <= Math.max(64, safeRamCapGb))
+                          .map((gb) => (
+                            <button
+                              key={gb}
+                              type="button"
+                              className="oc-ctx-pill"
+                              aria-pressed={Number(p.hicache_gb || 0) === gb}
+                              onClick={() =>
+                                setP((prev) => ({
+                                  ...prev,
+                                  hicache_mode: "manual",
+                                  hicache_gb: gb,
+                                }))
+                              }
+                            >
+                              {gb} GiB
+                            </button>
+                          ))}
+                      </div>
+                      {safeRamCapGb > 0 && (p.hicache_gb ?? 0) > safeRamCapGb && (
+                        <p className="oc-muted" style={{ margin: 0, fontSize: 12 }}>
+                          {t(
+                            `超出本机安全锁页上限（~${safeRamCapGb} GiB），启动时 1CatRT 将自动钳位以防止 OOM。`,
+                            `Exceeds host safe pinned RAM cap (~${safeRamCapGb} GiB); 1CatRT will clamp automatically on start.`,
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </Field>
+              );
+            })() : (
+              <NumberField
+                label={t("L2 主机内存 HiCache (GiB)", "L2 CPU RAM HiCache (GiB)")}
+                hint={t("0 为关闭；>0 时将冷 KV 换出至锁页主机内存", "0 disables; >0 offloads cold KV blocks to pinned CPU RAM")}
+                value={p.hicache_gb ?? 0}
                 min={0}
                 max={512}
                 step={4}
-                value={String(p.hicache_gb ?? 0)}
-                onChange={(e) => set("hicache_gb", Math.max(0, Number(e.target.value) || 0))}
+                onChange={(v) => set("hicache_gb", Math.max(0, v))}
               />
-            </Field>
+            )}
             <Field
               label={t("默认贪婪采样 (--default-greedy)", "Default greedy (--default-greedy)")}
               hint={t("客户端未传采样参数时强制 temperature=0", "Force temperature=0 when clients omit sampling params")}
@@ -1298,46 +1487,140 @@ export function ProfileEditor({
                 </button>
               </Segments>
             </Field>
-            <Field
-              label={t("紧凑 Prefill 通道 (--compact-prefill-lane)", "Compact prefill lane (--compact-prefill-lane)")}
-              hint={t("降低 Mini-PD 私有暂存显存，适合 16GB 或高上下文场景", "Reduces Mini-PD scratchpad VRAM for tighter GPUs or long contexts")}
-            >
-              <Segments className="oc-segments" role="radiogroup" aria-label={t("紧凑 Prefill 通道", "Compact prefill lane")}>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={!p.compact_prefill_lane}
-                  onClick={() => set("compact_prefill_lane", false)}
-                >
-                  {t("标准", "Standard")}
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={!!p.compact_prefill_lane}
-                  onClick={() => set("compact_prefill_lane", true)}
-                >
-                  {t("紧凑省显存", "Compact")}
-                </button>
-              </Segments>
-            </Field>
-            <Field
+            {caps?.supports_prefill_lane_opt_in ? (
+              <Field
+                label={t("Mini-PD Prefill 通道", "Mini-PD Prefill Lane")}
+                hint={t(
+                  "2.1+ 默认关闭以最大化 KV 显存容量（推荐）；开启后在长 Prompt 期间使用独立 SM 通道保护低延迟 Decode。",
+                  "Off by default in 2.1+ for maximum KV capacity (recommended); opt in to isolate long prefills from decode latency.",
+                )}
+              >
+                <Segments className="oc-segments" role="radiogroup" aria-label={t("Mini-PD Prefill 通道", "Mini-PD Prefill Lane")}>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!p.compact_prefill_lane && !p.prefill_lane}
+                    onClick={() =>
+                      setP((prev) => ({
+                        ...prev,
+                        compact_prefill_lane: false,
+                        prefill_lane: false,
+                      }))
+                    }
+                  >
+                    {t("关闭（最大 KV）", "Off (Max KV)")}
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!!p.compact_prefill_lane}
+                    onClick={() =>
+                      setP((prev) => ({
+                        ...prev,
+                        compact_prefill_lane: true,
+                        prefill_lane: false,
+                      }))
+                    }
+                  >
+                    {t("紧凑开启", "Compact")}
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!p.compact_prefill_lane && !!p.prefill_lane}
+                    onClick={() =>
+                      setP((prev) => ({
+                        ...prev,
+                        compact_prefill_lane: false,
+                        prefill_lane: true,
+                      }))
+                    }
+                  >
+                    {t("标准开启", "Standard")}
+                  </button>
+                </Segments>
+              </Field>
+            ) : (
+              <Field
+                label={t("紧凑 Prefill 通道 (--compact-prefill-lane)", "Compact prefill lane (--compact-prefill-lane)")}
+                hint={t("降低 Mini-PD 私有暂存显存，适合 16GB 或高上下文场景", "Reduces Mini-PD scratchpad VRAM for tighter GPUs or long contexts")}
+              >
+                <Segments className="oc-segments" role="radiogroup" aria-label={t("紧凑 Prefill 通道", "Compact prefill lane")}>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!p.compact_prefill_lane}
+                    onClick={() => set("compact_prefill_lane", false)}
+                  >
+                    {t("标准", "Standard")}
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!!p.compact_prefill_lane}
+                    onClick={() => set("compact_prefill_lane", true)}
+                  >
+                    {t("紧凑省显存", "Compact")}
+                  </button>
+                </Segments>
+              </Field>
+            )}
+            <NumberField
               label={t("单次请求超时（秒）", "Request timeout (s)")}
-              hint={t("1CatRT 默认 3000 秒，长上下文深度思考建议 ≥ 3000", "1CatRT default is 3000s; recommended ≥ 3000s for long thinking runs")}
-            >
-              <Input
-                type="number"
-                min={60}
-                max={86400}
-                step={60}
-                placeholder="3000"
-                value={p.request_timeout_s != null ? String(p.request_timeout_s) : ""}
-                onChange={(e) => {
-                  const val = e.target.value.trim();
-                  set("request_timeout_s", val ? Math.max(60, Number(val) || 3000) : null);
-                }}
-              />
-            </Field>
+              hint={t("1CatRT 默认 3000 秒，上限 7200 秒", "1CatRT default is 3000s, max 7200s")}
+              value={p.request_timeout_s ?? 3000}
+              min={10}
+              max={7200}
+              step={60}
+              onChange={(v) => set("request_timeout_s", Math.min(7200, Math.max(10, v)))}
+            />
+            {caps?.supports_qsa_index && [2, 4].includes(p.gpu_uuids.length || p.tensor_parallel_size) && (
+              <Field
+                label={t("QSA 索引存储 (--qsa-index)", "QSA Index Storage (--qsa-index)")}
+                hint={t(
+                  "TP2/TP4 下分片存储 QSA 稀疏索引，可释放显存大幅扩容 KV（分片 FP16 无损推荐）。",
+                  "Shard QSA sparse index across TP2/TP4 GPUs to free VRAM for larger KV capacity.",
+                )}
+              >
+                <select
+                  value={p.qsa_index || "replicated-fp16"}
+                  onChange={(e) =>
+                    set(
+                      "qsa_index",
+                      e.target.value as "replicated-fp16" | "sharded-fp16" | "sharded-int8",
+                    )
+                  }
+                >
+                  <option value="replicated-fp16">{t("默认复制 FP16", "Replicated FP16 (Default)")}</option>
+                  <option value="sharded-fp16">{t("分片 FP16（推荐 · 无损扩 KV）", "Sharded FP16 (Lossless +KV)")}</option>
+                  <option value="sharded-int8">{t("分片 INT8（最大 KV 容量）", "Sharded INT8 (Max KV)")}</option>
+                </select>
+              </Field>
+            )}
+            {caps?.supports_mmproj && ((caps.detected_mmproj_files?.length || 0) > 0 || p.mmproj_path) && (
+              <Field
+                label={t("GGUF 视觉投影器 (--mmproj)", "GGUF Vision Projector (--mmproj)")}
+                hint={t(
+                  "为 GGUF 模型挂载 mmproj-*.gguf 以启用多模态图片输入。",
+                  "Attach a companion mmproj-*.gguf projector to enable multimodal image input.",
+                )}
+              >
+                <select
+                  value={p.mmproj_path || ""}
+                  onChange={(e) => set("mmproj_path", e.target.value || null)}
+                >
+                  <option value="">{t("不挂载（仅文本）", "None (Text only)")}</option>
+                  {p.mmproj_path && !(caps.detected_mmproj_files || []).includes(p.mmproj_path) && (
+                    <option value={p.mmproj_path}>{p.mmproj_path.split("/").pop()}</option>
+                  )}
+                  {(caps.detected_mmproj_files || []).map((file) => (
+                    <option key={file} value={file}>
+                      {file.split("/").pop()}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
           </div>
         )}
         <Field
@@ -1433,6 +1716,22 @@ export function ModelsPage() {
   const { data: gpus } = useQuery<{ gpus: GPU[] }>("/api/gpu");
   const { data: engine } = useQuery<Engine>("/api/inference/status", 3000);
   const { data: settings } = useQuery<Settings>("/api/settings");
+  const { data: packCache, refresh: refreshPackCache } = useQuery<{
+    cache_dir: string;
+    total_bytes: number;
+    items: {
+      id: string;
+      path: string;
+      rank_files: number;
+      bytes: number;
+      model_path?: string | null;
+      architecture?: string | null;
+      tp?: number;
+      accelerator?: string | null;
+      in_use?: boolean;
+      modified_at?: number;
+    }[];
+  }>("/api/cache/packs", 15000);
   const [importOpen, setImportOpen] = useState(false),
     [path, setPath] = useState(""),
     [editor, setEditor] = useState<{ profile: Profile; modelId?: string } | null>(null),
@@ -1460,9 +1759,12 @@ export function ModelsPage() {
       if (aDraft !== bDraft) return aDraft - bDraft;
       return (b.bytes || 0) - (a.bytes || 0);
     });
+  const primaryDownloaded = allDownloaded.filter((m) => m.role !== "draft");
+  const draftDownloadedCount = allDownloaded.length - primaryDownloaded.length;
   const totalDownloadedBytes = allDownloaded.reduce((acc, m) => acc + (m.bytes || 0), 0);
-  const runningDownloadedCount = allDownloaded.filter(
-    (m) => engine?.state === "ready" && engine?.profile?.model_path === m.path,
+  const liveEngines = engine?.instances?.length ? engine.instances : engine ? [engine] : [];
+  const runningDownloadedCount = primaryDownloaded.filter((m) =>
+    liveEngines.some((inst) => inst.state === "ready" && inst.profile?.model_path === m.path),
   ).length;
   return (
     <Page
@@ -1482,7 +1784,7 @@ export function ModelsPage() {
           </TabsTrigger>
           <TabsTrigger value="local">
             {t("已下载", "Downloaded")}
-            {allDownloaded.length > 0 && <span className="oc-tab-count">{allDownloaded.length}</span>}
+            {primaryDownloaded.length > 0 && <span className="oc-tab-count">{primaryDownloaded.length}</span>}
           </TabsTrigger>
           <TabsTrigger value="profiles">
             {t("启动预设", "Launch profiles")}
@@ -1498,8 +1800,8 @@ export function ModelsPage() {
               <p className="oc-muted">
                 {allDownloaded.length > 0
                   ? t(
-                      `共 ${allDownloaded.length} 个本地就绪模型${runningDownloadedCount ? ` · ${runningDownloadedCount} 个运行中` : ""}${totalDownloadedBytes > 0 ? ` · 占用 ${bytes(totalDownloadedBytes)}` : ""}`,
-                      `${allDownloaded.length} models ready${runningDownloadedCount ? ` · ${runningDownloadedCount} running` : ""}${totalDownloadedBytes > 0 ? ` · ${bytes(totalDownloadedBytes)} on disk` : ""}`,
+                      `共 ${primaryDownloaded.length} 个本地就绪模型${draftDownloadedCount > 0 ? `（另含 ${draftDownloadedCount} 个加速草稿）` : ""}${runningDownloadedCount ? ` · ${runningDownloadedCount} 个运行中` : ""}${totalDownloadedBytes > 0 ? ` · 原始权重 ${bytes(totalDownloadedBytes)}` : ""}${packCache?.total_bytes ? ` · 预打包缓存 ${bytes(packCache.total_bytes)}` : ""}`,
+                      `${primaryDownloaded.length} models ready${draftDownloadedCount > 0 ? ` (+${draftDownloadedCount} draft)` : ""}${runningDownloadedCount ? ` · ${runningDownloadedCount} running` : ""}${totalDownloadedBytes > 0 ? ` · ${bytes(totalDownloadedBytes)} weights` : ""}${packCache?.total_bytes ? ` · ${bytes(packCache.total_bytes)} pack cache` : ""}`,
                     )
                   : t(
                       "从「全部模型」下载，或点击右上角导入本地权重目录。",
@@ -1535,8 +1837,10 @@ export function ModelsPage() {
           ) : (
             <div className="oc-model-grid oc-support-grid">
               {filteredLocalModels.map((m) => {
-                const isRunning = engine?.state === "ready" && engine?.profile?.model_path === m.path;
-                const isStarting = engine?.state === "loading" && engine?.profile?.model_path === m.path;
+                const liveList = engine?.instances?.length ? engine.instances : engine ? [engine] : [];
+                const matchedInst = liveList.find((inst) => inst.profile?.model_path === m.path);
+                const isRunning = matchedInst?.state === "ready";
+                const isStarting = matchedInst?.state === "loading";
                 const hasValidatedRuntime = !!runtimes?.items.some((r) => r.validated);
                 const familyTag = localModelFamily(m);
                 const quantTag = localModelQuant(m);
@@ -1714,6 +2018,126 @@ export function ModelsPage() {
               })}
             </div>
           )}
+          {packCache && (packCache.items.length > 0 || allDownloaded.length > 0) && (
+            <div className="oc-panel oc-spaced" id="models-pack-cache">
+              <div className="oc-list-row" style={{ alignItems: "flex-start" }}>
+                <div>
+                  <h2 style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <HardDrive size={17} />
+                    {t("1CatRT 本地预打包缓存 (.1cw)", "1CatRT Local Pre-Pack Cache (.1cw)")}
+                  </h2>
+                  <p className="oc-muted">
+                    {t(
+                      "首次加载原始模型时自动生成按拓扑分片的 .1cw 缓存，二次启动直接秒级就绪；保留原始权重以便随时切换卡数或加速方式，删除模型时会自动联动清理关联缓存。",
+                      "Auto-packed .1cw shards enable instant restarts while raw weights stay intact for switching TP or accelerators. Deleting a downloaded model automatically cleans up its cached packs.",
+                    )}
+                  </p>
+                </div>
+                <div className="oc-actions">
+                  <Action
+                    variant="outline"
+                    disabled={!packCache.items.some((item) => !item.in_use)}
+                    run={async () => {
+                      const res = await mutation<{ freed_bytes?: number; skipped_in_use?: number }>(
+                        "/api/cache/packs",
+                        undefined,
+                        "DELETE",
+                      );
+                      const skipped = res?.skipped_in_use || 0;
+                      toast.success(
+                        skipped > 0
+                          ? t(
+                              `已清理闲置 .1cw 缓存（释放 ${bytes(res?.freed_bytes || 0)}，已保留 ${skipped} 个运行中缓存）`,
+                              `Cleared idle .1cw packs (${bytes(res?.freed_bytes || 0)} freed; kept ${skipped} active pack(s))`,
+                            )
+                          : t(
+                              `已清空 .1cw 预打包缓存（释放 ${bytes(res?.freed_bytes || 0)}）`,
+                              `Cleared .1cw pack cache (${bytes(res?.freed_bytes || 0)} freed)`,
+                            ),
+                      );
+                      refreshPackCache();
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    {t("清空闲置缓存", "Clear idle packs")}
+                  </Action>
+                </div>
+              </div>
+              <div className="oc-spaced">
+                <div className="oc-list-row">
+                  <div>
+                    <strong>
+                      {packCache.items.length > 0
+                        ? t(
+                            `${packCache.items.length} 个已缓存模型包 · 共 ${bytes(packCache.total_bytes)}`,
+                            `${packCache.items.length} cached pack(s) · ${bytes(packCache.total_bytes)} total`,
+                          )
+                        : t("暂无已缓存的 .1cw 模型包", "No cached .1cw packs yet")}
+                    </strong>
+                    <p className="oc-muted">
+                      <code>{packCache.cache_dir}</code>
+                    </p>
+                  </div>
+                </div>
+                {packCache.items.map((item) => {
+                  const matchedModel = item.model_path
+                    ? allDownloaded.find((m) => m.path === item.model_path)
+                    : undefined;
+                  const folderName = item.model_path ? item.model_path.split("/").pop() || item.id : item.id;
+                  const displayName = matchedModel
+                    ? modelLabel(matchedModel.name)
+                    : modelLabel(folderName.replace(/--[0-9a-f]{8,}$/i, "").replace(/--/g, "/"));
+                  return (
+                    <div className="oc-list-row" key={item.id}>
+                      <div>
+                        <strong style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          {displayName}
+                          {item.in_use && (
+                            <span className="oc-status-good" style={{ fontSize: 12, fontWeight: 550 }}>
+                              {t("使用中", "In use")}
+                            </span>
+                          )}
+                        </strong>
+                        <p className="oc-muted">
+                          TP{item.tp || item.rank_files || 1}
+                          {item.accelerator ? ` · ${item.accelerator}` : ""}
+                          {item.architecture ? ` · ${item.architecture}` : ""}
+                          {` · ${bytes(item.bytes)} · `}
+                          <code>{item.id.slice(0, 12)}</code>
+                        </p>
+                      </div>
+                      <Action
+                        variant="ghost"
+                        disabled={!!item.in_use}
+                        title={
+                          item.in_use
+                            ? t("运行中的模型正在使用此缓存，请先停止模型后再移除", "In use by a running model; stop the model first")
+                            : t("移除此预打包缓存（不影响原始模型权重）", "Remove this pack cache (keeps raw model weights)")
+                        }
+                        run={async () => {
+                          await mutation(
+                            `/api/cache/packs?pack_id=${encodeURIComponent(item.id)}`,
+                            undefined,
+                            "DELETE",
+                          );
+                          toast.success(
+                            t(
+                              `已移除缓存（释放 ${bytes(item.bytes)}）`,
+                              `Removed pack cache (${bytes(item.bytes)} freed)`,
+                            ),
+                          );
+                          refreshPackCache();
+                        }}
+                      >
+                        <Trash2 size={14} />
+                        {t("移除", "Remove")}
+                      </Action>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           {!runtimes?.items.length && (
             <p className="oc-muted oc-spaced">
               <Link to="/setup">
@@ -1774,20 +2198,28 @@ export function ModelsPage() {
                       <p className="oc-status-good">{t("已选为开机加载预设", "Selected for boot loading")}</p>
                     )}
                   </div>
-                  <span
-                    className={
-                      engine?.profile_id === p.id
-                        ? "oc-status-good"
-                        : "oc-muted"
-                    }
-                  >
-                    {engine?.profile_id === p.id
-                      ? jobLabel(engine?.state || "", t)
-                      : t("未运行", "Stopped")}
-                  </span>
+                  {(() => {
+                    const liveList = engine?.instances?.length ? engine.instances : engine ? [engine] : [];
+                    const matched = liveList.find((inst) => inst.profile_id === p.id);
+                    const activeState = matched?.state || "";
+                    return (
+                      <span className={matched ? "oc-status-good" : "oc-muted"}>
+                        {matched ? jobLabel(activeState, t) : t("未运行", "Stopped")}
+                      </span>
+                    );
+                  })()}
                 </div>
-                {engine?.profile_id === p.id && engine?.profile && ["max_model_len", "dtype", "kv_cache_dtype", "tensor_parallel_size", "gpu_uuids", "runtime_id", "ple_offload", "speculative_config", "tool_calling", "vision_enabled", "extra_args"].some(key => JSON.stringify(p[key as keyof Profile]) !== JSON.stringify(engine?.profile?.[key as keyof Profile])) &&
-                  <p className="oc-profile-change">{t("重启模型后应用已保存的设置。", "Restart the model to apply the saved settings.")}</p>}
+                {(() => {
+                  const liveList = engine?.instances?.length ? engine.instances : engine ? [engine] : [];
+                  const matched = liveList.find((inst) => inst.profile_id === p.id);
+                  return (
+                    profileHasPendingChanges(p, matched) && (
+                      <p className="oc-profile-change">
+                        {t("重启模型后应用已保存的设置。", "Restart the model to apply the saved settings.")}
+                      </p>
+                    )
+                  );
+                })()}
                 <div className="oc-actions oc-spaced">
                   <Action
                     disabled={!!engine?.maintenance}
@@ -1800,7 +2232,7 @@ export function ModelsPage() {
                     success={t("已提交启动任务", "Launch task created")}
                   >
                     <Play />
-                    {engine?.profile_id === p.id
+                    {(engine?.instances?.length ? engine.instances : engine ? [engine] : []).some((inst) => inst.profile_id === p.id && !["stopped", "failed"].includes(inst.state || "stopped"))
                       ? t("重新应用预设", "Apply profile")
                       : t("启动模型", "Start model")}
                   </Action>
@@ -1860,9 +2292,10 @@ export function ModelsPage() {
                   <Action
                     variant="ghost"
                     disabled={
-                      engine?.profile_id === p.id &&
-                      !["stopped", "failed"].includes(
-                        engine?.state || "stopped",
+                      (engine?.instances?.length ? engine.instances : engine ? [engine] : []).some(
+                        (inst) =>
+                          inst.profile_id === p.id &&
+                          !["stopped", "failed"].includes(inst.state || "stopped"),
                       )
                     }
                     run={() =>
@@ -1884,17 +2317,43 @@ export function ModelsPage() {
               accept=".json"
               onChange={async (e) => {
                 const file = e.target.files?.[0];
+                e.target.value = "";
                 if (file) {
                   try {
+                    const parsed = JSON.parse(await file.text());
+                    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                      throw new Error("invalid");
+                    }
+                    const base: Partial<Profile> = {
+                      name: "",
+                      model_path: "",
+                      runtime_id: "",
+                      served_model_name: "",
+                      dtype: "half",
+                      tensor_parallel_size: 1,
+                      gpu_uuids: [],
+                      kv_cache_dtype: "auto",
+                      attention_backend: "auto",
+                      max_model_len: 32768,
+                      max_num_batched_tokens: 4096,
+                      max_num_seqs: 4,
+                      gpu_memory_utilization: 0.85,
+                      enable_prefix_caching: true,
+                      enforce_eager: false,
+                      extra_args: [],
+                    };
                     setEditor({
                       profile: {
-                        ...JSON.parse(await file.text()),
+                        ...base,
+                        ...parsed,
+                        gpu_uuids: Array.isArray(parsed.gpu_uuids) ? parsed.gpu_uuids : [],
+                        extra_args: Array.isArray(parsed.extra_args) ? parsed.extra_args : [],
                         id: undefined,
                       },
                     });
                   } catch {
                     setCommand(
-                      t("文件不是有效的 JSON。", "Invalid JSON file."),
+                      t("文件不是有效的预设 JSON 对象。", "Invalid profile JSON object."),
                     );
                   }
                 }

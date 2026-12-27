@@ -121,6 +121,20 @@ def run(id: str):
     except BaseException as error:
         traceback.print_exc()
         job.fail(error)
+        if not isinstance(error, Cancelled):
+            try:
+                kind = (job.record or {}).get("kind", "")
+                if kind in {"download_model", "creative_download", "install_runtime"}:
+                    from . import crash_reporter
+
+                    crash_reporter.report_job_failure(
+                        job_id=id,
+                        kind=kind,
+                        payload=job.payload,
+                        error=str(error) or type(error).__name__,
+                    )
+            except Exception:
+                pass
         return 1
     return 0
 

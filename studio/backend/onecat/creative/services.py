@@ -53,31 +53,57 @@ def endpoint(value: str) -> str:
 
 
 def runtime_support(runtime: dict, kind: str = "h3-local") -> bool:
-    source = Path(runtime.get("capabilities", {}).get("source_path", ""))
+    from . import h3_image, h3_video
+
+    if kind == "image-local" and h3_image.supported(runtime):
+        return True
+    if kind == "h3-local" and h3_video.supported(runtime):
+        return True
+    raw_source = str(runtime.get("capabilities", {}).get("source_path") or "").strip()
+    if not raw_source:
+        return False
+    source = Path(raw_source)
     if source.name == "__init__.py":
         source = source.parent
-    if kind == "image-local":
-        return bool(runtime.get("validated") and (source / "image" / "server.py").is_file()
-                    and (source / "model_executor" / "models" / "z_image" / "pipeline.py").is_file())
-    return (
-        runtime.get("validated", False)
-        and (source / "video" / "server.py").is_file()
-        and (source / "video" / "protocol.py").is_file()
-    )
+    try:
+        if kind == "image-local":
+            return bool(
+                runtime.get("validated")
+                and (source / "image" / "server.py").is_file()
+                and (source / "model_executor" / "models" / "z_image" / "pipeline.py").is_file()
+            )
+        return (
+            runtime.get("validated", False)
+            and (source / "video" / "server.py").is_file()
+            and (source / "video" / "protocol.py").is_file()
+        )
+    except OSError:
+        return False
 
 
 def local_paths(record: dict):
+    from . import h3_image, h3_video
+
     root = Path(record["model"]).expanduser().resolve()
     if not root.is_dir():
         raise ValueError(
             "Download or import the local H3 model first; remote model IDs are not accepted"
         )
     if record["kind"] == "image-local":
-        if record.get("checkpoint") not in {"z-image-turbo", "z-image"}:
+        checkpoint = record.get("checkpoint", "")
+        if h3_image.is_checkpoint(checkpoint):
+            h3_image.validate_root(root, checkpoint)
+            record["model"] = str(root)
+            return
+        if checkpoint not in {"z-image-turbo", "z-image"}:
             raise ValueError("Choose a supported native image checkpoint")
         for folder in ("transformer", "text_encoder", "tokenizer", "vae", "scheduler"):
             if not (root / folder).is_dir():
                 raise ValueError(f"Missing local image component: {folder}")
+        record["model"] = str(root)
+        return
+    if record["kind"] == "h3-local" and h3_video.is_checkpoint(record.get("checkpoint")):
+        h3_video.validate_root(root, record["checkpoint"])
         record["model"] = str(root)
         return
     for folder in ("text_encoder", "tokenizer", "processor", "video_vae", "audio_vae"):
@@ -134,13 +160,36 @@ def save(value: Service) -> dict:
         ):
             raise ValueError("This service has pending creative tasks")
     if value.kind in {"h3-local", "image-local"}:
+        from . import h3_image, h3_video
+
         runtime = require("runtimes", value.runtime_id)
-        if not runtime_support(runtime, record["kind"]):
+        if value.kind == "image-local" and h3_image.is_checkpoint(value.checkpoint):
+            if not h3_image.supported(runtime):
+                raise ValueError(
+                    "Import a 1CatRT runtime with native MiniMax-H3-Image support in Setup."
+                )
+        elif value.kind == "h3-local" and h3_video.is_checkpoint(value.checkpoint):
+            if not h3_video.supported(runtime):
+                raise ValueError(
+                    "Import a 1CatRT runtime with native MiniMax-H3-Video support in Setup."
+                )
+        elif not runtime_support(runtime, record["kind"]):
             raise ValueError(
-                "Import a development runtime with the native H3 media API in Setup."
+                "Import a runtime with the required native media API in Setup."
             )
-        if value.kind == "image-local" and len(value.gpu_uuids) != 1:
-            raise ValueError("Native Z-Image requires exactly one GPU")
+        if value.kind == "image-local":
+            if h3_image.is_checkpoint(value.checkpoint):
+                if len(value.gpu_uuids) not in {2, 4}:
+                    raise ValueError(
+                        "MiniMax-H3-Image requires 2 GPUs (compact mode) or 4 GPUs (full speed)"
+                    )
+            elif len(value.gpu_uuids) != 1:
+                raise ValueError("Native Z-Image requires exactly one GPU")
+        elif value.kind == "h3-local" and h3_video.is_checkpoint(value.checkpoint):
+            if len(value.gpu_uuids) not in {2, 4}:
+                raise ValueError(
+                    "MiniMax-H3-Video requires 2 GPUs (compact mode) or 4 GPUs (full speed)"
+                )
         if not value.gpu_uuids or len(value.gpu_uuids) != len(set(value.gpu_uuids)):
             raise ValueError("Select an explicit set of GPUs")
         known = {g["uuid"] for g in gpu.snapshot()["gpus"]}
@@ -182,6 +231,17 @@ def instance(identity: str) -> dict:
             identity,
             {"state": "failed", "error": "Creative service process exited; load it again"},
         )
+        try:
+            from .. import crash_reporter
+
+            crash_reporter.report_creative_failure(
+                event_type="creative_runtime_crash",
+                service=db.get("creative_services", identity),
+                error="Creative service process exited unexpectedly",
+                logfile=state_root() / "logs" / f"creative-{identity}.log",
+            )
+        except Exception:
+            pass
     return result
 
 
@@ -322,7 +382,7 @@ def mark_stopping(identity, allow_waiting_preparations=False):
         conn.execute("BEGIN IMMEDIATE")
         if conn.execute(
             "SELECT 1 FROM records WHERE bucket='creative_runs' AND json_extract(data,'$.service_id')=? AND json_extract(data,'$.state') NOT IN ('completed','failed','cancelled') "
-            "AND (?=0 OR json_extract(data,'$.preparation_id') IS NULL OR json_extract(data,'$.upstream_id') IS NOT NULL) LIMIT 1",
+            "AND (?=0 OR json_extract(data,'$.preparation_id') IS NULL OR json_extract(data,'$.upstream_id') IS NOT NULL OR json_extract(data,'$.stage')='submitting') LIMIT 1",
             (identity, int(allow_waiting_preparations)),
         ).fetchone():
             raise ServiceBusy(
@@ -388,7 +448,16 @@ def check(record: dict) -> dict:
                 raise ValueError("The loaded image checkpoint differs from this recipe")
         response = http.get("/v1/models")
         response.raise_for_status()
-        expected = record.get("checkpoint") if record["kind"] == "image-local" else record["model"]
+        from . import h3_video
+
+        is_native_video = record["kind"] == "h3-local" and h3_video.is_checkpoint(
+            record.get("checkpoint")
+        )
+        expected = (
+            record.get("checkpoint")
+            if (record["kind"] == "image-local" or is_native_video)
+            else record["model"]
+        )
         if expected not in [m.get("id") for m in response.json().get("data", [])]:
             raise ValueError("The selected model is not exposed by this service")
     with db.connect() as conn:
@@ -451,6 +520,23 @@ def stop_owned(identity: str):
         raise ValueError(
             "模型进程尚未退出，请重试卸载 / Model processes have not exited; retry unloading"
         )
+    # Wait briefly for NVML to clear exited PIDs so an immediately following LLM
+    # or creative launch does not race against driver-side VRAM teardown.
+    stopped_pids = set(tracked.keys())
+    if stopped_pids:
+        settle_deadline = time.monotonic() + 3.0
+        while time.monotonic() < settle_deadline:
+            with contextlib.suppress(Exception):
+                snap = gpu.snapshot()
+                active_gpu_pids = {
+                    int(p["pid"])
+                    for dev in snap.get("gpus") or []
+                    for p in dev.get("processes") or []
+                    if isinstance(p, dict) and p.get("pid") is not None
+                }
+                if not (stopped_pids & active_gpu_pids):
+                    break
+            time.sleep(0.2)
     db.patch(
         "creative_instances",
         identity,
@@ -472,51 +558,76 @@ def lifecycle(job: Job):
         raise
     except BaseException as error:
         identity = job.payload["service_id"]
+        err_msg = str(error) or type(error).__name__
         db.patch(
             "creative_instances",
             identity,
-            {"state": "failed", "error": str(error) or type(error).__name__, "job_id": job.id},
+            {"state": "failed", "error": err_msg, "job_id": job.id},
         )
+        try:
+            from .. import crash_reporter
+
+            crash_reporter.report_creative_failure(
+                event_type="creative_startup_failed",
+                service=db.get("creative_services", identity),
+                error=err_msg,
+                logfile=state_root() / "logs" / f"creative-{identity}.log",
+            )
+        except Exception:
+            pass
         raise
 
 
 async def monitor():
     """Reconcile process and HTTP health only; never start models or change GPUs."""
+    health_failures: dict[str, int] = {}
     while True:
-        for record in db.all_records("creative_services"):
-            current = instance(record["id"])
-            if current.get("state") not in {"ready", "loading", "unavailable"}:
-                continue
-            try:
-                await asyncio.to_thread(check, record)
-            except (httpx.HTTPError, ValueError, OSError) as error:
-                if current["state"] in {"ready", "unavailable"}:
-                    # A delayed check must not overwrite a newer stop, edit,
-                    # deletion or successful health check from another worker.
-                    with db.connect() as conn:
-                        conn.execute("BEGIN IMMEDIATE")
-                        latest = conn.execute(
-                            "SELECT data FROM records WHERE bucket='creative_services' AND id=?",
-                            (record["id"],),
-                        ).fetchone()
-                        row = conn.execute(
-                            "SELECT data FROM records WHERE bucket='creative_instances' AND id=?",
-                            (record["id"],),
-                        ).fetchone()
-                        if (
-                            latest
-                            and row
-                            and json.loads(latest[0]) == record
-                            and json.loads(row[0]) == current
-                        ):
-                            current.update(
-                                state="unavailable",
-                                error=str(error) or "Creative service health check failed",
-                            )
-                            conn.execute(
-                                "UPDATE records SET data=?,updated=? WHERE bucket='creative_instances' AND id=?",
-                                (json.dumps(current), time.time(), record["id"]),
-                            )
+        try:
+            for record in db.all_records("creative_services"):
+                sid = record["id"]
+                current = instance(sid)
+                if current.get("state") not in {"ready", "loading", "unavailable"}:
+                    health_failures.pop(sid, None)
+                    continue
+                try:
+                    await asyncio.to_thread(check, record)
+                    health_failures.pop(sid, None)
+                except (httpx.HTTPError, ValueError, OSError) as error:
+                    if current["state"] in {"ready", "unavailable"}:
+                        fails = health_failures.get(sid, 0) + 1
+                        health_failures[sid] = fails
+                        if current["state"] == "ready" and fails < 3:
+                            continue
+                        # A delayed check must not overwrite a newer stop, edit,
+                        # deletion or successful health check from another worker.
+                        with db.connect() as conn:
+                            conn.execute("BEGIN IMMEDIATE")
+                            latest = conn.execute(
+                                "SELECT data FROM records WHERE bucket='creative_services' AND id=?",
+                                (sid,),
+                            ).fetchone()
+                            row = conn.execute(
+                                "SELECT data FROM records WHERE bucket='creative_instances' AND id=?",
+                                (sid,),
+                            ).fetchone()
+                            if (
+                                latest
+                                and row
+                                and json.loads(latest[0]) == record
+                                and json.loads(row[0]) == current
+                            ):
+                                current.update(
+                                    state="unavailable",
+                                    error=str(error) or "Creative service health check failed",
+                                )
+                                conn.execute(
+                                    "UPDATE records SET data=?,updated=? WHERE bucket='creative_instances' AND id=?",
+                                    (json.dumps(current), time.time(), sid),
+                                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
         await asyncio.sleep(10)
 
 
@@ -540,14 +651,28 @@ def _lifecycle(job: Job):
             raise ServiceBusy(
                 "An owned service is still starting or stopping; inspect its existing task"
             )
+        from . import h3_image, h3_video
+
         runtime = require("runtimes", record["runtime_id"])
-        if not runtime_support(runtime, record["kind"]):
-            raise ValueError("The runtime no longer provides the H3 media API")
+        is_h3_image = record["kind"] == "image-local" and h3_image.is_checkpoint(
+            record.get("checkpoint")
+        )
+        is_h3_video = record["kind"] == "h3-local" and h3_video.is_checkpoint(
+            record.get("checkpoint")
+        )
+        if is_h3_image:
+            if not h3_image.supported(runtime):
+                raise ValueError("The runtime no longer provides native MiniMax-H3-Image support")
+        elif is_h3_video:
+            if not h3_video.supported(runtime):
+                raise ValueError("The runtime no longer provides native MiniMax-H3-Video support")
+        elif not runtime_support(runtime, record["kind"]):
+            raise ValueError("The runtime no longer provides the required native media API")
         from .fasth3 import is_service, supported
 
         if is_service(record) and not supported(runtime, record["attention_backend"] == "FASTVIDEO_VSA"):
             raise ValueError("The runtime no longer provides the required FastH3 kernels")
-        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        if record["kind"] == "h3-local" and (not shutil.which("ffmpeg") or not shutil.which("ffprobe")):
             raise ValueError("H3 needs FFmpeg and FFprobe on the server before loading")
         local_paths(record)
         if job.payload.get("generation_run_id"):
@@ -561,11 +686,25 @@ def _lifecycle(job: Job):
                 "所选 GPU 被外部程序占用，请释放后重试 / Selected GPUs are in use by an external program; release them first."
             )
         release_overlapping(job, record["gpu_uuids"], keep=record["id"])
-        text = engine.private_state()
-        if set(record["gpu_uuids"]).intersection((text.get("profile") or {}).get("gpu_uuids", [])):
+        overlapping_llms = engine.overlapping_instances(record["gpu_uuids"])
+        if overlapping_llms:
             job.update("releasing_model", detail="释放文本模型 / Unloading text model")
             with engine.text_maintenance(job):
-                engine.stop(job)
+                for inst in overlapping_llms:
+                    iid = engine.instance_id_of(inst) or None
+                    prof_id = inst.get("profile_id")
+                    if iid or prof_id:
+                        engine.stop(job, instance_id=iid, profile_id=prof_id)
+                    else:
+                        engine.stop(job, stop_all=True)
+        else:
+            text = engine.private_state()
+            if text.get("pid") and set(record["gpu_uuids"]).intersection(
+                (text.get("profile") or {}).get("gpu_uuids", [])
+            ):
+                job.update("releasing_model", detail="释放文本模型 / Unloading text model")
+                with engine.text_maintenance(job):
+                    engine.stop(job)
         job.check_cancelled()
         from ..gpu_control import ensure_saved
 
@@ -575,45 +714,68 @@ def _lifecycle(job: Job):
             port = sock.getsockname()[1]
         output = state_root() / "jobs" / "creative-output" / record["id"]
         output.mkdir(parents=True, exist_ok=True)
-        argv = [
-            runtime["python_path"],
-            "-m",
-            "vllm.entrypoints.cli.video",
-            "video",
-            "serve",
-            "--model",
-            record["model"],
-            "--partition",
-            record["partition"],
-            "--tensor-parallel-size",
-            str(len(devices)),
-            "--attention-backend",
-            record["attention_backend"],
-            "--output-dir",
-            str(output),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ]
-        if record["kind"] == "image-local":
-            argv = [runtime["python_path"], "-m", "vllm.entrypoints.cli.image", "image",
-                    "--model", record["model"], "--checkpoint", record["checkpoint"],
-                    "--output-dir", str(output), "--host", "127.0.0.1", "--port", str(port)]
-        for key in ("transformer_path", "lora_path"):
-            if record.get(key):
-                argv += ["--" + key.replace("_", "-"), record[key]]
-        from .fastpath import launch_options
+        fast_options: list[str] = []
+        if is_h3_image:
+            argv = h3_image.build_argv(runtime, record, output, port, len(devices))
+        elif is_h3_video:
+            argv = h3_video.build_argv(runtime, record, output, port, len(devices))
+        elif record["kind"] == "image-local":
+            argv = [
+                runtime["python_path"],
+                "-m",
+                "vllm.entrypoints.cli.image",
+                "image",
+                "--model",
+                record["model"],
+                "--checkpoint",
+                record["checkpoint"],
+                "--output-dir",
+                str(output),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ]
+        else:
+            argv = [
+                runtime["python_path"],
+                "-m",
+                "vllm.entrypoints.cli.video",
+                "video",
+                "serve",
+                "--model",
+                record["model"],
+                "--partition",
+                record["partition"],
+                "--tensor-parallel-size",
+                str(len(devices)),
+                "--attention-backend",
+                record["attention_backend"],
+                "--output-dir",
+                str(output),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ]
+            for key in ("transformer_path", "lora_path"):
+                if record.get(key):
+                    argv += ["--" + key.replace("_", "-"), record[key]]
+            from .fastpath import launch_options
 
-        fast_options = launch_options(runtime, record, devices)
-        argv.extend(fast_options)
+            fast_options = launch_options(runtime, record, devices)
+            argv.extend(fast_options)
         job.update("loading_weights", detail="正在启动模型进程 / Starting model process", phase_progress=None)
         logfile = state_root() / "logs" / f"creative-{record['id']}.log"
         engine.archive_engine_log(logfile, current.get("job_id"))
+        proc_env = engine.runtime_env(runtime, record)
+        if is_h3_image or is_h3_video:
+            # Allow V100 to reach full 1530 MHz SM boost clocks during diffusion bursts.
+            proc_env.pop("CUDA_DISABLE_PERF_BOOST", None)
         with logfile.open("wb") as log:
             proc = subprocess.Popen(
                 argv,
-                env=engine.runtime_env(runtime, record),
+                env=proc_env,
                 cwd=runtime.get("working_directory") or None,
                 stdout=log,
                 stderr=subprocess.STDOUT,

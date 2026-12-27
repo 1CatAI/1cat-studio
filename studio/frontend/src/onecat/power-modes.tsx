@@ -461,7 +461,19 @@ export function PowerModes() {
                       )}
                     </Button>
                     <Button ref={manualTrigger} variant="ghost" disabled={!canSubmit}
-                      onClick={() => { setManualError(""); setManual(true); }}><SlidersHorizontal size={15}/>{t("手动调节", "Manual controls")}</Button>
+                      onClick={() => {
+                        setManualError("");
+                        const liveWatts = scopeDevices.find((d) => typeof d.actual?.power_limit_w === "number" && d.actual.power_limit_w > 0)?.actual?.power_limit_w;
+                        const modeWatts = activeMode ? Number(activeMode.watts) : NaN;
+                        if (typeof liveWatts === "number" && Number.isFinite(liveWatts)) {
+                          setWatts(Math.round(liveWatts));
+                        } else if (Number.isFinite(modeWatts) && modeWatts > 0) {
+                          setWatts(Math.round(modeWatts));
+                        }
+                        const liveClock = scopeDevices.find((d) => d.actual?.clock_policy_known)?.actual?.graphics_clock_mhz;
+                        setClock(typeof liveClock === "number" && liveClock > 0 ? Math.round(liveClock) : 0);
+                        setManual(true);
+                      }}><SlidersHorizontal size={15}/>{t("手动调节", "Manual controls")}</Button>
 						{!waiting && hasTaskDetails &&
 							<Button variant="ghost" onClick={openTask}>{t("任务详情", "Task details")}</Button>}
 					</div>

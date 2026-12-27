@@ -47,7 +47,14 @@ export function ChatToolbar({ title, threadId, busy, newChatDisabled, reconnecti
         <div className="oc-chat-title-slot" aria-live="polite" aria-atomic="true">
           {title && <h2 key={threadId + ":" + title} className="oc-chat-title" title={title}><span>{title}</span></h2>}
         </div>
-        <Button type="button" className="oc-chat-new" onClick={onNew} disabled={newChatDisabled}>
+        <Button
+          type="button"
+          className="oc-chat-new"
+          aria-label={t("新建对话", "New chat")}
+          title={t("新建对话", "New chat")}
+          onClick={onNew}
+          disabled={newChatDisabled}
+        >
           <SquarePen aria-hidden="true" /><span>{t("新建对话", "New chat")}</span>
         </Button>
       </header>

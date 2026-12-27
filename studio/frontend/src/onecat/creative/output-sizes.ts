@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
 export type Size = [number, number];
-const ratios: Size[] = [[16, 9], [9, 16], [1, 1], [4, 3], [3, 4], [3, 2], [2, 3], [21, 9]];
+const ratios: Size[] = [[16, 9], [9, 16], [1, 1], [4, 3], [3, 4], [3, 2], [2, 3], [21, 9], [9, 21]];
 
 export function aspectRatio(width: number, height: number): string {
   const closest = [...ratios].sort((a, b) =>

@@ -318,6 +318,36 @@ def test_vram_flash_next_nvfp4_layer_count_and_8gpu_dual_split():
     assert len(engine.overlapping_instances([g["uuid"] for g in gpus_8x32[:4]])) == 1
 
 
+def test_public_instance_view_preserves_launched_profile_for_diff():
+    """Runtime-resolved profile telemetry (e.g. dflash -> dflash2 + dynamic) must keep launched_profile visible."""
+    saved = {
+        "id": "p-qwen4",
+        "name": "Qwen4-35B-A3B",
+        "speculative_config": {"method": "dflash", "model": "/models/draft"},
+    }
+    resolved = {
+        **saved,
+        "speculative_config": {"method": "dflash2", "dynamic": True, "model": "/models/draft"},
+    }
+    raw = {
+        "instance_id": "inst-q4",
+        "state": "ready",
+        "pid": 1234,
+        "api_key": "secret-should-hide",
+        "profile_id": "p-qwen4",
+        "profile": resolved,
+        "launched_profile": saved,
+        "started_at": 100.0,
+        "ready_at": 120.0,
+    }
+    view = engine._public_instance_view(raw, None, {"completed", "failed", "cancelled"})
+    assert "api_key" not in view
+    assert view["profile"]["speculative_config"]["method"] == "dflash2"
+    assert view["launched_profile"]["speculative_config"]["method"] == "dflash"
+    assert "dynamic" not in view["launched_profile"]["speculative_config"]
+
+
+
 def test_agent_pasted_image_attachment_upload(client):
     """Pasting an image in Agent uploads to .onecat-attachments/ inside the project workspace."""
     created = client.post("/api/agent/projects", json={"name": "Paste Test"})
@@ -331,4 +361,44 @@ def test_agent_pasted_image_attachment_upload(client):
     assert upload.status_code == 200, upload.text
     assert upload.json()["path"] == ".onecat-attachments/paste-1.png"
     assert upload.json()["bytes"] == len(png_bytes)
+
+    raw = client.get(f"/api/agent/projects/{pid}/file/raw?path=.onecat-attachments/paste-1.png")
+    assert raw.status_code == 200
+    assert raw.headers["content-type"] == "image/png"
+    assert raw.headers["x-content-type-options"] == "nosniff"
+    assert raw.content == png_bytes
+
+    # Even if workspace .onecat-attachments/ is later cleared by the user or agent,
+    # the durable mirror still serves historical chat thumbnails cleanly.
+    from onecat.agent import projects as agent_projects
+
+    ws_file = agent_projects.root(pid) / ".onecat-attachments/paste-1.png"
+    ws_file.unlink()
+    raw_after_clean = client.get(f"/api/agent/projects/{pid}/file/raw?path=.onecat-attachments/paste-1.png")
+    assert raw_after_clean.status_code == 200
+    assert raw_after_clean.content == png_bytes
+
+    # SVG must never be served inline as image/svg+xml
+    svg_upload = client.post(
+        f"/api/agent/projects/{pid}/files?path=.onecat-attachments/test.svg",
+        files={"file": ("test.svg", b"<svg></svg>", "image/svg+xml")},
+    )
+    assert svg_upload.status_code == 200
+    svg_raw = client.get(f"/api/agent/projects/{pid}/file/raw?path=.onecat-attachments/test.svg")
+    assert svg_raw.status_code == 200
+    assert svg_raw.headers["content-type"] == "application/octet-stream"
+
+    # Prompt formatting keeps user display text clean while instructing model to read_image
+    from onecat.agent.tasks import _format_attachment_prompt
+
+    display, clean_att, model_prompt = _format_attachment_prompt(
+        "报错了啊", [".onecat-attachments/paste-1.png"]
+    )
+    assert display == "报错了啊"
+    assert clean_att == [".onecat-attachments/paste-1.png"]
+    assert "read_image" not in display
+    assert "read_image" in model_prompt
+    assert ".onecat-attachments/paste-1.png" in model_prompt
+    with pytest.raises(ValueError):
+        _format_attachment_prompt("bad", ["../escape.png"])
 

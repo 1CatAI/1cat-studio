@@ -25,6 +25,10 @@ class Parameters(Strict):
     # Native H3 counts sigma positions. UI variants select actual denoiser
     # evaluations and resolve this field internally, never exposing a raw knob.
     num_inference_steps: int | None = Field(default=None, ge=2, le=101)
+    # MiniMax-H3-Image generation canvas area floor (1024..=4194304).
+    min_generation_area: int | None = Field(default=None, ge=1024, le=4194304)
+    # MiniMax-H3-Video Ref2VA reference image resize policy ('match' or 'max').
+    ref_image_size: Literal["match", "max"] | None = None
 
 
 class Node(Strict):
@@ -97,7 +101,8 @@ class Service(Strict):
     api_key: str | None = Field(default=None, max_length=4096)
     partition: Literal["fl2va", "ref2va"] = "fl2va"
     image_edit: bool = False
-    checkpoint: Literal["", "z-image-turbo", "z-image"] = ""
+    checkpoint: Literal["", "z-image-turbo", "z-image", "h3-image-int8", "h3-image-nvfp4", "h3-video-int8"] = ""
+    low_vram: bool = False
     runtime_id: str = Field(default="", max_length=80)
     gpu_uuids: list[str] = Field(default_factory=list, max_length=32)
     transformer_path: str = Field(default="", max_length=2000)

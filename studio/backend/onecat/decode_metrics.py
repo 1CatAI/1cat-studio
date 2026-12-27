@@ -8,6 +8,7 @@ proxy boundary; it does not claim to measure vLLM's internal prefill scheduler.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -33,6 +34,7 @@ class _Request:
     finished: float | None = None
     last_output: float | None = None
     passthrough: bool = False
+    instance_key: str = "default"
 
     def wake(self):
         if self.loop and self.loop.is_running():
@@ -71,13 +73,18 @@ class DecodeAggregator:
         capacity=1,
         now=None,
         passthrough=False,
+        instance_key="default",
     ):
         now = time.monotonic() if now is None else now
+        ikey = str(instance_key or "default")
         with self._lock:
             self._prune(now)
             if request_id in self._requests:
                 return self._requests[request_id].waiting
-            running = sum(r.finished is None and not r.waiting for r in self._requests.values())
+            running = sum(
+                r.finished is None and not r.waiting and r.instance_key == ikey
+                for r in self._requests.values()
+            )
             request = _Request(
                 bucket if bucket in BUCKETS else "api",
                 task_id,
@@ -85,6 +92,7 @@ class DecodeAggregator:
                 max(1, capacity),
                 running >= max(1, capacity),
                 passthrough=bool(passthrough),
+                instance_key=ikey,
             )
             try:
                 request.loop = asyncio.get_running_loop()
@@ -107,8 +115,18 @@ class DecodeAggregator:
         for choice in event.get("choices", []):
             ids = choice.get("token_ids")
             delta = choice.get("delta") or {}
-            if not (ids or choice.get("text") or any(delta.get(k) for k in
-                    ("content", "reasoning_content", "reasoning", "tool_calls"))):
+            has_text = bool(
+                choice.get("text")
+                or any(delta.get(k) for k in ("content", "reasoning_content", "reasoning"))
+            )
+            has_tool_calls = bool(delta.get("tool_calls"))
+            if not (ids or has_text or has_tool_calls):
+                continue
+            # 1CatRT 2.1.0's incremental typewriter tool-call parser emits synthetic
+            # structural frames (e.g. '{"' / tool header) with `token_ids: null` while
+            # accounting for every real token on adjacent frames; do not let those
+            # zero-token structural frames poison `complete_ids`.
+            if not ids and has_tool_calls and not has_text:
                 continue
             output = True
             if (choice.get("index", 0) != 0 or not isinstance(ids, list) or not ids
@@ -204,9 +222,13 @@ class DecodeAggregator:
             request.finished = now
             if request.waiting:
                 request.wake()
-            running = sum(r.finished is None and not r.waiting for r in self._requests.values())
+            ikey = request.instance_key
+            running = sum(
+                r.finished is None and not r.waiting and r.instance_key == ikey
+                for r in self._requests.values()
+            )
             for queued in self._requests.values():
-                if queued.finished is not None or not queued.waiting:
+                if queued.finished is not None or not queued.waiting or queued.instance_key != ikey:
                     continue
                 if running >= queued.capacity:
                     break
@@ -284,91 +306,119 @@ aggregator = DecodeAggregator()
 
 
 class EngineMetricsRateTracker:
-    """Lightweight fallback sampler for vLLM /metrics when proxy token-ID stream has no live rate."""
+    """Lightweight fallback sampler for 1CatRT / vLLM `/metrics` when proxy stream has no live rate."""
 
     def __init__(self, max_age_s: float = 15.0):
         self._lock = RLock()
-        self._samples: deque[tuple[float, float]] = deque()
-        self._last_poll: float = 0.0
-        self._last_port: int | None = None
-        self._running: int = 0
-        self._waiting: int = 0
+        self._by_port: dict[int, dict] = {}
         self._max_age_s = max_age_s
 
     def reset(self):
         with self._lock:
-            self._samples.clear()
-            self._last_poll = 0.0
-            self._last_port = None
-            self._running = 0
-            self._waiting = 0
+            self._by_port.clear()
+
+    @staticmethod
+    def _parse_prometheus_metrics(text: str) -> dict:
+        vllm_gen: float | None = None
+        onecat_gen: float | None = None
+        onecat_gauge_tps: float | None = None
+        vllm_running = 0
+        onecat_running = 0
+        vllm_waiting = 0
+        onecat_waiting = 0
+        for line in text.splitlines():
+            if not line or line.startswith("#"):
+                continue
+            if not line.startswith(("vllm:", "onecat_")):
+                continue
+            parts = line.rsplit(" ", 1)
+            if len(parts) != 2:
+                continue
+            metric = parts[0].split("{", 1)[0]
+            try:
+                val = float(parts[1])
+            except ValueError:
+                continue
+            if not math.isfinite(val):
+                continue
+            if metric == "onecat_generation_tokens_total":
+                onecat_gen = (onecat_gen or 0.0) + val
+            elif metric == "onecat_decode_tokens_per_second":
+                onecat_gauge_tps = (onecat_gauge_tps or 0.0) + val
+            elif metric == "onecat_requests_running":
+                onecat_running += round(val)
+            elif metric == "onecat_requests_waiting":
+                onecat_waiting += round(val)
+            elif metric == "vllm:generation_tokens_total":
+                vllm_gen = (vllm_gen or 0.0) + val
+            elif metric == "vllm:num_requests_running":
+                vllm_running += round(val)
+            elif metric == "vllm:num_requests_waiting":
+                vllm_waiting += round(val)
+        return {
+            "gen_total": onecat_gen if onecat_gen is not None else vllm_gen,
+            "gauge_tps": onecat_gauge_tps,
+            "running": max(0, onecat_running, vllm_running),
+            "waiting": max(0, onecat_waiting, vllm_waiting),
+        }
 
     def sample(self, port: int, api_key: str | None, window_s: float = 2.0) -> dict | None:
-        import math
         import urllib.request
 
         now = time.monotonic()
         with self._lock:
-            if self._last_port != port:
-                self._samples.clear()
-                self._last_port = port
-                self._last_poll = 0.0
-                self._running = 0
-                self._waiting = 0
-            should_poll = (now - self._last_poll) >= 0.45
+            slot = self._by_port.setdefault(
+                port,
+                {
+                    "samples": deque(),
+                    "last_poll": 0.0,
+                    "running": 0,
+                    "waiting": 0,
+                    "gauge_tps": 0.0,
+                },
+            )
+            should_poll = (now - slot["last_poll"]) >= 0.45
             if should_poll:
-                self._last_poll = now
+                slot["last_poll"] = now
 
         if should_poll:
             headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
             req = urllib.request.Request(f"http://127.0.0.1:{port}/metrics", headers=headers)
-            gen_total: float | None = None
-            running = 0
-            waiting = 0
             try:
-                with urllib.request.urlopen(req, timeout=0.35) as resp:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(req, timeout=0.35) as resp:
                     text = resp.read().decode("utf-8", errors="ignore")
-                for line in text.splitlines():
-                    if not line.startswith("vllm:"):
-                        continue
-                    parts = line.rsplit(" ", 1)
-                    if len(parts) != 2:
-                        continue
-                    name = parts[0].split("{", 1)[0].removeprefix("vllm:")
-                    try:
-                        val = float(parts[1])
-                    except ValueError:
-                        continue
-                    if not math.isfinite(val):
-                        continue
-                    if name == "generation_tokens_total":
-                        gen_total = (gen_total or 0.0) + val
-                    elif name == "num_requests_running":
-                        running += int(round(val))
-                    elif name == "num_requests_waiting":
-                        waiting += int(round(val))
-            except Exception:
+                parsed = self._parse_prometheus_metrics(text)
+            except (OSError, ValueError):
                 return None
 
             with self._lock:
-                self._running = max(0, running)
-                self._waiting = max(0, waiting)
+                slot["running"] = parsed["running"]
+                slot["waiting"] = parsed["waiting"]
+                slot["gauge_tps"] = (
+                    parsed["gauge_tps"]
+                    if parsed["gauge_tps"] is not None and parsed["gauge_tps"] > 0
+                    else 0.0
+                )
+                gen_total = parsed["gen_total"]
+                samples = slot["samples"]
                 if gen_total is not None:
                     # Counter reset (new engine on same port) -> clear older points
-                    if self._samples and gen_total < self._samples[-1][1]:
-                        self._samples.clear()
-                    self._samples.append((now, gen_total))
+                    if samples and gen_total < samples[-1][1]:
+                        samples.clear()
+                    samples.append((now, gen_total))
                     cutoff = now - self._max_age_s
-                    while self._samples and self._samples[0][0] < cutoff:
-                        self._samples.popleft()
+                    while samples and samples[0][0] < cutoff:
+                        samples.popleft()
 
         with self._lock:
+            samples = slot["samples"]
             rate = 0.0
-            if len(self._samples) >= 2:
-                latest_t, latest_v = self._samples[-1]
+            if len(samples) >= 2:
+                latest_t, latest_v = samples[-1]
                 target_t = latest_t - max(0.5, float(window_s))
-                base_t, base_v = self._samples[0]
-                for st, sv in self._samples:
+                base_t, base_v = samples[0]
+                for st, sv in samples:
                     if st <= target_t:
                         base_t, base_v = st, sv
                     else:
@@ -377,10 +427,13 @@ class EngineMetricsRateTracker:
                 dv = latest_v - base_v
                 if dt >= 0.2 and dv > 0:
                     rate = dv / dt
+            elif slot["running"] > 0 and slot["gauge_tps"] > 0:
+                # Warm-start on the very first poll before two counter samples exist.
+                rate = slot["gauge_tps"]
             return {
                 "decode_tokens_s": rate,
-                "active_requests": self._running,
-                "waiting_requests": self._waiting,
+                "active_requests": slot["running"],
+                "waiting_requests": slot["waiting"],
             }
 
 

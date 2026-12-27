@@ -35,19 +35,8 @@ def installer():
     return next((path for path in candidates if path.is_file()), candidates[0])
 
 
-def helper_check():
-    if not gpu.helper_path().is_file():
-        return {}
-    try:
-        result = subprocess.run(
-            ["sudo", "-n", str(gpu.helper_path()), "check"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        return json.loads(result.stdout) if result.returncode == 0 else {}
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return {}
+def helper_check(*, force: bool = False):
+    return gpu.helper_check_info(force=force)
 
 
 def stored_binding():
@@ -274,6 +263,7 @@ def configure(job: Job):
                 "System authorization was not completed. Approve the server desktop dialog; headless servers need administrator authorization during installation."
             )
         job.update("checking_gpu_control")
+        gpu.invalidate_helper_cache()
         checked = helper_check()
         if not checked.get("available"):
             raise ValueError(
@@ -317,7 +307,7 @@ def _run_su_pty(sudo_user: str, command: list[str], password: str, timeout: int 
         sudo_bin = shutil.which("sudo")
         if not sudo_bin:
             raise ValueError("系统未安装 sudo / `sudo` is unavailable on this host")
-        shell_cmd = f"{shlex.quote(sudo_bin)} -S -k -p '' {quoted_cmd}"
+        shell_cmd = f"{shlex.quote(sudo_bin)} -S -k -p '__ONECAT_SUDO_PW__:' {quoted_cmd}"
 
     master_fd, slave_fd = pty.openpty()
     output_chunks: list[bytes] = []
@@ -353,18 +343,26 @@ def _run_su_pty(sudo_user: str, command: list[str], password: str, timeout: int 
                 if not sent_su_pw and (b"password" in lower or b"\xe5\xaf\x86\xe7\xa0\x81" in lower):
                     os.write(master_fd, pw_bytes)
                     sent_su_pw = True
-                    time.sleep(0.15)
-                elif sudo_user != "root" and sent_su_pw and not sent_sudo_pw:
-                    # Wait briefly after su accepts password, then feed sudo -S stdin
+                elif (
+                    sudo_user != "root"
+                    and sent_su_pw
+                    and not sent_sudo_pw
+                    and b"__onecat_sudo_pw__:" in lower
+                ):
                     os.write(master_fd, pw_bytes)
                     sent_sudo_pw = True
             elif proc.poll() is not None:
                 break
         if proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=5)
-            return 124, "Authorization timed out"
-        return proc.returncode, b"".join(output_chunks).decode(errors="replace")
+            remaining = max(0.5, deadline - time.monotonic())
+            try:
+                proc.wait(timeout=min(5.0, remaining))
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+                return 124, "Authorization timed out"
+        out_text = b"".join(output_chunks).decode(errors="replace")
+        return proc.returncode, out_text.replace("__ONECAT_SUDO_PW__:", "")
     finally:
         if slave_fd >= 0:
             try:
@@ -469,6 +467,7 @@ def authorize_with_sudo(payload: dict) -> dict:
             "GPU 控制授权失败 / GPU control authorization failed: " + (detail[-600:] or f"exit {rc}")
         )
 
+    gpu.invalidate_helper_cache()
     checked = helper_check()
     if not checked.get("available"):
         raise ValueError(

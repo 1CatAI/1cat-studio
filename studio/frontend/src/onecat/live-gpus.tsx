@@ -6,6 +6,7 @@ import { Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Too
 import { useQuery, type GPU, type DecodeAggregate } from "./api";
 import { bytes, ErrorNotice, format, useText } from "./common";
 import { SPRING, Segments, SpringNumber, useInterfaceMotion } from "./motion";
+import { NVLinkPanel } from "./nvlink-panel";
 
 type Point = {timestamp: number; board_w: Record<string, number | null>};
 type Live = { available: boolean; stale: boolean; timestamp?: number; error?: string; gpus: GPU[];
@@ -427,6 +428,7 @@ export function LiveGPUs({changes, devices, pending}: Props) {
         <summary>{t("其他设备","Other devices")} ({other.length})</summary>{other.map(board)}
       </details>}
     </section>
+    <NVLinkPanel />
     <SystemTelemetry />
   </>;
 }

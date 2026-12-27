@@ -458,8 +458,12 @@ export function useVramGuardedLaunch() {
         return;
       }
       setPending(null);
-      const launchRes = await current.proceed();
-      current.resolve(launchRes);
+      try {
+        const launchRes = await current.proceed();
+        current.resolve(launchRes);
+      } catch (launchErr) {
+        current.reject(launchErr);
+      }
     } catch (err) {
       setClearError((err as Error).message);
     } finally {

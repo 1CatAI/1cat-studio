@@ -4,6 +4,7 @@
 import fcntl
 import json
 import subprocess
+import threading
 import time
 
 from fastapi import HTTPException
@@ -15,6 +16,16 @@ from .schemas import HardwareSetting
 
 KIND = "apply_gpu_settings"
 
+_snapshot_lock = threading.Lock()
+_snapshot_cache: tuple[tuple, float, dict] | None = None
+_SNAPSHOT_TTL_SEC = 3.0
+
+
+def invalidate_snapshot_cache() -> None:
+    global _snapshot_cache
+    with _snapshot_lock:
+        _snapshot_cache = None
+
 
 class ControlFailure(ValueError):
     def __init__(self, message, result=None):
@@ -23,8 +34,21 @@ class ControlFailure(ValueError):
 
 
 def helper(action, **payload):
+    global _snapshot_cache
     if action == "snapshot":
         payload["details"] = True
+        uuids_key = tuple(sorted(str(u) for u in (payload.get("uuids") or [])))
+        cache_key = (uuids_key, str(gpu.helper_path()), id(subprocess.run))
+        now = time.monotonic()
+        with _snapshot_lock:
+            if (
+                _snapshot_cache is not None
+                and _snapshot_cache[0] == cache_key
+                and (now - _snapshot_cache[1]) < _SNAPSHOT_TTL_SEC
+            ):
+                return json.loads(json.dumps(_snapshot_cache[2]))
+    else:
+        invalidate_snapshot_cache()
     result = subprocess.run(
         ["sudo", "-n", str(gpu.helper_path()), action],
         input=json.dumps(payload),
@@ -39,6 +63,9 @@ def helper(action, **payload):
         data = {}
     if result.returncode:
         raise ControlFailure(result.stderr.strip() or "GPU control failed", data)
+    if action == "snapshot":
+        with _snapshot_lock:
+            _snapshot_cache = (cache_key, time.monotonic(), json.loads(json.dumps(data)))
     return data
 
 
@@ -361,7 +388,8 @@ def execute(job: Job):
 def ensure_saved(uuids):
     policies = {u: db.get("gpu_policies", u) for u in uuids}
     values = {u: p["setting"] for u, p in policies.items() if p}
-    if not values and gpu_setup.helper_check().get("protocol", 0) < 2:
+    control = gpu_setup.helper_check()
+    if not values and (not control.get("available") or control.get("protocol", 0) < 2):
         return
     recover_pending()
     if not values:

@@ -116,7 +116,19 @@ def schedule_agent(task_id: str, model: str | None = None):
     if not alias:
         return
     items = record.get("items") or []
-    question = next((it.get("text") for it in items if it.get("type") == "userMessage" and it.get("text")), None)
+    first_user = next((it for it in items if it.get("type") == "userMessage"), None)
+    if not first_user:
+        return
+    raw_q = (first_user.get("text") or "").strip()
+    question = re.sub(
+        r"\n*(?:已粘贴并保存到工作区的图片文件（请使用 read_image 工具查看图片内容）：|"
+        r"Attached image files saved in workspace \(use read_image to inspect them\):)"
+        r"(?:\n-\s*[^\n]+)+",
+        "",
+        raw_q,
+    ).strip()
+    if not question and first_user.get("attachments"):
+        question = "图片任务"
     if not question:
         return
     answer = next(

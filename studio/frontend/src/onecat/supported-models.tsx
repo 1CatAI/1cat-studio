@@ -755,11 +755,16 @@ export function SupportedModels({
           const downloading = !!job && !terminalStates.includes(job.state);
           const paused = !downloading && !item.model_id && job?.state === "paused";
           const verifying = downloading && job?.stage === "checking_model";
-          const isActive = !!engine?.profile && (engine.profile.catalog_id === item.catalog_id ||
-            models?.items.some(model => model.id === item.model_id && model.path === engine.profile?.model_path));
+          const liveList = engine?.instances?.length ? engine.instances : engine ? [engine] : [];
+          const matchedInst = liveList.find(
+            (inst) =>
+              !!inst.profile &&
+              (inst.profile.catalog_id === item.catalog_id ||
+                models?.items.some((model) => model.id === item.model_id && model.path === inst.profile?.model_path)),
+          );
           const localModel = item.model_id ? models?.items.find((m) => m.id === item.model_id) : undefined;
-          const ready = isActive && engine?.state === "ready";
-          const starting = isActive && ["loading", "unavailable"].includes(engine?.state || "");
+          const ready = matchedInst?.state === "ready";
+          const starting = ["loading", "unavailable"].includes(matchedInst?.state || "");
           const needsRuntime = item.reasons.length > 0 && item.reasons.every(reason => reason.startsWith("需要运行环境 / Requires runtime:"));
           return (
             <article
@@ -987,12 +992,12 @@ export function SupportedModels({
           </motion.div>
         )}
       </AnimatePresence>
-      {data && !downloadable.length && !(downloadedOnly && hasLocalModels && !query && !effectiveFamily && !effectiveQuant && !publisher) && (
+      {data && !downloadable.length && !(downloadedOnly && hasLocalModels && !effectiveFamily && !effectiveQuant && !publisher) && (
         <div className="oc-library-empty">
           <Empty title={downloadedOnly ? t("还没有已下载的模型", "No downloaded models yet") : t("没有符合筛选条件的模型", "No models match these filters")}
             description={downloadedOnly ? t("切换到「全部模型」浏览并下载，或点击右上角导入本地模型目录。", "Switch to All models to download, or import a local directory above.") : t("试试清除搜索关键词或切换分类、量化选项。", "Try clearing search or changing the category and quantization filters.")} />
           <div className="oc-actions">
-            {(query || effectiveFamily || effectiveKind || effectiveQuant || publisher) && (
+            {(activeQuery || effectiveFamily || effectiveKind || effectiveQuant || publisher) && (
               <Button
                 variant="outline"
                 onClick={() => {

@@ -276,3 +276,424 @@
 @container (max-width: 780px) {
   .perf-sys-grid { grid-template-columns: 1fr; }
 }
+
+/* Real-time NVLink optical fabric & oscilloscope dashboard */
+.perf-nvlink {
+  --nvlink-heat: 0;
+  min-width: 0;
+  border-radius: 24px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--oc-shadow-card), var(--oc-surface-specular);
+  overflow: hidden;
+}
+.perf-nvlink-unavailable {
+  padding: 18px 22px;
+}
+.perf-nvlink-live {
+  position: relative;
+  padding: 22px 24px 20px;
+  background:
+    radial-gradient(ellipse 68% 74% at 24% -10%, rgb(56 189 248 / calc(0.12 + var(--nvlink-heat) * 0.16)), transparent 64%),
+    radial-gradient(ellipse 56% 68% at 88% 110%, rgb(255 107 66 / calc(0.08 + var(--nvlink-heat) * 0.16)), transparent 60%),
+    #0d1016;
+  color: #f5f5f7;
+  border-color: rgb(255 255 255 / 0.09);
+  box-shadow: var(--oc-shadow-float), inset 0 1px 0 rgb(255 255 255 / 0.08);
+  transition: border-color 0.4s ease;
+}
+.perf-nvlink-live.is-flowing {
+  border-color: rgb(56 189 248 / 0.28);
+}
+.perf-nvlink-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.perf-nvlink-title-group {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.perf-nvlink-head h2 svg {
+  color: #38bdf8;
+}
+.perf-nvlink-unavailable .perf-nvlink-head h2 svg {
+  color: var(--muted-foreground);
+}
+.perf-nvlink-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 580;
+}
+.perf-nvlink-badge.muted {
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  border: 1px solid var(--border);
+}
+.perf-nvlink-badge.accent {
+  background: rgb(56 189 248 / 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgb(56 189 248 / 0.32);
+}
+.perf-nvlink-badge.subtle {
+  background: rgb(255 255 255 / 0.07);
+  color: rgb(245 245 247 / 0.8);
+  border: 1px solid rgb(255 255 255 / 0.1);
+}
+.perf-nvlink-badge.live-src {
+  background: rgb(50 215 75 / 0.14);
+  color: #86efac;
+  border: 1px solid rgb(50 215 75 / 0.28);
+}
+.perf-nvlink-badge.warn {
+  background: rgb(251 191 36 / 0.12);
+  color: #fcd34d;
+  border: 1px solid rgb(251 191 36 / 0.25);
+}
+.perf-fresh.is-hot i {
+  background: #38bdf8;
+  box-shadow: 0 0 0 5px rgb(56 189 248 / 0.28);
+}
+.perf-nvlink-empty-note {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+
+/* 2-Column Hero Telemetry Deck */
+.perf-nvlink-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.48fr) minmax(260px, 1fr);
+  gap: 14px;
+  margin-top: 16px;
+  align-items: stretch;
+}
+.perf-nvlink-fabric {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px 10px;
+  border-radius: 18px;
+  background:
+    radial-gradient(circle at 50% 50%, rgb(56 189 248 / calc(0.05 + var(--nvlink-heat) * 0.11)), transparent 70%),
+    rgba(6, 9, 14, 0.72);
+  border: 1px solid rgb(255 255 255 / 0.08);
+  min-width: 0;
+}
+.perf-nvlink-fabric-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: rgb(226 232 240 / 0.72);
+}
+.perf-nvlink-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.perf-nvlink-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.perf-nvlink-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 3px;
+  border-radius: 999px;
+}
+.perf-nvlink-legend i.is-tx { background: #38bdf8; box-shadow: 0 0 8px #38bdf8; }
+.perf-nvlink-legend i.is-rx { background: #ff6b42; box-shadow: 0 0 8px #ff6b42; }
+.perf-nvlink-legend-spec {
+  color: rgb(148 163 184 / 0.78);
+}
+.perf-nvlink-clear-btn {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgb(255 107 66 / 0.4);
+  background: rgb(255 107 66 / 0.14);
+  color: #fdba74;
+  font-size: 11px;
+  cursor: pointer;
+}
+.perf-nvlink-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  flex: 1;
+}
+.perf-nvlink-node {
+  cursor: pointer;
+  transition: filter 0.18s ease;
+}
+.perf-nvlink-node:hover {
+  filter: brightness(1.12);
+}
+.perf-nvlink-pill-btn {
+  cursor: pointer;
+}
+.perf-nvlink-pill-btn:hover rect {
+  stroke: #7dd3fc;
+}
+
+/* Right Oscilloscope Panel */
+.perf-nvlink-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 16px 12px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  min-width: 0;
+}
+.perf-nvlink-hero-rate {
+  display: grid;
+  gap: 4px;
+}
+.perf-nvlink-hero-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: rgb(203 213 225 / 0.72);
+}
+.perf-nvlink-hero-label svg { color: #38bdf8; }
+.perf-nvlink-hero-rate > strong {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-family: 'Space Grotesk Variable', Inter, sans-serif;
+  font-size: clamp(32px, 4cqw, 46px);
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1.05;
+  color: #f8fafc;
+}
+.perf-nvlink-hero-rate > strong.is-hot {
+  color: #e0f2fe;
+  text-shadow: 0 0 24px rgba(56, 189, 248, 0.38);
+}
+.perf-nvlink-hero-rate > strong small {
+  font-size: 0.36em;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: rgb(203 213 225 / 0.68);
+}
+.perf-nvlink-hero-split {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.perf-nvlink-hero-split span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.perf-nvlink-hero-split .is-tx { color: #7dd3fc; }
+.perf-nvlink-hero-split .is-rx { color: #fdba74; }
+
+.perf-nvlink-stat-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.perf-nvlink-stat-tile {
+  display: grid;
+  gap: 4px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  min-width: 0;
+}
+.perf-nvlink-stat-tile > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: rgb(148 163 184 / 0.85);
+  white-space: nowrap;
+}
+.perf-nvlink-stat-tile > b {
+  font-size: 13px;
+  font-weight: 620;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.perf-nvlink-chart {
+  flex: 1;
+  min-height: 138px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+.perf-nvlink-mode-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: rgb(252 211 77 / 0.8);
+}
+
+/* Compact 2x3 Hardware Bus Grid */
+.perf-nvlink-bus-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+.perf-nvlink-bus-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+.perf-nvlink-bus-card.is-active {
+  border-color: rgba(56, 189, 248, 0.34);
+  background: linear-gradient(160deg, rgba(56, 189, 248, 0.07), rgba(255, 107, 66, 0.04));
+  box-shadow: 0 6px 20px -10px rgba(56, 189, 248, 0.32);
+}
+.perf-nvlink-bus-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.perf-nvlink-bus-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.perf-nvlink-bus-lanes {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.perf-nvlink-bus-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.perf-nvlink-bus-right strong.is-hot {
+  color: #7dd3fc;
+}
+.perf-nvlink-dual-bars {
+  display: grid;
+  gap: 6px;
+}
+.perf-nvlink-bar-row {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.perf-nvlink-bar-row .is-tx { color: #7dd3fc; }
+.perf-nvlink-bar-row .is-rx { color: #fdba74; }
+.perf-nvlink-meter {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+.perf-nvlink-meter i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  transform-origin: left center;
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.perf-nvlink-meter.is-tx i {
+  background: linear-gradient(90deg, #0ea5e9, #38bdf8, #bae6fd);
+}
+.perf-nvlink-meter.is-rx i {
+  background: linear-gradient(90deg, #ea580c, #ff6b42, #fed7aa);
+}
+.perf-nvlink-bus-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: rgb(148 163 184 / 0.8);
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.perf-nvlink-health {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #4ade80;
+}
+.perf-nvlink-chev {
+  color: rgb(148 163 184 / 0.7);
+  transition: transform 0.18s ease;
+}
+.perf-nvlink-chev.is-open {
+  transform: rotate(180deg);
+}
+.perf-nvlink-lanes {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+}
+.perf-nvlink-lane-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.perf-nvlink-lane-chip strong {
+  color: #7dd3fc;
+  font-weight: 600;
+}
+.perf-nvlink-lane-chip small {
+  color: rgb(148 163 184 / 0.65);
+}
+@container (max-width: 920px) {
+  .perf-nvlink-hero { grid-template-columns: 1fr; }
+  .perf-nvlink-bus-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 600px) {
+  .perf-nvlink-bus-grid { grid-template-columns: 1fr; }
+  .perf-nvlink-stat-row { grid-template-columns: 1fr; }
+}

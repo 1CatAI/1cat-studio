@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -12,7 +13,7 @@ import time
 from contextlib import suppress
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
 from pydantic import Field
 from starlette.responses import StreamingResponse
 
@@ -47,13 +48,14 @@ class UpdateTask(StrictModel):
 
 class NewTask(StrictModel):
     project_id: str
-    prompt: str = Field(min_length=1, max_length=64000)
+    prompt: str = Field(default="", max_length=64000)
+    attachments: list[str] = Field(default_factory=list, max_length=20)
     request_id: str = Field(min_length=8, max_length=100)
     source_thread: str | None = None
     operation: Literal["turn", "review", "compact", "skills"] = "turn"
     permission: Literal["danger-full-access", "workspace-write", "read-only"] = "danger-full-access"
     thinking: bool | None = None
-    thinking_effort: Literal["low", "medium", "high", "xhigh"] | None = None
+    thinking_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     mode: Literal["default", "plan"] = "default"
     engine: Literal["dsh", "codex", "pi"] = "dsh"
     collaboration: Literal["single", "auto", "swarm"] = "single"
@@ -63,13 +65,14 @@ class NewTask(StrictModel):
 
 class ContinueTask(StrictModel):
     prompt: str = Field(
-        default="继续完成这个任务 / Continue this task", min_length=1, max_length=64000
+        default="继续完成这个任务 / Continue this task", max_length=64000
     )
+    attachments: list[str] = Field(default_factory=list, max_length=20)
     request_id: str = Field(min_length=8, max_length=100)
     operation: Literal["turn", "review", "compact", "skills"] = "turn"
     permission: Literal["danger-full-access", "workspace-write", "read-only"] | None = None
     thinking: bool | None = None
-    thinking_effort: Literal["low", "medium", "high", "xhigh"] | None = None
+    thinking_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     mode: Literal["default", "plan"] | None = None
     engine: Literal["dsh", "codex", "pi"] | None = None
     collaboration: Literal["single", "auto", "swarm"] | None = None
@@ -78,7 +81,8 @@ class ContinueTask(StrictModel):
 
 
 class SteerTask(StrictModel):
-    prompt: str = Field(min_length=1, max_length=30000)
+    prompt: str = Field(default="", max_length=30000)
+    attachments: list[str] = Field(default_factory=list, max_length=20)
     request_id: str = Field(min_length=8, max_length=100)
     turn_id: str = Field(min_length=1, max_length=200)
 
@@ -293,6 +297,7 @@ def delete_project(project_id: str):
     # Never delete an externally mounted server directory; only remove Studio-managed workspaces.
     if not project.get("path"):
         shutil.rmtree(state_root() / "agent/projects" / project_id, ignore_errors=True)
+    shutil.rmtree(state_root() / "agent/attachments" / project_id, ignore_errors=True)
     for record in db.all_records("agent_tasks"):
         if record["project_id"] == project_id:
             shutil.rmtree(state_root() / "agent/tasks" / record["id"], ignore_errors=True)
@@ -318,11 +323,38 @@ def read_file(project_id: str, path: str):
     return {"path": path, "text": text, "bytes": len(content), "binary": False}
 
 
+@router.get("/projects/{project_id}/file/raw")
+def read_file_raw(project_id: str, path: str):
+    try:
+        content = projects.read(project_id, path)
+    except HTTPException as exc:
+        parts = projects.parts(path)
+        if exc.status_code != 404 or len(parts) != 2 or parts[0] != ".onecat-attachments":
+            raise
+        cached = (state_root() / "agent/attachments" / project_id / parts[1]).resolve()
+        cache_root = (state_root() / "agent/attachments" / project_id).resolve()
+        if cache_root not in cached.parents or not cached.is_file():
+            raise
+        content = cached.read_bytes()
+    mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    # Serve raster images inline for pasted attachment previews; never render SVG inline.
+    if not mime.startswith("image/") or mime == "image/svg+xml":
+        mime = "application/octet-stream"
+    return Response(
+        content,
+        media_type=mime,
+        headers={
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @router.post("/projects/{project_id}/files")
 async def upload_file(project_id: str, file: UploadFile, path: str | None = None):
     tasks.require_idle(project_id)
     name = path or file.filename or "upload"
-    projects.parts(name)
+    parts = projects.parts(name)
     tasks.uploading.add(project_id)
     try:
         data = await file.read(projects.MAX_FILE + 1)
@@ -334,6 +366,11 @@ async def upload_file(project_id: str, file: UploadFile, path: str | None = None
         except asyncio.CancelledError:
             await write
             raise
+        # Keep a durable copy of pasted images so chat history thumbnails survive workspace cleanup.
+        if len(parts) == 2 and parts[0] == ".onecat-attachments" and len(data) <= projects.MAX_FILE:
+            cache_dir = state_root() / "agent/attachments" / project_id
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            (cache_dir / parts[1]).write_bytes(data)
         return {"path": name, "bytes": len(data)}
     finally:
         tasks.uploading.discard(project_id)
@@ -375,7 +412,7 @@ def delete_task(task_id: str):
 @router.post("/tasks")
 async def new_task(data: NewTask, local: bool = Depends(agent_access)):
     desktop.authorize_id(data.project_id, local)
-    if not data.prompt.strip():
+    if not data.prompt.strip() and not data.attachments:
         raise ValueError("Enter a task")
     return tasks.start(
         data.project_id,
@@ -391,6 +428,7 @@ async def new_task(data: NewTask, local: bool = Depends(agent_access)):
         thinking_effort=data.thinking_effort,
         model=data.model,
         instance_id=data.instance_id,
+        attachments=data.attachments,
     )
 
 
@@ -402,7 +440,7 @@ def task(task_id: str):
 @router.post("/tasks/{task_id}/continue")
 async def continue_task(task_id: str, data: ContinueTask):
     record = tasks.get(task_id)
-    if not data.prompt.strip():
+    if not data.prompt.strip() and not data.attachments:
         raise ValueError("Enter a task")
     return tasks.start(
         record["project_id"],
@@ -418,14 +456,21 @@ async def continue_task(task_id: str, data: ContinueTask):
         thinking_effort=data.thinking_effort,
         model=data.model or record.get("model"),
         instance_id=data.instance_id,
+        attachments=data.attachments,
     )
 
 
 @router.post("/tasks/{task_id}/steer")
 async def steer_task(task_id: str, data: SteerTask):
-    if not data.prompt.strip():
+    if not data.prompt.strip() and not data.attachments:
         raise ValueError("Enter instructions")
-    return await tasks.steer(task_id, data.prompt.strip(), data.request_id, data.turn_id)
+    return await tasks.steer(
+        task_id,
+        data.prompt.strip(),
+        data.request_id,
+        data.turn_id,
+        attachments=data.attachments,
+    )
 
 
 @router.post("/tasks/{task_id}/cancel")

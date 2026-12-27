@@ -130,9 +130,13 @@ def log_progress(text: str, previous: dict | None = None) -> dict:
     return {"phase": phase, "detail": detail, "phase_progress": progress}
 
 
-def healthy(data: dict, client=None) -> bool:
+_LAST_HEALTH_REASON: dict[str, str | None] = {}
+
+
+def probe_health(data: dict, client=None) -> tuple[bool, str | None]:
+    """Check runtime readiness; returns `(is_healthy, diagnostic_reason)`."""
     if not data.get("port") or not data.get("profile", {}).get("served_model_name"):
-        return False
+        return False, None
     owned = client is None
     client = client or httpx.Client(timeout=4, trust_env=False)
     base = f"http://127.0.0.1:{int(data['port'])}"
@@ -140,19 +144,42 @@ def healthy(data: dict, client=None) -> bool:
     try:
         ready = client.get(base + "/ready", headers=headers)
         if not ready.is_success:
+            if ready.status_code == 503:
+                try:
+                    payload = ready.json()
+                    if isinstance(payload, dict) and payload.get("status") == "stalled":
+                        return False, "stalled"
+                except ValueError:
+                    pass
             health = client.get(base + "/health", headers=headers)
             if not health.is_success:
-                return False
+                if health.status_code == 503:
+                    try:
+                        payload = health.json()
+                        if isinstance(payload, dict) and payload.get("status") == "stalled":
+                            return False, "stalled"
+                    except ValueError:
+                        pass
+                return False, None
         response = client.get(base + "/v1/models", headers=headers)
-        return response.is_success and any(
+        ok = response.is_success and any(
             m.get("id") == data["profile"]["served_model_name"]
             for m in response.json().get("data", [])
         )
+        return ok, None
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
-        return False
+        return False, None
     finally:
         if owned:
             client.close()
+
+
+def healthy(data: dict, client=None) -> bool:
+    ok, reason = probe_health(data, client=client)
+    iid = str(data.get("instance_id") or data.get("launch_id") or data.get("job_id") or "")
+    if iid:
+        _LAST_HEALTH_REASON[iid] = reason
+    return ok
 
 
 def patch_instance(data: dict, patch: dict) -> dict | None:
@@ -203,7 +230,7 @@ def _reconcile_one(data: dict) -> bool:
     alive = same_process(data["pid"], data.get("process_created"))
     if not alive:
         crash_msg, crash_detail = engine.diagnose_unexpected_exit(data)
-        patch_instance(
+        patched = patch_instance(
             data,
             {
                 "state": "failed",
@@ -215,24 +242,60 @@ def _reconcile_one(data: dict) -> bool:
                 "crash_detail": crash_detail,
             },
         )
+        if patched:
+            try:
+                from . import crash_reporter
+                from .config import state_root
+
+                log_name = str(data.get("log_file") or "engine.log")
+                crash_reporter.report_llm_failure(
+                    event_type="llm_runtime_crash",
+                    profile=data.get("profile") or db.get("profiles", data.get("profile_id", "")),
+                    error=crash_msg or "Engine process exited unexpectedly",
+                    logfile=state_root() / "logs" / log_name,
+                    runtime_id=data.get("runtime_id"),
+                    crash_kind=crash_detail.get("kind"),
+                    exit_code=crash_detail.get("exit_code"),
+                )
+            except Exception:
+                pass
         return True
+    iid_key = str(data.get("instance_id") or data.get("launch_id") or data.get("job_id") or "")
+    if iid_key:
+        _LAST_HEALTH_REASON.pop(iid_key, None)
     if healthy(data):
+        now = time.time()
+        job_needs_settle = bool(
+            job
+            and job.get("state") != "completed"
+            and not same_process(job.get("pid"), job.get("process_created"))
+        )
+        # Avoid hammering SQLite with fsyncs every 1s when an instance is already
+        # steadily healthy; still persist immediately on any state/error change or
+        # every 30s as a liveness heartbeat.
+        steady_ready = (
+            data.get("state") == "ready"
+            and data.get("phase") == "ready"
+            and not data.get("error")
+            and int(data.get("health_failures") or 0) == 0
+            and bool(data.get("ready_at"))
+            and not job_needs_settle
+            and (now - float(data.get("health_checked_at") or 0)) < 30.0
+        )
+        if steady_ready:
+            return False
         if patch_instance(
             data,
             {
                 "state": "ready",
                 "phase": "ready",
                 "error": None,
-                "health_checked_at": time.time(),
+                "health_checked_at": now,
                 "health_failures": 0,
-                "ready_at": data.get("ready_at") or time.time(),
+                "ready_at": data.get("ready_at") or now,
             },
         ):
-            if (
-                job
-                and job.get("state") != "completed"
-                and not same_process(job.get("pid"), job.get("process_created"))
-            ):
+            if job_needs_settle:
                 db.patch(
                     "jobs",
                     job["id"],
@@ -240,7 +303,7 @@ def _reconcile_one(data: dict) -> bool:
                         "state": "completed",
                         "stage": "ready",
                         "progress": 100,
-                        "finished_at": time.time(),
+                        "finished_at": now,
                         "error": None,
                         "result": {
                             "recovered": True,
@@ -262,12 +325,23 @@ def _reconcile_one(data: dict) -> bool:
             if data.get("state") == "ready" and engine.active_requests(model=alias) > 0
             else 3
         )
+        health_reason = _LAST_HEALTH_REASON.get(iid_key) if iid_key else None
+        stalled_patch = (
+            {
+                "error": (
+                    "推理引擎协调器停滞（status=stalled），请查看引擎日志或重启模型 / "
+                    "Inference engine coordinator stalled (status=stalled); inspect logs or restart"
+                )
+            }
+            if health_reason == "stalled"
+            else {}
+        )
         patch_instance(
             data,
             {
                 "health_failures": failures,
                 **(
-                    {"state": "unavailable", "phase": "checking_service"}
+                    {"state": "unavailable", "phase": "checking_service", **stalled_patch}
                     if failures >= threshold
                     else {}
                 ),

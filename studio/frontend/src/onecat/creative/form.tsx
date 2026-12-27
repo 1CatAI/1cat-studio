@@ -77,6 +77,16 @@ export function OutputFields({
   const ratios = [...new Set(sizes.map(([w, h]) => aspectRatio(w, h)))];
   const resolutions = sizesForRatio(sizes, ratio);
   const supported = sizes.some(([w, h]) => `${w}x${h}` === selected);
+  const durationLabel = (frames: number) => {
+    const map: Record<number, string> = {
+      73: t("3 秒（极速）", "3 s (Fast)"),
+      124: t("5 秒（标准）", "5 s (Standard)"),
+      192: t("8 秒（长镜头）", "8 s (Long)"),
+      243: t("10 秒", "10 s"),
+      362: t("15 秒（超长）", "15 s (Extended)"),
+    };
+    return map[frames] || `${(frames / 24).toFixed(1)} s`;
+  };
   return (
     <>
       <label>
@@ -130,9 +140,9 @@ export function OutputFields({
             {model && !model.frames.includes(value.num_frames) && (
               <option value={value.num_frames} disabled>{t("请选择时长", "Choose a duration")}</option>
             )}
-            {(loading ? [value.num_frames] : model?.frames || [107, 147, 243, 360]).map((frames) => (
+            {(loading ? [value.num_frames] : model?.frames || [73, 124, 192, 243, 362]).map((frames) => (
               <option key={frames} value={frames}>
-                {(frames / 24).toFixed(1)} s
+                {durationLabel(frames)}
               </option>
             ))}
           </select>

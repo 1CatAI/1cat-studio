@@ -200,6 +200,11 @@ function useAgentTask(id?: string) {
       void api<AgentTask>(`/api/agent/tasks/${id}`, { signal: controller.signal })
         .then((current) => {
           if (controller.signal.aborted || generation !== observed) return;
+          if (frame) {
+            cancelAnimationFrame(frame);
+            frame = 0;
+          }
+          queuedUpdates = [];
           setTask(current);
           if (!activeAgent(current.state) && current.settled !== false) {
             events.close();
@@ -313,12 +318,55 @@ function label(state: string, t: (zh: string, en: string) => string) {
   return labels[state] ? t(...labels[state]) : state;
 }
 
+const LEGACY_ATTACHMENT_RE =
+  /\n*\s*(?:已粘贴并保存到工作区的图片文件（请使用 read_image 工具查看图片内容）：|Attached image files saved in workspace \(use read_image to inspect them\):)\n((?:- [^\n]+\n?)+)/g;
+
+function parseUserAttachments(text?: string, explicit?: string[]): { text: string; attachments: string[] } {
+  const paths: string[] = [];
+  const addPath = (raw: string) => {
+    const clean = raw.trim();
+    if (clean && !paths.includes(clean)) paths.push(clean);
+  };
+  for (const p of explicit || []) addPath(p);
+  let cleanText = text || "";
+  cleanText = cleanText.replace(LEGACY_ATTACHMENT_RE, (_match, listBlock: string) => {
+    for (const line of listBlock.split("\n")) {
+      const m = line.match(/^-\s+(.+)$/);
+      if (m) addPath(m[1]);
+    }
+    return "";
+  });
+  return { text: cleanText.trim(), attachments: paths };
+}
+
+function formatAttachmentName(path: string, t: (zh: string, en: string) => string) {
+  const m = path.match(/\.onecat-attachments\/\d+-\d+-(.+)$/i);
+  if (!m) return path.split("/").pop() || path;
+  const name = m[1];
+  if (/^paste-\d+-\d+\.[a-z0-9]+$/i.test(name)) {
+    return t("粘贴的图片", "Pasted image");
+  }
+  return name;
+}
+
+function formatToolCommand(command: string | undefined, t: (zh: string, en: string) => string) {
+  if (!command) return "";
+  return command
+    .replace(/^read_image\s*·\s*/i, "")
+    .replace(/\.onecat-attachments\/\d+-\d+-(?:paste-\d+-\d+\.[a-z0-9]+|([^\s]+))/gi, (_m, customName) =>
+      customName || t("粘贴的图片", "Pasted image"),
+    );
+}
+
 function classifyTool(toolName?: string, command?: string) {
   const raw = `${toolName || ""} ${command || ""}`.toLowerCase();
   if (/\b(bash|pwsh|sh|shell|terminal|exec)\b/.test(toolName?.toLowerCase() || "") || raw.startsWith("bash ")) {
     return { kind: "bash" as const, zh: "执行命令", en: "Run command", activeZh: "正在运行命令", activeEn: "Running command" };
   }
-  if (/\b(read_image|read)\b/.test(toolName?.toLowerCase() || "")) {
+  if (/\bread_image\b/.test(raw)) {
+    return { kind: "image" as const, zh: "查看图片", en: "View image", activeZh: "正在查看图片", activeEn: "Viewing image" };
+  }
+  if (/\bread\b/.test(toolName?.toLowerCase() || "")) {
     return { kind: "read" as const, zh: "读取文件", en: "Read file", activeZh: "正在读取文件", activeEn: "Reading file" };
   }
   if (/\b(write)\b/.test(toolName?.toLowerCase() || "")) {
@@ -348,7 +396,7 @@ function livePhaseText(
   const activeTool = [...task.items].reverse().find((it) => it.type === "commandExecution" && !it.finished);
   if (activeTool) {
     const meta = classifyTool(activeTool.tool_name, activeTool.command);
-    const cmdPreview = (activeTool.command || "").trim();
+    const cmdPreview = formatToolCommand(activeTool.command, t).trim();
     const shortCmd = cmdPreview.length > 52 ? cmdPreview.slice(0, 52) + "…" : cmdPreview;
     return shortCmd ? `${t(meta.activeZh, meta.activeEn)}：${shortCmd}` : `${t(meta.activeZh, meta.activeEn)}…`;
   }
@@ -536,7 +584,29 @@ export function AgentPage() {
   const [sidebarOpen, setSidebarOpen] = useBrowserState<boolean>("onecat:agent-sidebar-open", true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [optimistic, setOptimistic] = useState<{ prompt: string; startedAt: number } | null>(null);
+  const [optimistic, setOptimistic] = useState<{
+    prompt: string;
+    startedAt: number;
+    previewUrls?: string[];
+  } | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
+
+  useEffect(() => {
+    const urls = optimistic?.previewUrls;
+    if (!urls?.length) return;
+    return () => {
+      for (const u of urls) URL.revokeObjectURL(u);
+    };
+  }, [optimistic]);
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxImage(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxImage]);
   const [uploadNotice, setUploadNotice] = useState("");
   const [notice, setNotice] = useState("");
   const [commandIndex, setCommandIndex] = useState(0);
@@ -575,15 +645,26 @@ export function AgentPage() {
   useEffect(() => {
     setInfoPanel(null);
     setNotice("");
-  }, [taskId]);
+    setOptimistic(null);
+  }, [taskId, projectId]);
 
-  // Clear optimistic placeholder once real task items arrive containing our prompt
+  // Clear optimistic placeholder once real task items arrive or task settles/finishes.
   useEffect(() => {
-    if (!optimistic) return;
-    if (task && task.items.some((it) => it.type === "userMessage" && it.text === optimistic.prompt)) {
+    if (!optimistic || !task) return;
+    if (
+      task.items.some((it) => {
+        if (it.type !== "userMessage" && it.type !== "commandMessage") return false;
+        const parsed = parseUserAttachments(it.text, it.attachments);
+        if (optimistic.prompt) {
+          return parsed.text === optimistic.prompt || parsed.text.includes(optimistic.prompt);
+        }
+        return Boolean(optimistic.previewUrls?.length && parsed.attachments.length >= optimistic.previewUrls.length);
+      }) ||
+      (!activeAgent(task.state) && task.settled !== false)
+    ) {
       setOptimistic(null);
     }
-  }, [task?.items, optimistic]);
+  }, [task?.items, task?.state, task?.settled, optimistic]);
 
   function chooseCommand(name: string) {
     setDraft(`/${name} `);
@@ -834,9 +915,9 @@ export function AgentPage() {
   async function submit(text = draft) {
     const pendingImages = text === draft ? pastedImages : [];
     if (sending.current || (!text.trim() && !pendingImages.length)) return;
-    let prompt = text.trim() || t("请查看并分析附加的图片。", "Please inspect and analyze the attached image(s).");
+    let prompt = text.trim();
     let operation = "turn";
-    const command = parseAgentCommand(prompt);
+    const command = prompt ? parseAgentCommand(prompt) : null;
     setNotice("");
     try {
       if (prompt.startsWith("/")) {
@@ -944,7 +1025,12 @@ export function AgentPage() {
     setBusy(true);
     setError("");
     const submittedPrompt = prompt;
-    setOptimistic({ prompt: submittedPrompt, startedAt: Date.now() / 1000 });
+    const optimisticPreviews = pendingImages.map((img) => URL.createObjectURL(img.file));
+    setOptimistic({
+      prompt: submittedPrompt,
+      startedAt: Date.now() / 1000,
+      ...(optimisticPreviews.length ? { previewUrls: optimisticPreviews } : {}),
+    });
     setDraft((value) => (value === text ? "" : value));
     bottom.current = true;
     setFollowing(true);
@@ -966,13 +1052,6 @@ export function AgentPage() {
         }
         clearPastedImages();
       }
-      if (uploadedImagePaths.length) {
-        const listText = uploadedImagePaths.map((p) => `- ${p}`).join("\n");
-        prompt = `${prompt}\n\n${t(
-          "已粘贴并保存到工作区的图片文件（请使用 read_image 工具查看图片内容）：",
-          "Attached image files saved in workspace (use read_image to inspect them):",
-        )}\n${listText}`;
-      }
       if (!taskId && sourceChat && operation === "turn") {
         const context = sourceChat.messages
           .map((m) => `${m.role}: ${m.content.filter((p) => p.type === "text").map((p) => p.text || "").join("")}`)
@@ -984,6 +1063,7 @@ export function AgentPage() {
       const chosenInstanceId = activeAgentModel?.instance_id || undefined;
       const identity = JSON.stringify({
         prompt,
+        attachments: uploadedImagePaths,
         operation,
         permission,
         mode,
@@ -999,6 +1079,7 @@ export function AgentPage() {
       const result = running
         ? await mutation<AgentTask>(`/api/agent/tasks/${taskId}/steer`, {
             prompt,
+            ...(uploadedImagePaths.length ? { attachments: uploadedImagePaths } : {}),
             request_id: requestId,
             turn_id: task?.current_turn,
           })
@@ -1007,6 +1088,7 @@ export function AgentPage() {
             taskId
               ? {
                   prompt,
+                  ...(uploadedImagePaths.length ? { attachments: uploadedImagePaths } : {}),
                   request_id: requestId,
                   operation,
                   permission,
@@ -1020,6 +1102,7 @@ export function AgentPage() {
                 }
               : {
                   prompt,
+                  ...(uploadedImagePaths.length ? { attachments: uploadedImagePaths } : {}),
                   project_id: projectId,
                   request_id: requestId,
                   source_thread: source || null,
@@ -1431,7 +1514,14 @@ export function AgentPage() {
             )}
 
             {task?.items.map((item) => (
-              <Activity key={item.id} item={item} running={running && !item.finished} onPreview={openPreview} />
+              <Activity
+                key={item.id}
+                item={item}
+                projectId={task.project_id || projectId}
+                running={running && !item.finished}
+                onPreview={openPreview}
+                onImagePreview={(src, alt) => setLightboxImage({ src, alt })}
+              />
             ))}
 
             {optimistic && (
@@ -1441,7 +1531,22 @@ export function AgentPage() {
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 transition={enabled ? SPRING.fluid : { duration: 0 }}
               >
-                {optimistic.prompt}
+                {!!optimistic.previewUrls?.length && (
+                  <div className="oc-agent-user-images">
+                    {optimistic.previewUrls.map((url, idx) => (
+                      <button
+                        type="button"
+                        key={url}
+                        className="oc-agent-user-img-btn"
+                        onClick={() => setLightboxImage({ src: url, alt: t(`粘贴的图片 ${idx + 1}`, `Pasted image ${idx + 1}`) })}
+                        aria-label={t("放大查看图片", "View full image")}
+                      >
+                        <img src={url} alt={t(`粘贴的图片 ${idx + 1}`, `Pasted image ${idx + 1}`)} />
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {optimistic.prompt && <div className="oc-agent-user-text">{optimistic.prompt}</div>}
               </motion.div>
             )}
 
@@ -1912,6 +2017,7 @@ export function AgentPage() {
                 task={task}
                 activeToolStartedAt={activeToolStartedAt}
                 liveDecodeRate={currentAggregate?.decode_tokens_s}
+                activeRequests={currentAggregate?.active_requests}
                 onDetails={() => setInfoPanel("status")}
               />
             </div>
@@ -2129,8 +2235,8 @@ export function AgentPage() {
             </Field>
             <p className="oc-agent-note">
               {t(
-                "DeepSeek Harness 默认使用完全权限并自动放行工具调用，自动接入当前 1Cat-vLLM 模型。权限更改在下一轮任务生效。",
-                "DeepSeek Harness defaults to full access with automatic tool approval and wires directly to the active 1Cat-vLLM model. Permission changes apply on the next turn.",
+                "DeepSeek Harness 默认使用完全权限并自动放行工具调用，自动接入当前本地推理模型。权限更改在下一轮任务生效。",
+                "DeepSeek Harness defaults to full access with automatic tool approval and wires directly to the active local model. Permission changes apply on the next turn.",
               )}
             </p>
             <Button onClick={() => setInfoPanel(null)}>{t("完成", "Done")}</Button>
@@ -2186,7 +2292,16 @@ export function AgentPage() {
               <dt>{t("速度来源", "Speed source")}</dt>
               <dd>{t("本机 token 流观测", "Local token stream observation")}</dd>
             </dl>
-            {task && <AgentStats task={task} activeToolStartedAt={activeToolStartedAt} onDetails={() => {}} details />}
+            {task && (
+              <AgentStats
+                task={task}
+                activeToolStartedAt={activeToolStartedAt}
+                liveDecodeRate={currentAggregate?.decode_tokens_s}
+                activeRequests={currentAggregate?.active_requests}
+                onDetails={() => {}}
+                details
+              />
+            )}
             <p className="oc-agent-note">
               {t(
                 "LLM 耗时包括等待和生成。工具耗时来自执行记录。TTFT 是成功请求的平均首 token 等待时间。生成速率按首批后的 token 到达时间计算，缺测显示 —。用量按任务累计，上下文预算已扣除预留空间。",
@@ -2219,6 +2334,30 @@ export function AgentPage() {
           if (taskId) void navigate({ to: "/agent" });
         }}
       />
+
+      {lightboxImage && (
+        <div
+          className="oc-agent-img-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxImage.alt}
+          onClick={() => setLightboxImage(null)}
+        >
+          <button
+            type="button"
+            className="oc-agent-img-lightbox-close"
+            onClick={() => setLightboxImage(null)}
+            aria-label={t("关闭预览", "Close preview")}
+          >
+            <X size={18} />
+          </button>
+          <img
+            src={lightboxImage.src}
+            alt={lightboxImage.alt}
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -2229,6 +2368,8 @@ function MessageContext() {
 
 function ToolKindIcon({ kind }: { kind: ReturnType<typeof classifyTool>["kind"] }) {
   switch (kind) {
+    case "image":
+      return <ImagePlus size={14} />;
     case "read":
       return <FileText size={14} />;
     case "write":
@@ -2246,14 +2387,50 @@ function ToolKindIcon({ kind }: { kind: ReturnType<typeof classifyTool>["kind"] 
   }
 }
 
-const Activity = memo(function Activity({
-  item,
-  running,
+function AgentUserImage({
+  src,
+  alt,
   onPreview,
 }: {
+  src: string;
+  alt: string;
+  onPreview: (src: string, alt: string) => void;
+}) {
+  const t = useText();
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <span className="oc-agent-user-img-missing" title={alt}>
+        <ImagePlus size={13} />
+        <span>{alt}</span>
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="oc-agent-user-img-btn"
+      onClick={() => onPreview(src, alt)}
+      title={t("点击查看大图", "Click to view full image")}
+      aria-label={alt}
+    >
+      <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />
+    </button>
+  );
+}
+
+const Activity = memo(function Activity({
+  item,
+  projectId,
+  running,
+  onPreview,
+  onImagePreview,
+}: {
   item: AgentItem;
+  projectId?: string;
   running: boolean;
   onPreview: (artifact: Artifact, item?: string) => void;
+  onImagePreview: (src: string, alt: string) => void;
 }) {
   const t = useText();
   const { enabled } = useInterfaceMotion();
@@ -2361,6 +2538,7 @@ const Activity = memo(function Activity({
     );
   }
   if (item.type === "userMessage") {
+    const { text: cleanText, attachments } = parseUserAttachments(item.text, item.attachments);
     return (
       <motion.div
         className="oc-agent-user"
@@ -2368,7 +2546,23 @@ const Activity = memo(function Activity({
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={enabled ? SPRING.fluid : { duration: 0 }}
       >
-        {item.text}
+        {!!attachments.length && projectId && (
+          <div className="oc-agent-user-images">
+            {attachments.map((relPath) => {
+              const src = `/api/agent/projects/${projectId}/file/raw?path=${encodeURIComponent(relPath)}`;
+              const alt = formatAttachmentName(relPath, t);
+              return (
+                <AgentUserImage
+                  key={relPath}
+                  src={src}
+                  alt={alt}
+                  onPreview={onImagePreview}
+                />
+              );
+            })}
+          </div>
+        )}
+        {cleanText && <div className="oc-agent-user-text">{cleanText}</div>}
       </motion.div>
     );
   }
@@ -2462,7 +2656,11 @@ const Activity = memo(function Activity({
           </span>
           <span className="oc-agent-card-title">
             <span className="oc-agent-tool-kind">{t(toolMeta.zh, toolMeta.en)}</span>
-            <code className="oc-agent-tool-cmd">{item.type === "commandExecution" ? item.command : t("文件变更", "File edits")}</code>
+            <code className="oc-agent-tool-cmd">
+              {item.type === "commandExecution"
+                ? formatToolCommand(item.command, t)
+                : t("文件变更", "File edits")}
+            </code>
           </span>
           <LiveElapsed active={running} startedAt={item.started_at} durationMs={item.duration_ms} />
           <span className="oc-agent-card-state">

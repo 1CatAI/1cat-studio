@@ -189,7 +189,9 @@ def test_muse_draft_is_optional_and_precision_specific(repo, native, monkeypatch
         },
     )
     profile, _ = engine.validate_profile(catalog.create_default_profile(target["model_id"]))
-    assert not profile["vision_enabled"] and profile["tool_parser"] == "muse_glimmer"
+    assert profile["vision_enabled"] and profile["tool_parser"] == "muse_glimmer"
+    assert engine.runtime_env(native, profile).get("ONECAT_VISION") is None
+    assert engine.runtime_env(native, {**profile, "vision_enabled": False}).get("ONECAT_VISION") == "0"
     assert model_controls.sampling_for_request(profile) == {
         "temperature": 1.0,
         "top_p": 0.95,

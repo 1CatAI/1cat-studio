@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 
 PROFILE_NAME = "qwen38_27b_nvfp4_dflash2"
-MODEL_IDS = {"QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4", "unsloth/Qwen3.8-27B-NVFP4"}
+MODEL_IDS = {
+    "QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4",
+    "unsloth/Qwen3.8-27B-NVFP4",
+}
 PROFILE_FIELDS = (
     "dtype",
     "tensor_parallel_size",

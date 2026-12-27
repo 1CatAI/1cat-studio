@@ -322,11 +322,12 @@ def test_inkling_effort_map_thinking_support(tmp_path):
     support = thinking_support(profile)
     assert support["supported"] is True
     assert support["mode"] == "reasoning_effort"
-    assert support["efforts"] == ["low", "medium", "high", "xhigh"]
+    assert support["efforts"] == ["low", "medium", "high", "xhigh", "max"]
     assert support["default_effort"] == "high"
     assert thinking_kwargs(profile, False) == {"reasoning_effort": "none"}
     assert thinking_kwargs(profile, True, "low") == {"reasoning_effort": "low"}
     assert thinking_kwargs(profile, True, "xhigh") == {"reasoning_effort": "xhigh"}
+    assert thinking_kwargs(profile, True, "max") == {"reasoning_effort": "max"}
     assert thinking_kwargs(profile, True) == {"reasoning_effort": "high"}
 
 

@@ -22,6 +22,7 @@ _CATALOG_KV_SPECS: dict[str, tuple[int, int, int, int, float]] = {
     "meta-models/Muse-Glimmer-1.5-30B": (13, 0, 2, 128, 0.0),
     "meta-models/Muse-Glimmer-1.5-30B-NVFP4": (13, 0, 2, 128, 0.0),
     # Qwen3.8-27B & Loop
+    "RedHatAI/Qwen3.8-27B-NVFP4": (16, 48, 4, 256, 72.0),
     "unsloth/Qwen3.8-27B-NVFP4": (16, 48, 4, 256, 72.0),
     "thinkingmachines/Inkling-2-Mini": (24, 0, 8, 128, 32.0),
     "QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4": (16, 48, 4, 256, 72.0),
@@ -567,19 +568,45 @@ def _format_tokens_short(tokens: int) -> str:
     return str(max(0, tokens))
 
 
+_OWNED_PIDS_CACHE: tuple[tuple, float, set[int]] | None = None
+_OWNED_PIDS_TTL_S = 1.5
+
+
 def _studio_owned_pids(gpu_uuids: list[str] | set[str] | None = None) -> set[int]:
     """Return PIDs belonging to Studio's own managed/attached inference instances."""
+    global _OWNED_PIDS_CACHE
     import os
     import psutil
+    from . import engine
+    from .config import state_root
+    from .creative import services as creative_services
+
+    gpu_key = tuple(sorted(gpu_uuids)) if gpu_uuids else None
+    raw_attach = os.environ.get("ONECAT_STUDIO_ATTACH_PID", "").strip()
+    cache_key = (
+        str(state_root()),
+        gpu_key,
+        raw_attach,
+        id(engine.owned_pids),
+        id(creative_services.owned_pids),
+    )
+    now = time.monotonic()
+    if (
+        _OWNED_PIDS_CACHE is not None
+        and _OWNED_PIDS_CACHE[0] == cache_key
+        and (now - _OWNED_PIDS_CACHE[1]) < _OWNED_PIDS_TTL_S
+    ):
+        return set(_OWNED_PIDS_CACHE[2])
 
     owned: set[int] = set()
     try:
-        from . import engine
-
         owned.update(engine.owned_pids(gpu_uuids=gpu_uuids))
     except Exception:
         pass
-    raw_attach = os.environ.get("ONECAT_STUDIO_ATTACH_PID", "").strip()
+    try:
+        owned.update(creative_services.owned_pids())
+    except Exception:
+        pass
     if raw_attach.isdigit():
         pid = int(raw_attach)
         owned.add(pid)
@@ -589,6 +616,7 @@ def _studio_owned_pids(gpu_uuids: list[str] | set[str] | None = None) -> set[int
                 owned.add(child.pid)
         except Exception:
             pass
+    _OWNED_PIDS_CACHE = (cache_key, now, set(owned))
     return owned
 
 
@@ -690,8 +718,9 @@ def estimate_vram(
     if not spec.get("weight_bytes") and model_path:
         resolved = str(Path(model_path).expanduser().resolve())
         rec = next((m for m in db.all_records("models") if m.get("path") == resolved), None)
-        if rec and rec.get("size_bytes"):
-            spec = {**spec, "weight_bytes": int(rec["size_bytes"])}
+        rec_size = (rec.get("bytes") or rec.get("size_bytes")) if rec else None
+        if rec_size:
+            spec = {**spec, "weight_bytes": int(rec_size)}
 
     raw_weight_bytes = int(spec.get("weight_bytes") or 0)
     offloaded_weight_bytes = int(spec.get("offloaded_weight_bytes") or 0)
@@ -715,7 +744,7 @@ def estimate_vram(
         weights_per_gpu_gb += 0.90
 
     spec_method = str((speculative_config or {}).get("method") or "").lower()
-    if spec_method == "dflash":
+    if spec_method in {"dflash", "dflash2"}:
         inferred_draft_repo = draft_repo_id
         if not inferred_draft_repo and spec.get("model_type") in {"qwen4_moe", "qwen4_moe_text"}:
             inferred_draft_repo = "RadixArk/Qwen4-35B-A3B-DFlash2"
@@ -766,7 +795,7 @@ def estimate_vram(
         main_kv = spec["full_attn_layers"] * (2 * spec["head_dim"] * kv_elem + 136)
         mtp_kv = 2 * spec["head_dim"] * 2 + 136 if spec_method == "mtp" else 0
         kv_bytes_per_tok_gpu = (main_kv + mtp_kv) / tp
-    if spec_method == "dflash":
+    if spec_method in {"dflash", "dflash2"}:
         draft_heads = max(1, 8 // tp) if muse else 1
         kv_bytes_per_tok_gpu += 5 * 2 * draft_heads * 128 * 2.0
 
@@ -925,7 +954,11 @@ def estimate_vram(
             advice_en += f" ({offloaded_weights_gb:.1f} GB N-gram table stays in pinned host RAM, not GPU VRAM.)"
 
     # Shared-GPU external process awareness & dynamic safe utilization recommendation.
-    ext_used_gb, ext_gpu_idx, min_avail_gb = _external_vram_summary(selected)
+    # Skip expensive /proc process-tree traversal when external usage is excluded (e.g. catalog browsing).
+    if include_external_usage:
+        ext_used_gb, ext_gpu_idx, min_avail_gb = _external_vram_summary(selected)
+    else:
+        ext_used_gb, ext_gpu_idx, min_avail_gb = 0.0, None, min_gpu_gb
     headroom_after_alloc_gb = (
         round(min_avail_gb - budget_per_gpu_gb, 2) if min_gpu_gb > 0 else None
     )

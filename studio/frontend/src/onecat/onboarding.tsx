@@ -840,6 +840,16 @@ export function OnboardingExperience({
   });
   const [focusedModel, setFocusedModel] = useState(1);
   const [restoreOnBoot, setRestoreOnBoot] = useState(true);
+  const [restoreTouched, setRestoreTouched] = useState(false);
+  const { data: currentSettings } = useQuery<{ restore_model_on_boot?: boolean }>(
+    replay ? "/api/settings" : null,
+    0,
+  );
+  useEffect(() => {
+    if (replay && currentSettings && !restoreTouched && typeof currentSettings.restore_model_on_boot === "boolean") {
+      setRestoreOnBoot(currentSettings.restore_model_on_boot);
+    }
+  }, [replay, currentSettings, restoreTouched]);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -1017,11 +1027,9 @@ export function OnboardingExperience({
     setSubmitting(true);
     try {
       if (replay) {
-        await mutation(
-          "/api/settings",
-          { theme, locale, restore_model_on_boot: restoreOnBoot },
-          "PUT",
-        );
+        const body: Record<string, unknown> = { theme, locale };
+        if (restoreTouched) body.restore_model_on_boot = restoreOnBoot;
+        await mutation("/api/settings", body, "PUT");
       } else {
         await mutation("/api/auth/setup", {
           password,
@@ -1317,7 +1325,13 @@ export function OnboardingExperience({
                 </p>
                 <label className="oc-ob-inline-switch">
                   <span>{t("开机自动恢复上次运行的模型", "Restore last active model on boot")}</span>
-                  <Switch checked={restoreOnBoot} onCheckedChange={setRestoreOnBoot} />
+                  <Switch
+                    checked={restoreOnBoot}
+                    onCheckedChange={(v) => {
+                      setRestoreOnBoot(v);
+                      setRestoreTouched(true);
+                    }}
+                  />
                 </label>
               </motion.div>
             )}

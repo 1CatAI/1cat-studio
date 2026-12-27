@@ -12,6 +12,7 @@ import { ModelPublisherAvatar } from "./model-card";
 import { modelLabel, modelPublisher } from "./model-label";
 import { newProfile, ProfileEditor } from "./models-page";
 import { readyInstancesOf, resolveActiveInstance, useSelectedModelAlias } from "./selected-model";
+import { creativeServiceTitle, isVideoCreativeService, useH3ImageStatus } from "./creative/h3-image-loader";
 import { useVramGuardedLaunch } from "./vram-clear";
 import "./styles/model-controls.css";
 
@@ -144,6 +145,18 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
   const [requested, setRequested] = useState<string>();
   const submitting = useRef(false);
   const { data: engine, error: engineError } = useQuery<Engine>("/api/inference/status");
+  const { data: creativeStatus, refresh: refreshCreative } = useH3ImageStatus(true);
+  const creativeService =
+    creativeStatus?.active_native_service ||
+    creativeStatus?.active_video_service ||
+    creativeStatus?.active_service ||
+    null;
+  const creativeIsVideo = isVideoCreativeService(creativeService);
+  const creativeState = creativeService?.instance?.state || "stopped";
+  const creativeActive = Boolean(
+    creativeService && ["ready", "loading", "stopping"].includes(creativeState),
+  );
+  const creativeTitle = creativeServiceTitle(creativeService) || "MiniMax-H3";
   const { data: gpuInfo } = useQuery<{ gpus: GPU[] }>(open ? "/api/gpu" : null);
   const { data, error: loadError, refresh: refreshChoices } = useQuery<{ items: Choice[] }>(open ? `/api/inference/models?agent=${agent}` : null);
   const { data: prefetchedProfiles } = useQuery<{ items: Profile[] }>(open ? "/api/profiles" : null);
@@ -214,6 +227,20 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
       setStoppingId(null);
     }
   }
+  async function stopCreative() {
+    if (stoppingId) return;
+    setStoppingId("creative:h3-image");
+    setError("");
+    try {
+      await mutation("/api/creative/native/unload", {});
+      refreshCreative();
+      refreshData();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setStoppingId(null);
+    }
+  }
   async function adjust(choice: Choice, button: HTMLButtonElement) {
     if (submitting.current || applying) return;
     submitting.current = true; setPending(true); setError("");
@@ -239,27 +266,40 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
     } catch (e) { setError((e as Error).message); }
     finally { submitting.current = false; setPending(false); }
   }
+  const showCreativeTrigger = !compact && !activeInstance && creativeActive;
+  const totalRunningCount = allReadyInstances.length + (creativeActive ? 1 : 0);
   return <>
     <button ref={trigger} type="button" aria-haspopup="dialog" aria-expanded={open} className={compact ? "oc-agent-model" : "oc-model-trigger"}
       aria-label={t("选择已下载模型", "Choose downloaded model")} disabled={disabled}
       onClick={() => { setOpen(true); setError(""); }}>
       {!compact && <span className="oc-header-model-avatar" aria-hidden="true">
-        <ModelPublisherAvatar repo={displayProfile?.catalog_id || (displayModel?.source === "modelscope" ? displayModel.repo_id : null)} />
-        <span className={"oc-status-dot" + (!engineError && !!activeInstance ? " ready" : "")} />
+        <ModelPublisherAvatar repo={showCreativeTrigger ? "MiniMax/MiniMax-H3-Image" : (displayProfile?.catalog_id || (displayModel?.source === "modelscope" ? displayModel.repo_id : null))} />
+        <span className={"oc-status-dot" + ((!engineError && !!activeInstance) || (showCreativeTrigger && creativeState === "ready") ? " ready" : "")} />
       </span>}
-      <span>{displayProfile ? modelLabel(displayModel?.name || displayProfile) : t("选择模型", "Select model")}</span>
-      {allReadyInstances.length >= 2 && (
-        <small className="oc-model-publisher-tag" title={t(`当前共 ${allReadyInstances.length} 个模型并行运行中`, `${allReadyInstances.length} models running concurrently`)}>
-          {t(`${allReadyInstances.length} 个运行中`, `${allReadyInstances.length} live`)}
+      <span>{showCreativeTrigger ? creativeTitle : displayProfile ? modelLabel(displayModel?.name || displayProfile) : t("选择模型", "Select model")}</span>
+      {totalRunningCount >= 2 && (
+        <small className="oc-model-publisher-tag" title={t(`当前共 ${totalRunningCount} 个模型并行运行中`, `${totalRunningCount} models running concurrently`)}>
+          {t(`${totalRunningCount} 个运行中`, `${totalRunningCount} live`)}
         </small>
       )}
-      {publisher && allReadyInstances.length < 2 && <small className="oc-model-publisher-tag" title={displayModel?.repo_id || displayProfile?.catalog_id || ""}>{publisher}</small>}
+      {showCreativeTrigger && totalRunningCount < 2 && (
+        <small className="oc-model-publisher-tag">
+          {creativeState === "ready"
+            ? creativeIsVideo
+              ? t("视频运行中", "Video live")
+              : t("生图运行中", "Image live")
+            : creativeIsVideo
+              ? t("视频加载中", "Video loading")
+              : t("生图加载中", "Image loading")}
+        </small>
+      )}
+      {!showCreativeTrigger && publisher && totalRunningCount < 2 && <small className="oc-model-publisher-tag" title={displayModel?.repo_id || displayProfile?.catalog_id || ""}>{publisher}</small>}
       <ChevronDown size={14} /></button>
     {open && <Modal open onOpenChange={next => { if (!next && !editor) dismiss(); }} returnFocusRef={trigger} title={t("选择模型", "Select model")}>
-      {allReadyInstances.length >= 1 && (
+      {totalRunningCount >= 1 && (
         <div className="oc-running-instances-box" style={{ marginBottom: 12 }}>
           <div style={{ fontSize: 12, fontWeight: 600, opacity: 0.72, marginBottom: 6 }}>
-            {t(`正在运行（${allReadyInstances.length}）· 点击即可秒切`, `Running (${allReadyInstances.length}) · Click to switch instantly`)}
+            {t(`正在运行（${totalRunningCount}）· 可直接切换或停止释放显存`, `Running (${totalRunningCount}) · Switch or stop to free VRAM`)}
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {allReadyInstances.map((inst) => {
@@ -313,6 +353,54 @@ export function ModelPicker({ agent = false, compact = false, disabled = false, 
                 </div>
               );
             })}
+            {creativeActive && creativeService && (
+              <div
+                key={`creative-${creativeService.id}`}
+                className="oc-model-choice"
+                data-active={creativeState === "ready" || undefined}
+                style={{ padding: "8px 10px" }}
+              >
+                <ModelPublisherAvatar repo="MiniMax/MiniMax-H3-Image" />
+                <div className="oc-model-choice-name">
+                  <strong>{creativeTitle}</strong>
+                  <div className="oc-model-choice-source">
+                    <span>{creativeIsVideo ? t("视频生成", "Video gen") : t("图像生成", "Image gen")}</span>
+                    {formatGpuList(creativeService.gpu_uuids) && (
+                      <span>{formatGpuList(creativeService.gpu_uuids)}</span>
+                    )}
+                    <span>
+                      {creativeState === "ready"
+                        ? t("运行中", "Running")
+                        : creativeState === "loading"
+                          ? t("加载中", "Loading")
+                          : t("卸载中", "Unloading")}
+                    </span>
+                  </div>
+                </div>
+                <div className="oc-model-choice-actions">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      dismiss();
+                      void navigate({ to: "/creative" });
+                    }}
+                  >
+                    {creativeIsVideo ? t("视频", "Video") : t("生图", "Creative")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={t("停止生图模型", "Stop image model")}
+                    title={t("停止生图模型", "Stop image model")}
+                    disabled={stoppingId === "creative:h3-image"}
+                    onClick={() => void stopCreative()}
+                  >
+                    {stoppingId === "creative:h3-image" ? <LoaderCircle size={14} className="animate-spin" /> : <Square size={14} />}
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

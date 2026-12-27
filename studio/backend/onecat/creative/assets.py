@@ -71,12 +71,12 @@ def ingest(source: Path, mime: str, name: str, *, run_id: str | None = None) -> 
                         or image.width * image.height > 40_000_000
                     ):
                         raise ValueError("Invalid image format or image exceeds 40 megapixels")
-                    image.verify()
-                with Image.open(source) as image:
+                    image.load()
                     image = ImageOps.exif_transpose(image)
                     record.update(width=image.width, height=image.height)
-                    image.thumbnail((640, 640))
-                    thumb = image.convert("RGB")
+                    thumb_img = image.copy()
+                    thumb_img.thumbnail((960, 960), Image.Resampling.BILINEAR)
+                    thumb = thumb_img.convert("RGB")
         except (
             OSError,
             SyntaxError,

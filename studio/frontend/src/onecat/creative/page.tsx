@@ -32,6 +32,8 @@ import { RunStatus } from "./status";
 import { elapsed, totalSeconds } from "./timing";
 import { aspectRatio, sizeForRatio } from "./output-sizes";
 import { CreativePrompt, OutputFields, type CreativeModel, type ModelVariant } from "./form";
+import { CREATIVE_MODEL_EVENT, useH3ImageStatus } from "./h3-image-loader";
+import { CreationLightbox, prefetchAssetImage } from "./lightbox";
 import { CreationError } from "./error";
 import "./style.css";
 
@@ -48,6 +50,8 @@ type Draft = {
   height: number;
   num_frames: number;
   seed: number;
+  min_generation_area: number;
+  ref_image_size: "match" | "max";
   references: Ref[];
   fast: boolean;
 };
@@ -59,12 +63,14 @@ type Prepared = {
 };
 type Pending = { prepared: Prepared; requestKey: string };
 const initial = (kind: Kind): Draft => ({
-  model: kind === "video" ? "h3-fasth3" : "z-image-turbo",
+  model: kind === "video" ? "h3-video-int8" : "h3-image-int8",
   prompt: "",
-  width: kind === "video" ? 1280 : 1024,
-  height: kind === "video" ? 736 : 1024,
-  num_frames: kind === "video" ? 120 : 107,
+  width: kind === "video" ? 960 : 1024,
+  height: kind === "video" ? 544 : 1024,
+  num_frames: kind === "video" ? 124 : 107,
   seed: 42,
+  min_generation_area: 4194304,
+  ref_image_size: "match",
   references: [],
   fast: false,
 });
@@ -77,6 +83,12 @@ const intent = (draft: Draft) => ({
   height: draft.height,
   num_frames: draft.num_frames,
   seed: draft.seed,
+  ...(draft.model.startsWith("h3-image-")
+    ? { min_generation_area: draft.min_generation_area }
+    : {}),
+  ...(draft.model === "h3-video-int8"
+    ? { ref_image_size: draft.ref_image_size }
+    : {}),
   fast: draft.fast === true,
   references: draft.references.map(({ asset_id, role }) => ({
     asset_id,
@@ -95,8 +107,10 @@ function restoreDraft(raw: unknown, kind: Kind): Draft {
     prompt: typeof value.prompt === "string" ? value.prompt : "",
     width: number(value.width, fallback.width),
     height: number(value.height, fallback.height),
-    num_frames: number(value.num_frames, 107),
+    num_frames: number(value.num_frames, fallback.num_frames),
     seed: number(value.seed, 42),
+    min_generation_area: number(value.min_generation_area, 4194304),
+    ref_image_size: value.ref_image_size === "max" ? "max" : "match",
     fast: kind === "video" && value.fast === true,
     references:
       kind === "video" && Array.isArray(value.references)
@@ -141,6 +155,9 @@ export default function CreativePage() {
     "/api/creative/catalog",
     10000,
   );
+  const { data: nativeStatus } = useH3ImageStatus(true);
+  const activeNativeVideo = nativeStatus?.active_video_service || null;
+  const activeNativeImage = nativeStatus?.active_service || null;
   const {
     data: history,
     error: historyError,
@@ -163,6 +180,8 @@ export default function CreativePage() {
     [uploading, setUploading] = useState(false);
   const [detail, setDetail] = useState<Run | null>(null);
   const [tracked, setTracked] = useState<Record<string, Run>>({});
+  const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
+  const [dismissedIds, setDismissedIds] = useState<Record<string, boolean>>({});
   const [now, setNow] = useState(Date.now() / 1000);
   const lock = useRef(false),
     promptRef = useRef<HTMLTextAreaElement>(null),
@@ -173,6 +192,128 @@ export default function CreativePage() {
       alive.current = false;
     };
   }, []);
+  const nearestFrame = (frames: number[], target: number) =>
+    !frames.length
+      ? target
+      : frames.includes(target)
+        ? target
+        : [...frames].sort((a, b) => Math.abs(a - target) - Math.abs(b - target))[0];
+
+  useEffect(() => {
+    const onHeaderSelect = (e: Event) => {
+      const nextId = (e as CustomEvent<string>).detail;
+      if (typeof nextId === "string" && nextId.startsWith("h3-image-")) {
+        setKind("image");
+        setImageDraft((prev) => {
+          const cur = restoreDraft(prev, "image");
+          const targetModel = catalog?.models.find((m) => m.id === nextId);
+          const sizes = targetModel?.sizes || [];
+          const size = sizes.some(([w, h]) => w === cur.width && h === cur.height)
+            ? [cur.width, cur.height]
+            : sizeForRatio(sizes, [cur.width, cur.height], aspectRatio(cur.width, cur.height)) || sizes[0];
+          return {
+            ...cur,
+            model: nextId,
+            ...(size ? { width: size[0], height: size[1] } : {}),
+          };
+        });
+      } else if (nextId === "h3-video-int8") {
+        setKind("video");
+        setVideoDraft((prev) => {
+          const cur = restoreDraft(prev, "video");
+          const targetModel = catalog?.models.find((m) => m.id === nextId);
+          const sizes = targetModel?.sizes || [];
+          const size = sizes.some(([w, h]) => w === cur.width && h === cur.height)
+            ? [cur.width, cur.height]
+            : sizeForRatio(sizes, [cur.width, cur.height], aspectRatio(cur.width, cur.height)) || sizes[0];
+          const frames = targetModel?.frames || [73, 124, 192, 243, 362];
+          return {
+            ...cur,
+            model: nextId,
+            fast: false,
+            ...(size ? { width: size[0], height: size[1] } : {}),
+            num_frames: nearestFrame(frames, cur.num_frames),
+          };
+        });
+      }
+    };
+    window.addEventListener(CREATIVE_MODEL_EVENT, onHeaderSelect);
+    return () => window.removeEventListener(CREATIVE_MODEL_EVENT, onHeaderSelect);
+  }, [setKind, setImageDraft, setVideoDraft, catalog]);
+
+  // Auto-sync the composer form only when the active native model transitions or on first catalog
+  // migration of stale legacy vLLM drafts, so manual dropdown switches are never snapped back.
+  const syncedNativeVidRef = useRef<string | null>(null);
+  const migratedLegacyVidRef = useRef(false);
+  useEffect(() => {
+    if (!catalog?.models?.length) return;
+    const nativeVid = catalog.models.find((m) => m.id === "h3-video-int8" && m.runtime_available);
+    if (!nativeVid) return;
+    const activeVidRunning =
+      activeNativeVideo &&
+      activeNativeVideo.checkpoint === "h3-video-int8" &&
+      ["ready", "loading"].includes(activeNativeVideo.instance?.state || "");
+    const activeKey = activeVidRunning ? `${activeNativeVideo.id}:${activeNativeVideo.checkpoint}` : null;
+    const transitionSync = Boolean(activeKey && syncedNativeVidRef.current !== activeKey);
+    if (!activeKey) syncedNativeVidRef.current = null;
+
+    setVideoDraft((prev) => {
+      const curVid = restoreDraft(prev, "video");
+      const curVidModel = catalog.models.find((m) => m.id === curVid.model);
+      const isLegacyVid = ["h3", "h3-turbo8", "h3-int8-20step", "h3-fasth3"].includes(curVid.model);
+      const legacyMigrate = !migratedLegacyVidRef.current && isLegacyVid && (curVidModel?.download_bytes ?? 1) > 0;
+      if (transitionSync) syncedNativeVidRef.current = activeKey;
+      if (!migratedLegacyVidRef.current) migratedLegacyVidRef.current = true;
+      if (curVid.model === "h3-video-int8" || (!transitionSync && !legacyMigrate)) return prev;
+      const sizes = nativeVid.sizes || [];
+      const size = sizes.some(([w, h]) => w === curVid.width && h === curVid.height)
+        ? [curVid.width, curVid.height]
+        : sizeForRatio(sizes, [curVid.width, curVid.height], aspectRatio(curVid.width, curVid.height)) || sizes[0];
+      return {
+        ...curVid,
+        model: "h3-video-int8",
+        fast: false,
+        ...(size ? { width: size[0], height: size[1] } : {}),
+        num_frames: nearestFrame(nativeVid.frames, curVid.num_frames),
+        references: curVid.references.map((r) => ({ ...r, role: "reference" as const })),
+      };
+    });
+  }, [catalog, activeNativeVideo?.id, activeNativeVideo?.checkpoint, activeNativeVideo?.instance?.state, setVideoDraft]);
+
+  const syncedNativeImgRef = useRef<string | null>(null);
+  const migratedLegacyImgRef = useRef(false);
+  useEffect(() => {
+    if (!catalog?.models?.length) return;
+    const activeImgRunning =
+      activeNativeImage &&
+      activeNativeImage.checkpoint?.startsWith("h3-image-") &&
+      ["ready", "loading"].includes(activeNativeImage.instance?.state || "");
+    const activeKey = activeImgRunning ? `${activeNativeImage.id}:${activeNativeImage.checkpoint}` : null;
+    const transitionSync = Boolean(activeKey && syncedNativeImgRef.current !== activeKey);
+    if (!activeKey) syncedNativeImgRef.current = null;
+    const targetId = activeImgRunning ? activeNativeImage.checkpoint! : "h3-image-int8";
+    const nativeImg = catalog.models.find((m) => m.id === targetId && m.runtime_available);
+    if (!nativeImg) return;
+
+    setImageDraft((prev) => {
+      const curImg = restoreDraft(prev, "image");
+      const curImgModel = catalog.models.find((m) => m.id === curImg.model);
+      const isLegacyImg = ["z-image", "z-image-turbo"].includes(curImg.model);
+      const legacyMigrate = !migratedLegacyImgRef.current && isLegacyImg && (curImgModel?.download_bytes ?? 1) > 0;
+      if (transitionSync) syncedNativeImgRef.current = activeKey;
+      if (!migratedLegacyImgRef.current) migratedLegacyImgRef.current = true;
+      if (curImg.model === nativeImg.id || (!transitionSync && !legacyMigrate)) return prev;
+      const sizes = nativeImg.sizes || [];
+      const size = sizes.some(([w, h]) => w === curImg.width && h === curImg.height)
+        ? [curImg.width, curImg.height]
+        : sizeForRatio(sizes, [curImg.width, curImg.height], aspectRatio(curImg.width, curImg.height)) || sizes[0];
+      return {
+        ...curImg,
+        model: nativeImg.id,
+        ...(size ? { width: size[0], height: size[1] } : {}),
+      };
+    });
+  }, [catalog, activeNativeImage?.id, activeNativeImage?.checkpoint, activeNativeImage?.instance?.state, setImageDraft]);
   const hasAnyActiveRun =
     hasActiveHistory ||
     submitted.some((r) => !terminal(r.state)) ||
@@ -185,8 +326,32 @@ export default function CreativePage() {
     }, 1000);
     return () => clearInterval(timer);
   }, [hasAnyActiveRun]);
-  const partition = draft.references.some((r) => r.role === "reference") ? "ref2va" : "fl2va";
-  const models = (catalog?.models || []).filter((m) => m.kind === kind && (!m.partition || m.partition === partition));
+  const isNativeVideo = draft.model === "h3-video-int8";
+  const partition = isNativeVideo || draft.references.some((r) => r.role === "reference") ? "ref2va" : "fl2va";
+  const hasNativeVideoAvailable = Boolean(
+    catalog?.models.some((m) => m.id === "h3-video-int8" && m.runtime_available),
+  );
+  const hasNativeImageAvailable = Boolean(
+    catalog?.models.some((m) => m.id.startsWith("h3-image-") && m.runtime_available),
+  );
+  const models = (catalog?.models || []).filter((m) => {
+    if (m.kind !== kind) return false;
+    if (kind === "video" && hasNativeVideoAvailable) {
+      // Hide undownloaded legacy Python vLLM H3 recipes once native 1CatRT H3-Video is available.
+      if (
+        ["h3", "h3-turbo8", "h3-int8-20step", "h3-fasth3"].includes(m.id) &&
+        m.download_bytes > 0
+      ) {
+        return false;
+      }
+    }
+    if (kind === "image" && hasNativeImageAvailable) {
+      if (["z-image", "z-image-turbo"].includes(m.id) && m.download_bytes > 0) {
+        return false;
+      }
+    }
+    return !m.partition || m.partition === partition || m.id === "h3-video-int8";
+  });
   const model = models.find((m) => m.id === draft.model);
   const workflowVariant = model?.variants?.[partition];
   const selectedVariant = (v?: ModelVariant) => v?.resolutions?.[String(Math.min(draft.width, draft.height))] || v;
@@ -203,7 +368,9 @@ export default function CreativePage() {
         ...(history?.items || []),
       ].map((r) => [r.id, r]),
     ).values(),
-  ].sort((a, b) => b.created_at - a.created_at);
+  ]
+    .filter((r) => !dismissedIds[r.id])
+    .sort((a, b) => b.created_at - a.created_at);
   const firstPage = new Set(history?.items.map((r) => r.id));
   const activeOutsidePage = records
     .filter((r) => !terminal(r.state) && !firstPage.has(r.id))
@@ -275,7 +442,7 @@ export default function CreativePage() {
     try {
       const prepared = await mutation<Prepared>(
         "/api/creative/generations/prepare",
-        intent(value),
+        intent({ ...value, seed: newSeed() }),
       );
       const pendingValue = { prepared, requestKey: id() };
       if (!alive.current) return;
@@ -286,6 +453,42 @@ export default function CreativePage() {
     } finally {
       lock.current = false;
       if (alive.current) setBusy(false);
+    }
+  }
+  async function dismissRun(runId: string) {
+    if (deletingIds[runId] || dismissedIds[runId]) return;
+    setDeletingIds((prev) => ({ ...prev, [runId]: true }));
+    setDismissedIds((prev) => ({ ...prev, [runId]: true }));
+    setDetail((cur) => (cur?.id === runId ? null : cur));
+    try {
+      await api(`/api/creative/runs/${runId}`, { method: "DELETE" });
+      if (!alive.current) return;
+      setSubmitted((old) => old.filter((r) => r.id !== runId));
+      setOlder((old) => old.filter((r) => r.id !== runId));
+      setTracked((old) => {
+        if (!(runId in old)) return old;
+        const next = { ...old };
+        delete next[runId];
+        return next;
+      });
+      refresh();
+    } catch (e) {
+      if (alive.current) {
+        setDismissedIds((prev) => {
+          const next = { ...prev };
+          delete next[runId];
+          return next;
+        });
+        setError((e as Error).message);
+      }
+    } finally {
+      if (alive.current) {
+        setDeletingIds((prev) => {
+          const next = { ...prev };
+          delete next[runId];
+          return next;
+        });
+      }
     }
   }
   async function confirm() {
@@ -366,14 +569,17 @@ export default function CreativePage() {
         { first: 0, last: 1, reference: 2 }[b.role],
     );
     const value: Draft = saved
-      ? {
-          ...saved,
-          references: (run.reference_assets || []).map((asset, i) => ({
-            asset_id: asset.id,
-            asset,
-            role: ordered[i]?.role || "reference",
-          })),
-        }
+      ? restoreDraft(
+          {
+            ...saved,
+            references: (run.reference_assets || []).map((asset, i) => ({
+              asset_id: asset.id,
+              asset,
+              role: ordered[i]?.role || "reference",
+            })),
+          },
+          targetKind,
+        )
       : restoreDraft({ ...initial(targetKind), ...run.parameters, model: run.model_id || initial(targetKind).model, prompt: run.prompt }, targetKind);
     if (vary) value.seed = newSeed();
     (targetKind === "video" ? setVideoDraft : setImageDraft)(value);
@@ -390,6 +596,36 @@ export default function CreativePage() {
   }
   function asFirstFrame(asset: Asset) {
     const value = restoreDraft(videoDraft, "video");
+    const nativeVid = catalog?.models.find(
+      (candidate) => candidate.id === "h3-video-int8" && candidate.runtime_available,
+    );
+    if (nativeVid) {
+      const sizes = nativeVid.variants?.ref2va?.sizes || nativeVid.sizes;
+      const size =
+        sizes.find(([w, h]) => w === value.width && h === value.height) ||
+        sizeForRatio(sizes, [value.width, value.height], aspectRatio(value.width, value.height)) ||
+        sizes[0];
+      value.model = nativeVid.id;
+      value.fast = false;
+      if (size) [value.width, value.height] = size;
+      if (!nativeVid.frames.includes(value.num_frames)) value.num_frames = nativeVid.frames[1] || nativeVid.frames[0];
+      const existingRefs = value.references.filter(
+        (r) => r.role === "reference" && r.asset_id !== asset.id,
+      );
+      value.references = [
+        ...existingRefs,
+        { asset_id: asset.id, role: "reference" as const, asset },
+      ].slice(0, 9);
+      if (!value.prompt.includes("<Picture 1>")) {
+        value.prompt = value.prompt.trim()
+          ? `<Picture 1> ${value.prompt}`
+          : "<Picture 1> ";
+      }
+      setVideoDraft(value);
+      setKind("video");
+      promptRef.current?.focus();
+      return;
+    }
     const compatible = catalog?.models.filter((candidate) =>
       candidate.kind === "video" && !candidate.text_only && candidate.partition !== "ref2va",
     ) || [];
@@ -397,7 +633,7 @@ export default function CreativePage() {
       || compatible.find((candidate) => candidate.id === "h3")
       || compatible[0];
     if (!target) {
-      setError(t("未找到支持首帧的模型，请先查看创作模型。", "No model supports first frames. Check your creative models first."));
+      setError(t("未找到支持参考图的视频模型，请先查看创作模型。", "No video model supports image references. Check your creative models first."));
       return;
     }
     const sizes = target.variants?.fl2va?.sizes || target.sizes;
@@ -414,6 +650,12 @@ export default function CreativePage() {
     ];
     setVideoDraft(value);
     setKind("video");
+    promptRef.current?.focus();
+  }
+  function insertRefTag(tag: string) {
+    const cur = draft.prompt;
+    const sep = cur && !cur.endsWith(" ") ? " " : "";
+    update({ prompt: `${cur}${sep}${tag} ` });
     promptRef.current?.focus();
   }
   async function toCanvas(run: Run) {
@@ -477,71 +719,141 @@ export default function CreativePage() {
         />
         <div className="oc-generation-references">
           <AnimatePresence initial={false}>
-            {draft.references.map((ref) => (
-              <motion.div
-                key={ref.asset_id + ref.role}
-                initial={enabled ? { opacity: 0, scale: 0.94 } : false}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.94 }}
-                transition={{ duration: enabled ? MOTION.state : 0 }}
-                className="oc-generation-reference"
-              >
-                {ref.asset.thumbnail_url || ref.asset.kind === "image" ? (
-                  <img
-                    src={ref.asset.thumbnail_url || ref.asset.url}
-                    alt={ref.asset.name}
-                  />
-                ) : (
-                  <Film size={22} />
-                )}
-                <small>
-                  {ref.role === "first"
-                    ? t("首帧", "First frame")
-                    : ref.role === "last"
-                      ? t("尾帧", "Last frame")
-                      : t("参考素材", "Reference")}
-                </small>
-                <button
-                  type="button"
-                  aria-label={t("移除素材", "Remove reference")}
-                  onClick={() =>
-                    update({
-                      references: draft.references.filter((r) => r !== ref),
-                    })
-                  }
-                >
-                  <X size={13} />
-                </button>
-              </motion.div>
-            ))}
+            {(() => {
+              let imgIdx = 0;
+              let vidIdx = 0;
+              let audIdx = 0;
+              return draft.references.map((ref) => {
+                let refTag = "";
+                if (ref.role === "reference") {
+                  if (ref.asset.kind === "image") refTag = `<Picture ${++imgIdx}>`;
+                  else if (ref.asset.kind === "video") refTag = `<Video ${++vidIdx}>`;
+                  else if (ref.asset.kind === "audio") refTag = `<Audio ${++audIdx}>`;
+                }
+                return (
+                  <motion.div
+                    key={ref.asset_id + ref.role}
+                    initial={enabled ? { opacity: 0, scale: 0.94 } : false}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.94 }}
+                    transition={{ duration: enabled ? MOTION.state : 0 }}
+                    className="oc-generation-reference"
+                  >
+                    {ref.asset.thumbnail_url || ref.asset.kind === "image" ? (
+                      <img
+                        src={ref.asset.thumbnail_url || ref.asset.url}
+                        alt={ref.asset.name}
+                      />
+                    ) : (
+                      <Film size={22} />
+                    )}
+                    {refTag && isNativeVideo ? (
+                      <small
+                        role="button"
+                        tabIndex={0}
+                        title={t(`点击插入 ${refTag} 到提示词`, `Click to insert ${refTag} into prompt`)}
+                        style={{ cursor: "pointer" }}
+                        onClick={() => insertRefTag(refTag)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") insertRefTag(refTag);
+                        }}
+                      >
+                        {refTag}
+                      </small>
+                    ) : (
+                      <small>
+                        {ref.role === "first"
+                          ? t("首帧", "First frame")
+                          : ref.role === "last"
+                            ? t("尾帧", "Last frame")
+                            : t("参考素材", "Reference")}
+                      </small>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={t("移除素材", "Remove reference")}
+                      onClick={() =>
+                        update({
+                          references: draft.references.filter((r) => r !== ref),
+                        })
+                      }
+                    >
+                      <X size={13} />
+                    </button>
+                  </motion.div>
+                );
+              });
+            })()}
           </AnimatePresence>
-          {kind === "video" && model && !model.text_only &&
-            (["first", "last", "reference"] as const).map((role) => (
-              <label key={role} className="oc-generation-upload">
-                <Plus size={16} />
-                {role === "first"
-                  ? t("首帧", "First frame")
-                  : role === "last"
-                    ? t("尾帧", "Last frame")
-                    : t("参考素材", "References")}
-                <input
-                  type="file"
-                  disabled={uploading}
-                  multiple={role === "reference"}
-                  accept={
-                    role === "reference"
-                      ? "image/*,video/mp4,audio/*"
-                      : "image/*"
-                  }
-                  onChange={(event) => {
-                    void upload(event.target.files, role);
-                    event.target.value = "";
-                  }}
-                />
-              </label>
-            ))}
+          {kind === "video" && model && !model.text_only && (
+            isNativeVideo ? (
+              <>
+                <label className="oc-generation-upload">
+                  <Plus size={16} />
+                  {t("参考图（最多 9 张）", "Ref images (up to 9)")}
+                  <input
+                    type="file"
+                    disabled={uploading}
+                    multiple
+                    accept="image/*"
+                    onChange={(event) => {
+                      void upload(event.target.files, "reference");
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+                <label className="oc-generation-upload">
+                  <Plus size={16} />
+                  {t("参考视频 / 音频", "Ref video / audio")}
+                  <input
+                    type="file"
+                    disabled={uploading}
+                    multiple
+                    accept="video/mp4,audio/*"
+                    onChange={(event) => {
+                      void upload(event.target.files, "reference");
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+              </>
+            ) : (
+              (["first", "last", "reference"] as const).map((role) => (
+                <label key={role} className="oc-generation-upload">
+                  <Plus size={16} />
+                  {role === "first"
+                    ? t("首帧", "First frame")
+                    : role === "last"
+                      ? t("尾帧", "Last frame")
+                      : t("参考素材", "References")}
+                  <input
+                    type="file"
+                    disabled={uploading}
+                    multiple={role === "reference"}
+                    accept={
+                      role === "reference"
+                        ? "image/*,video/mp4,audio/*"
+                        : "image/*"
+                    }
+                    onChange={(event) => {
+                      void upload(event.target.files, role);
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+              ))
+            )
+          )}
           {uploading && <LoaderCircle size={18} className="animate-spin" />}
         </div>
+        {isNativeVideo && draft.references.length > 0 && (
+          <p className="oc-generation-reference-note">
+            {t(
+              "提示词中可用 <Picture 1>、<Video 1>、<Audio 1> 指定参考素材（点击上方标签即可一键插入）。",
+              "Reference uploaded assets in your prompt with <Picture 1>, <Video 1>, or <Audio 1> (click a badge above to insert).",
+            )}
+          </p>
+        )}
         {draft.references.some((r) => r.role !== "reference") && (
           <p className="oc-generation-reference-note">
             {t(
@@ -586,7 +898,35 @@ export default function CreativePage() {
             legacySizes={outputSizes}
             loading={!catalog}
           />
-          {kind === "video" && (
+          {kind === "image" && draft.model.startsWith("h3-image-") && draft.width * draft.height < 4194304 && (
+            <label>
+              <span>{t("精绘模式", "Detail pass")}</span>
+              <select
+                aria-label={t("精绘模式", "Detail pass")}
+                value={draft.min_generation_area}
+                onChange={(e) => update({ min_generation_area: Number(e.target.value) })}
+              >
+                <option value={4194304}>{t("2K 内部精绘（推荐）", "2K supersampled")}</option>
+                <option value={1048576}>{t("按输出尺寸直出", "Native size (fast)")}</option>
+              </select>
+            </label>
+          )}
+          {kind === "video" && isNativeVideo && draft.references.some((r) => r.asset.kind === "image") && (
+            <label>
+              <span>{t("参考图缩放", "Ref image scale")}</span>
+              <select
+                aria-label={t("参考图缩放", "Ref image scale")}
+                value={draft.ref_image_size}
+                onChange={(e) =>
+                  update({ ref_image_size: e.target.value === "max" ? "max" : "match" })
+                }
+              >
+                <option value="match">{t("匹配画幅（推荐）", "Match canvas")}</option>
+                <option value="max">{t("保留高清细节（2K）", "Preserve detail (2K)")}</option>
+              </select>
+            </label>
+          )}
+          {kind === "video" && !isNativeVideo && (
             <div className="oc-generation-fast">
               <label htmlFor="creative-fast">{t("Fast · 实验性", "Fast · Experimental")}</label>
               <Switch id="creative-fast" aria-describedby="creative-fast-note"
@@ -612,7 +952,7 @@ export default function CreativePage() {
                 : t("生成", "Generate")}
           </Button>
         </div>
-        {kind === "video" && <p id="creative-fast-note" className="oc-generation-fast-note">
+        {kind === "video" && !isNativeVideo && <p id="creative-fast-note" className="oc-generation-fast-note">
           {!catalog ? t("正在读取模型能力…", "Loading model capabilities…") : model?.fast_variant
             ? draft.fast
               ? t("VSA 稀疏注意力使用原始浮点权重和 FastH3 适配器。画质仍在验证。首次使用会下载组件并重新加载模型。", "VSA sparse attention uses the original floating-point weights and the FastH3 adapter. Output quality is still being evaluated. First use downloads the required components and reloads the model.")
@@ -622,22 +962,16 @@ export default function CreativePage() {
             : t("选择 Minimax-H3 原始权重即可使用 Fast VSA。", "Select the original Minimax-H3 weights to use Fast VSA.")}
         </p>}
         {model?.text_only && draft.references.length > 0 && <p role="alert" className="oc-generation-reference-note">{t("此工作流用于文生视频。移除参考素材，或选择支持参考素材的 H3 模型。", "This workflow is for text-to-video. Remove the references or choose an H3 model that accepts them.")}</p>}
-        <div className="oc-generation-composer-note">
-          <span>
-            {t(
-              "生成在后台继续，作品保存在服务器。",
-              "Generation runs in the background, and results are saved on the server.",
-            )}
-          </span>
-          {!!downloadBytes && (
+        {!!downloadBytes && (
+          <div className="oc-generation-composer-note">
             <span>
               {t("需下载", "Download")}{" "}
               {bytes(downloadBytes)} · ModelScope
             </span>
-          )}
-        </div>
+          </div>
+        )}
         {model && !supportedSize && <p role="alert" className="oc-generation-reference-note">{t("请选择当前工作流支持的分辨率。", "Choose a resolution supported by this workflow.")}</p>}
-        {variant && (
+        {variant && !draft.model.startsWith("h3-image-") && !isNativeVideo && (
           <details className="oc-generation-model-files">
             <summary>{t("模型文件与工作流", "Model files and workflow")}</summary>
             <p>{t(variant.name, variant.name_en)} · {variant.denoise_steps == null ? t("跟随模型工作流", "Model workflow defaults") : `${variant.denoise_steps} ${t("步", "steps")}`}</p>
@@ -679,12 +1013,6 @@ export default function CreativePage() {
       <section className="oc-generation-history">
         <div className="oc-generation-history-title">
           <h2>{t("你的作品", "Your creations")}</h2>
-          <span>
-            {t(
-              "图片与视频，随时继续创作",
-              "Images and videos, ready for your next idea",
-            )}
-          </span>
         </div>
         <ErrorNotice error={historyError} />
         {!records.length && (
@@ -704,7 +1032,31 @@ export default function CreativePage() {
               className="oc-generation-card"
               key={run.id}
               data-run-id={run.id}
+              data-state={run.state}
+              onMouseEnter={() => {
+                const first = run.assets[0];
+                if (first?.kind === "image") prefetchAssetImage(first.url);
+              }}
+              onFocus={() => {
+                const first = run.assets[0];
+                if (first?.kind === "image") prefetchAssetImage(first.url);
+              }}
             >
+              {terminal(run.state) && (
+                <button
+                  type="button"
+                  disabled={!!deletingIds[run.id]}
+                  className={`oc-generation-card-dismiss${run.state === "failed" || run.state === "cancelled" ? " always-visible" : ""}`}
+                  aria-label={t("删除此记录", "Remove this item")}
+                  title={t("删除此记录", "Remove this item")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void dismissRun(run.id);
+                  }}
+                >
+                  <X size={14} />
+                </button>
+              )}
               {run.assets.length ? (
                 <div className="oc-generation-media">
                   {run.assets.map((asset) =>
@@ -722,6 +1074,7 @@ export default function CreativePage() {
                         src={asset.thumbnail_url || asset.url}
                         alt={run.prompt}
                         loading="lazy"
+                        decoding="async"
                       /></button>
                     ),
                   )}
@@ -745,10 +1098,19 @@ export default function CreativePage() {
                       : ""}
                   </button>
                 </div>
-                <button className="oc-generation-duration" onClick={() => setDetail(run)} title={t("包含等待、加载模型、生成和保存", "Includes waiting, model loading, generation and saving")}>
+                <button className="oc-generation-duration" onClick={() => setDetail(run)} title={t("点击查看详细耗时拆分与原图", "View detailed timing breakdown and full image")}>
                   <Clock3 size={13} />
-                  {terminal(run.state) ? t("总耗时", "Total time") : t("已用时间", "Elapsed")}
-                  <span>{elapsed(totalSeconds(run, now))}</span>
+                  {terminal(run.state) && run.timing?.generation_source === "native" && run.timing.generation_seconds != null ? (
+                    <>
+                      {t("推理", "Render")}
+                      <span>{run.timing.generation_seconds.toFixed(1)} s</span>
+                    </>
+                  ) : (
+                    <>
+                      {terminal(run.state) ? t("总耗时", "Total time") : t("已用时间", "Elapsed")}
+                      <span>{elapsed(totalSeconds(run, now))}</span>
+                    </>
+                  )}
                 </button>
                 {(run.intent as Partial<Draft> | undefined)?.fast && <span className="oc-generation-fast-result">Fast · VSA · {t("实验性", "Experimental")}</span>}
                 <div className="oc-generation-card-actions">
@@ -764,7 +1126,7 @@ export default function CreativePage() {
                   ))}
                   {run.assets[0]?.kind === "image" && (
                     <button disabled={!catalog} onClick={() => asFirstFrame(run.assets[0])}>
-                      {t("作为视频首帧", "Use as first frame")}
+                      {t("用作视频参考图", "Use as video ref")}
                     </button>
                   )}
                   {run.assets.length > 0 && (
@@ -850,60 +1212,16 @@ export default function CreativePage() {
           </Button>
         </div>
       </Modal>
-      <Modal
-        open={!!detail}
-        onOpenChange={(open) => {
-          if (!open) setDetail(null);
-        }}
-        title={t("作品详情", "Creation details")}
-      >
-        {liveDetail && (
-          <>
-            {liveDetail.assets.map((asset) =>
-              asset.kind === "video" ? (
-                <video key={asset.id} controls playsInline src={asset.url} />
-              ) : (
-                <img
-                  key={asset.id}
-                  style={{ maxHeight: "55vh", objectFit: "contain" }}
-                  src={asset.url}
-                  alt={liveDetail.prompt}
-                />
-              ),
-            )}
-            <p>{liveDetail.prompt}</p>
-            <RunStatus run={liveDetail} now={now} />
-            <dl className="oc-generation-details">
-              <dt>{t("总耗时", "Total time")}</dt>
-              <dd>{elapsed(totalSeconds(liveDetail, now))}</dd>
-              <dt>{t("等待与准备", "Waiting and preparation")}</dt>
-              <dd>{elapsed(liveDetail.timing?.preparation_seconds)}</dd>
-              <dt>{liveDetail.timing?.generation_source === "native" ? t("模型生成耗时", "Native generation time") : t("生成与保存", "Generation and saving")}</dt>
-              <dd>{elapsed(liveDetail.timing?.generation_seconds)}</dd>
-              <dt>{t("任务 ID", "Task ID")}</dt>
-              <dd>{liveDetail.id}</dd>
-              <dt>{t("模型", "Model")}</dt>
-              <dd>{liveDetail.model}</dd>
-              <dt>{t("实际规格", "Actual output")}</dt>
-              <dd>
-                {liveDetail.assets
-                  .map(
-                    (a) =>
-                      `${a.width} × ${a.height}${a.duration ? ` · ${a.duration.toFixed(3)} s` : ""}`,
-                  )
-                  .join(", ") || "—"}
-              </dd>
-              <dt>Seed</dt>
-              <dd>{liveDetail.parameters.seed}</dd>
-            </dl>
-            <CreationError
-              error={
-                liveDetail.state === "failed" ? liveDetail.error : undefined
-              }
-            />
-          </>
-        )}
-      </Modal>
+      <CreationLightbox
+        run={liveDetail}
+        records={records}
+        now={now}
+        onClose={() => setDetail(null)}
+        onSelect={(next) => setDetail(next)}
+        onReuse={(target, vary) => reuse(target, vary)}
+        onAsFirstFrame={(asset) => asFirstFrame(asset)}
+        onToCanvas={(target) => toCanvas(target)}
+      />
     </section>
   );
 }

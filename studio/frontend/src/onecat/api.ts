@@ -599,7 +599,9 @@ export type Profile = {
   enable_prefix_caching: boolean;
   ple_offload?: "auto" | "ram" | "disk";
   hicache_gb?: number;
+  hicache_mode?: "auto" | "off" | "manual" | null;
   default_greedy?: boolean;
+  force_include_usage?: boolean;
   default_chat_template_kwargs?: Record<string, unknown> | null;
   default_max_tokens?: number | null;
   request_timeout_s?: number | null;
@@ -607,8 +609,12 @@ export type Profile = {
   max_body_mb?: number | null;
   pack_dir?: string | null;
   embed_from?: string | null;
+  mmproj_path?: string | null;
   lora_adapters?: string[];
   compact_prefill_lane?: boolean;
+  prefill_lane?: boolean;
+  qsa_index?: "replicated-fp16" | "sharded-fp16" | "sharded-int8" | null;
+  l3_nvme_gb?: number | null;
   schedule_policy?: "lpm" | "fcfs" | null;
   radix_eviction_policy?: "state_cost" | "lru" | null;
   hybrid_checkpoints_level?: "minimal" | "fork_endpoint" | "chunked" | null;
@@ -643,6 +649,7 @@ export type EngineInstance = {
   phase_progress?: { done: number; total: number; percent: number } | null;
   profile_id?: string;
   profile?: Profile;
+  launched_profile?: Profile;
   model?: { name: string; repo_id?: string | null; source?: string | null } | null;
   port?: number;
   log_name?: string;
@@ -680,6 +687,7 @@ export type Engine = {
   lan_api_urls?: string[];
   profile_id?: string;
   profile?: Profile;
+  launched_profile?: Profile;
   port?: number;
   error?: string;
   crashed_at?: number;
@@ -744,6 +752,7 @@ export type Settings = {
   autostart_profile: string | null;
   restore_model_on_boot: boolean;
   auto_restart_on_crash?: boolean;
+  telemetry_crash_reports?: boolean;
   default_runtime_id?: string | null;
   host: string;
   port: number;

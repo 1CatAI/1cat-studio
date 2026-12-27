@@ -56,7 +56,9 @@ def validate_request(document: dict, node_id: str, service_override: dict | None
             f"This workflow needs {workflow['min_images']}–{workflow['max_images']} connected image references"
         )
     if workflow["id"] == "h3-reference":
-        if not grouped["image"] and not grouped["video"]:
+        from . import h3_video
+
+        if not h3_video.is_checkpoint(service.get("checkpoint")) and not grouped["image"] and not grouped["video"]:
             raise ValueError("Ref2VA needs at least one image or video reference")
         if len(references) > 12 or len(grouped["video"]) > 3 or len(grouped["audio"]) > 3:
             raise ValueError(
@@ -95,18 +97,39 @@ def validate_request(document: dict, node_id: str, service_override: dict | None
     ):
         raise ValueError("FastH3 requires its four-step fused adapter at scale 1")
     if workflow["provider"] == "h3":
-        if (
-            min(parameters["width"], parameters["height"])
-            not in {min(size) for size in service_sizes(service)}
-            or max(parameters["width"], parameters["height"]) > 2048
-            or parameters["width"] % 32
-            or parameters["height"] % 32
-        ):
-            raise ValueError(
-                "Choose a resolution supported by the selected H3 workflow (32-pixel grid)"
-            )
-        if not 96 <= parameters["num_frames"] <= 363:
-            raise ValueError("Use an H3 output duration between 4 and 15 seconds")
+        from . import h3_video
+
+        is_native_video = h3_video.is_checkpoint(service.get("checkpoint"))
+        if is_native_video:
+            if (
+                [parameters["width"], parameters["height"]] not in h3_video.H3_VIDEO_SIZES
+                and (
+                    parameters["width"] < 256
+                    or parameters["height"] < 256
+                    or parameters["width"] > 2048
+                    or parameters["height"] > 2048
+                    or parameters["width"] % 32
+                    or parameters["height"] % 32
+                )
+            ):
+                raise ValueError(
+                    "Choose a resolution supported by MiniMax-H3-Video (multiples of 32 in 256..=2048)"
+                )
+            if not 5 <= parameters["num_frames"] <= 363:
+                raise ValueError("Use an H3 output duration between 3 and 15 seconds")
+        else:
+            if (
+                min(parameters["width"], parameters["height"])
+                not in {min(size) for size in service_sizes(service)}
+                or max(parameters["width"], parameters["height"]) > 2048
+                or parameters["width"] % 32
+                or parameters["height"] % 32
+            ):
+                raise ValueError(
+                    "Choose a resolution supported by the selected H3 workflow (32-pixel grid)"
+                )
+            if not 96 <= parameters["num_frames"] <= 363:
+                raise ValueError("Use an H3 output duration between 4 and 15 seconds")
     return {
         "node": node,
         "workflow": workflow,
@@ -234,6 +257,55 @@ def public(run: dict) -> dict:
     }
 
 
+def delete_run(identity: str) -> dict:
+    """Remove a finished/failed/cancelled creative run and any orphaned output assets."""
+    reconcile()
+    run = require("creative_runs", identity)
+    if run["state"] not in TERMINAL:
+        raise ValueError(
+            "请先取消或等待任务完成后再删除 / Cancel or finish this task before deleting it"
+        )
+    candidate_assets = list(run.get("assets") or [])
+    db.delete("creative_runs", identity)
+
+    if candidate_assets:
+        referenced: set[str] = set()
+        for other in db.all_records("creative_runs"):
+            referenced.update(other.get("assets") or [])
+            snap = other.get("snapshot") or {}
+            for ref in snap.get("references") or []:
+                if isinstance(ref, dict) and ref.get("id"):
+                    referenced.add(ref["id"])
+        for canvas in db.all_records("canvases"):
+            for node in canvas.get("nodes") or []:
+                if isinstance(node, dict) and node.get("asset_id"):
+                    referenced.add(node["asset_id"])
+        now = time.time()
+        for prep in db.all_records("creative_preparations"):
+            if float(prep.get("expires_at") or 0) <= now:
+                continue
+            prep_intent = prep.get("intent") or {}
+            for ref in prep_intent.get("references") or []:
+                if isinstance(ref, dict) and ref.get("asset_id"):
+                    referenced.add(ref["asset_id"])
+
+        for asset_id in candidate_assets:
+            if asset_id in referenced:
+                continue
+            record = db.get("creative_assets", asset_id)
+            if not record:
+                continue
+            for rel in (record.get("filename"), record.get("thumbnail")):
+                if not rel:
+                    continue
+                with contextlib.suppress(OSError, ValueError):
+                    target = (assets.root() / rel).resolve()
+                    if target.is_relative_to(assets.root()):
+                        target.unlink(missing_ok=True)
+            db.delete("creative_assets", asset_id)
+    return {"ok": True, "id": identity}
+
+
 class Meter:
     """Selected-board measurements, never presented as exclusive task energy."""
 
@@ -313,56 +385,97 @@ def capture_response(response, run_id: str, mime: str, name: str) -> dict:
 
 
 def video(job: Job, run: dict, http: httpx.Client, meter: Meter) -> list[dict]:
+    from . import h3_video
+
     snap = run["snapshot"]
     workflow = snap["workflow"]
+    service = snap["service"]
     identity = run.get("upstream_id")
     if not identity:
-        data = {
-            **{k: v for k, v in snap["parameters"].items() if v is not None},
-            "model": snap["service"]["model"],
-            "prompt": snap["prompt"],
-            "task": workflow["task"],
-        }
-        if "keyframe_indices" in workflow:
-            data["keyframe_indices"] = json.dumps(workflow["keyframe_indices"])
-        job.check_cancelled()
-        progress(job, run["id"], "submitting")
-        # A submission with no returned ID is ambiguous. Never retry it automatically.
-        with contextlib.ExitStack() as stack:
-            files = []
+        if h3_video.is_checkpoint(service.get("checkpoint")):
+            params = snap["parameters"]
+            ref_images: list[str] = []
+            ref_videos: list[str] = []
+            ref_audios: list[str] = []
             for ref in snap["references"]:
                 _, path = assets.path_for(ref["id"])
-                if ref["kind"] == "image" and workflow.get("task") == "fl2va":
-                    # Preserve the reference's proportions. The native legacy
-                    # API resizes its input to the requested canvas, so supply
-                    # the recipe's centered crop without modifying the asset.
-                    from PIL import Image, ImageOps
-
-                    prepared = stack.enter_context(io.BytesIO())
-                    with Image.open(path) as source:
-                        frame = ImageOps.fit(
-                            ImageOps.exif_transpose(source).convert("RGB"),
-                            (snap["parameters"]["width"], snap["parameters"]["height"]),
-                            method=Image.Resampling.LANCZOS,
-                        )
-                        frame.save(prepared, format="PNG")
-                    prepared.seek(0)
-                    files.append(("image_reference", ("keyframe.png", prepared, "image/png")))
-                    continue
-                files.append(
-                    (
-                        ref["kind"] + "_reference",
-                        (ref["name"], stack.enter_context(path.open("rb")), ref["mime"]),
-                    )
-                )
-            response = (
-                http.post("/v1/videos", data={k: str(v) for k, v in data.items()}, files=files)
-                if files
-                else http.post("/v1/videos", json=data)
+                if ref["kind"] == "image":
+                    ref_images.append(str(path))
+                elif ref["kind"] == "video":
+                    ref_videos.append(str(path))
+                elif ref["kind"] == "audio":
+                    ref_audios.append(str(path))
+            body = {
+                "model": service["checkpoint"],
+                "prompt": snap["prompt"],
+                "width": params["width"],
+                "height": params["height"],
+                "num_frames": params["num_frames"],
+                "duration": round(params["num_frames"] / float(h3_video.DEFAULT_FPS), 3),
+                "seed": params["seed"],
+                "steps": params.get("num_inference_steps") or h3_video.DEFAULT_STEPS,
+                "ref_image_size": params.get("ref_image_size") or "match",
+                "ref_images": ref_images,
+                "ref_videos": ref_videos,
+                "ref_audios": ref_audios,
+            }
+            job.check_cancelled()
+            progress(job, run["id"], "submitting")
+            response = http.post(
+                "/v1/videos",
+                json=body,
+                headers={"Idempotency-Key": run["id"]},
             )
-        response.raise_for_status()
-        identity = safe_video_id(response.json().get("id"))
-        db.patch("creative_runs", run["id"], {"upstream_id": identity})
+            response.raise_for_status()
+            identity = safe_video_id(response.json().get("id"))
+            db.patch("creative_runs", run["id"], {"upstream_id": identity})
+        else:
+            data = {
+                **{k: v for k, v in snap["parameters"].items() if v is not None},
+                "model": service["model"],
+                "prompt": snap["prompt"],
+                "task": workflow["task"],
+            }
+            if "keyframe_indices" in workflow:
+                data["keyframe_indices"] = json.dumps(workflow["keyframe_indices"])
+            job.check_cancelled()
+            progress(job, run["id"], "submitting")
+            # A submission with no returned ID is ambiguous. Never retry it automatically.
+            with contextlib.ExitStack() as stack:
+                files = []
+                for ref in snap["references"]:
+                    _, path = assets.path_for(ref["id"])
+                    if ref["kind"] == "image" and workflow.get("task") == "fl2va":
+                        # Preserve the reference's proportions. The native legacy
+                        # API resizes its input to the requested canvas, so supply
+                        # the recipe's centered crop without modifying the asset.
+                        from PIL import Image, ImageOps
+
+                        prepared = stack.enter_context(io.BytesIO())
+                        with Image.open(path) as source:
+                            frame = ImageOps.fit(
+                                ImageOps.exif_transpose(source).convert("RGB"),
+                                (snap["parameters"]["width"], snap["parameters"]["height"]),
+                                method=Image.Resampling.LANCZOS,
+                            )
+                            frame.save(prepared, format="PNG")
+                        prepared.seek(0)
+                        files.append(("image_reference", ("keyframe.png", prepared, "image/png")))
+                        continue
+                    files.append(
+                        (
+                            ref["kind"] + "_reference",
+                            (ref["name"], stack.enter_context(path.open("rb")), ref["mime"]),
+                        )
+                    )
+                response = (
+                    http.post("/v1/videos", data={k: str(v) for k, v in data.items()}, files=files)
+                    if files
+                    else http.post("/v1/videos", json=data)
+                )
+            response.raise_for_status()
+            identity = safe_video_id(response.json().get("id"))
+            db.patch("creative_runs", run["id"], {"upstream_id": identity})
     return track_native(
         job, run, http, meter, "/v1/videos", identity, "video/mp4", "generation.mp4"
     )
@@ -374,13 +487,16 @@ def native_image(job: Job, run: dict, http: httpx.Client, meter: Meter) -> list[
     if not identity:
         job.check_cancelled()
         progress(job, run["id"], "submitting")
+        body = {
+            "model": snap["service"]["checkpoint"],
+            "prompt": snap["prompt"],
+            **{k: snap["parameters"][k] for k in ("width", "height", "seed")},
+        }
+        if snap["parameters"].get("min_generation_area") is not None:
+            body["min_generation_area"] = snap["parameters"]["min_generation_area"]
         response = http.post(
             "/v1/images/jobs",
-            json={
-                "model": snap["service"]["checkpoint"],
-                "prompt": snap["prompt"],
-                **{k: snap["parameters"][k] for k in ("width", "height", "seed")},
-            },
+            json=body,
             headers={"Idempotency-Key": run["id"]},
         )
         response.raise_for_status()
@@ -447,16 +563,22 @@ def track_native(job, run, http, meter, prefix, identity, mime, filename):
             )
         if db.get("jobs", job.id, {}).get("cancel_requested") and not cancel_attempted:
             cancel_attempted = True
-            if prefix == "/v1/images/jobs":
-                cancelled = http.delete(endpoint)
-            elif run["snapshot"]["service"]["kind"] == "h3-local":
-                cancelled = http.post(endpoint + "/cancel")
-            else:
-                cancelled = http.delete(endpoint)
-            if cancelled.is_success:
-                answer = cancelled.json()
-                if answer.get("status") in {"cancelled", "canceled"} or answer.get("deleted"):
-                    raise Cancelled("Generation cancelled by the media service")
+            try:
+                if prefix == "/v1/images/jobs":
+                    cancelled = http.delete(endpoint)
+                elif run["snapshot"]["service"]["kind"] == "h3-local":
+                    cancelled = http.post(endpoint + "/cancel")
+                else:
+                    cancelled = http.delete(endpoint)
+                if cancelled.is_success:
+                    answer = cancelled.json() if cancelled.content else {}
+                    if (
+                        isinstance(answer, dict)
+                        and (answer.get("status") in {"cancelled", "canceled"} or answer.get("deleted"))
+                    ):
+                        raise Cancelled("Generation cancelled by the media service")
+            except (httpx.HTTPError, ValueError):
+                pass
             db.patch(
                 "creative_runs",
                 run["id"],
@@ -485,7 +607,7 @@ def track_native(job, run, http, meter, prefix, identity, mime, filename):
             native_updated_at=data.get("updated_at"),
             telemetry=meter.sample(),
         )
-        time.sleep(1)
+        time.sleep(0.15 if prefix == "/v1/images/jobs" else 1)
     progress(job, run["id"], "saving", telemetry=meter.sample())
     with http.stream("GET", endpoint + "/content") as response:
         return [capture_response(response, run["id"], mime, filename)]
@@ -546,7 +668,7 @@ def image(job: Job, run: dict, http: httpx.Client) -> list[dict]:
         path.unlink(missing_ok=True)
 
 
-def execute(job: Job):
+def execute(job: Job, *, skip_health_check: bool = False):
     run = require("creative_runs", job.payload["run_id"])
     if run["state"] == "completed":
         return {"run_id": run["id"]}
@@ -571,11 +693,12 @@ def execute(job: Job):
                     except BlockingIOError:
                         pass
                 progress(job, run["id"], "queued")
-                time.sleep(0.5)
+                time.sleep(0.2)
             # Refuse an edited service so queued tasks keep their original configuration.
             if require("creative_services", service["id"]) != service:
                 raise ValueError("Service configuration changed while this task was queued")
-            services.check(service)
+            if not skip_health_check:
+                services.check(service)
             meter = Meter(service.get("gpu_uuids", []))
             db.patch(
                 "creative_runs",
@@ -598,12 +721,15 @@ def execute(job: Job):
             # Remove only this managed service's finished staging output, after
             # the permanent Studio asset and completed run have been committed.
             latest = require("creative_runs", run["id"])
-            if service["kind"] == "h3-local" and latest.get("upstream_id"):
+            if service["kind"] in {"h3-local", "image-local"} and latest.get("upstream_id"):
+                endpoint = (
+                    "/v1/images/jobs/" if service["kind"] == "image-local" else "/v1/videos/"
+                ) + safe_video_id(latest["upstream_id"])
                 with (
                     contextlib.suppress(httpx.HTTPError, ValueError),
                     services.client(service) as http,
                 ):
-                    http.delete("/v1/videos/" + safe_video_id(latest["upstream_id"]))
+                    http.delete(endpoint)
             return {"run_id": run["id"], "assets": [a["id"] for a in output]}
     except BaseException as error:
         db.patch(

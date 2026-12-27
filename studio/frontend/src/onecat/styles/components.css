@@ -190,6 +190,19 @@ select.oc-select:focus-visible,
   gap: 20px;
   margin: 15px 0;
 }
+label.oc-toggle-row {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 4px 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+label.oc-toggle-row > button[role="switch"] {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
 .oc-toggle-row label {
   display: flex;
   align-items: center;
@@ -532,7 +545,7 @@ select.oc-select:focus-visible,
 .oc-readiness { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 14px; margin-bottom: 10px; border-radius: 12px; background: var(--muted); font-size: 13px; }
 .oc-readiness a { color: var(--oc-accent-text); white-space: nowrap; }
 .oc-readiness p { flex-basis: 100%; margin: 0; }
-.oc-profile-more { z-index: 80; width: 210px; display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--border); border-radius: 14px; background: var(--popover); box-shadow: var(--oc-shadow-float); }
+.oc-profile-more { z-index: 80; width: 210px; display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--border); border-radius: 14px; background: var(--popover); backdrop-filter: blur(20px) saturate(160%); -webkit-backdrop-filter: blur(20px) saturate(160%); box-shadow: var(--oc-shadow-float); }
 .oc-profile-more button { justify-content: flex-start; }
 .oc-library-empty .oc-actions { justify-content: center; margin-top: -24px; margin-bottom: 36px; }
 .oc-service-failure { margin-top: 16px; border-inline-start: 3px solid var(--destructive); padding-inline-start: 12px; font-size: 14px; }

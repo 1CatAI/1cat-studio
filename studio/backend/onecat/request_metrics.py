@@ -54,6 +54,58 @@ async def engine_metrics(client, base: str, headers: dict) -> dict:
         return {}
 
 
+def usage_timings(usage: dict) -> dict:
+    """Extract exact engine-measured per-request timings (1CatRT 2.1.0 `usage.timings`)."""
+    if not isinstance(usage, dict):
+        return {}
+    timings = usage.get("timings")
+    if not isinstance(timings, dict):
+        return {}
+    result: dict = {}
+    ttft_s = timings.get("ttft_s")
+    if isinstance(ttft_s, (int, float)) and not isinstance(ttft_s, bool) and math.isfinite(ttft_s) and ttft_s > 0:
+        result["ttft_s"] = float(ttft_s)
+        result["ttft_source"] = "engine_usage_timings"
+    queue_s = timings.get("queue_s")
+    if isinstance(queue_s, (int, float)) and not isinstance(queue_s, bool) and math.isfinite(queue_s) and queue_s >= 0:
+        result["queue_s"] = float(queue_s)
+    decode_s = timings.get("decode_s")
+    comp = usage.get("completion_tokens")
+    if (
+        isinstance(decode_s, (int, float))
+        and not isinstance(decode_s, bool)
+        and math.isfinite(decode_s)
+        and decode_s > 1e-4
+        and isinstance(comp, int)
+        and not isinstance(comp, bool)
+        and comp > 1
+    ):
+        result["decode_s"] = float(decode_s)
+        result["decode_tokens_s"] = (comp - 1) / float(decode_s)
+        result["decode_source"] = "engine_usage_timings"
+    prefill_s = timings.get("prefill_s")
+    prompt = usage.get("prompt_tokens")
+    cached = usage_cache(usage).get("cached_tokens")
+    if (
+        isinstance(prefill_s, (int, float))
+        and not isinstance(prefill_s, bool)
+        and math.isfinite(prefill_s)
+        and prefill_s > 1e-4
+        and isinstance(prompt, int)
+        and not isinstance(prompt, bool)
+        and isinstance(cached, int)
+        and not isinstance(cached, bool)
+        and 0 <= cached < prompt
+    ):
+        uncached = prompt - cached
+        result["prefill_s"] = float(prefill_s)
+        result["prefill_tokens_s"] = uncached / float(prefill_s)
+        result["prefill_source"] = "engine_usage_timings"
+        result["cached_tokens"] = cached
+        result["uncached_prompt_tokens"] = uncached
+    return result
+
+
 class TokenTiming:
     def __init__(self, started: float):
         self.started = started
@@ -71,14 +123,19 @@ class TokenTiming:
                 self.complete_ids = False
             ids = choice.get("token_ids")
             delta = choice.get("delta", {})
-            if not (
-                ids
-                or choice.get("text")
+            has_text = bool(
+                choice.get("text")
                 or any(
                     delta.get(k)
-                    for k in ("content", "reasoning_content", "reasoning", "tool_calls")
+                    for k in ("content", "reasoning_content", "reasoning")
                 )
-            ):
+            )
+            has_tool_calls = bool(delta.get("tool_calls"))
+            if not (ids or has_text or has_tool_calls):
+                continue
+            # Ignore 1CatRT 2.1.0 synthetic structural tool-call frames (`token_ids: null`)
+            # that emit JSON braces/headers without generating new tokens.
+            if not ids and has_tool_calls and not has_text:
                 continue
             count = len(ids) if isinstance(ids, list) else 0
             if self.first is None:
@@ -93,6 +150,12 @@ class TokenTiming:
             "ttft_s": self.first - self.started if self.first is not None else None,
             "ttft_source": "local_token_stream" if self.first is not None else None,
         }
+        engine_t = usage_timings(usage)
+        if engine_t.get("decode_tokens_s") is not None:
+            result.update(engine_t)
+            return result
+        if engine_t:
+            result.update(engine_t)
         if (
             self.complete_ids
             and self.tokens == usage.get("completion_tokens")

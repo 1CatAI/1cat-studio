@@ -34,19 +34,31 @@ export function useText() {
   const locale = useLocale();
   return (zh: string, en: string) => (locale === "zh-CN" ? zh : en);
 }
+export function localizeBilingual(text: string, t: ReturnType<typeof useText>): string {
+  const sep = text.indexOf(" / ");
+  if (sep <= 0) return text;
+  const zh = text.slice(0, sep).trim();
+  const en = text.slice(sep + 3).trim();
+  // Only split genuine "中文 / English" dual-language backend messages, never URLs or file paths.
+  if (!/[\u4e00-\u9fff]/.test(zh) || !/^[A-Za-z0-9(\[]/.test(en) || /^https?:\/\//.test(zh)) {
+    return text;
+  }
+  return t(zh, en);
+}
 export function ErrorNotice({ error }: { error?: string }) {
   const t = useText();
-  const detailed = !!error && (error.length > 220 || /Traceback|\n.*File "/.test(error));
+  const display = error ? localizeBilingual(error, t) : undefined;
+  const detailed = !!display && (display.length > 220 || /Traceback|\n.*File "/.test(display));
   const { enabled } = useInterfaceMotion();
-  return <AnimatePresence initial={false}>{error ? (
+  return <AnimatePresence initial={false}>{display ? (
     <motion.div key="error" role="alert" className="oc-error" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: enabled ? MOTION.state : 0 }}>
       <AlertCircle size={16} />
       {detailed ? <div>
-        <strong>{/out of memory|CUDA error: out of memory/i.test(error)
+        <strong>{/out of memory|CUDA error: out of memory/i.test(display)
           ? t("显存不足，请检查模型和上下文配置。", "Insufficient GPU memory. Check the model and context settings.")
           : t("操作未完成。", "The operation could not finish.")}</strong>
-        <details><summary>{t("查看错误详情", "Error details")}</summary><pre className="oc-log">{error}</pre></details>
-      </div> : error}
+        <details><summary>{t("查看错误详情", "Error details")}</summary><pre className="oc-log">{display}</pre></details>
+      </div> : display}
     </motion.div>
   ) : null}</AnimatePresence>;
 }
@@ -175,7 +187,7 @@ export function Field({
     <div className="oc-field">
       <div className="oc-field-label">
         <Label id={id + "-label"} htmlFor={id}>{label}</Label>
-        {hint && <TooltipIconButton type="button" tooltip={hint} aria-label={label + " · ?"}><Info size={14} /></TooltipIconButton>}
+        {hint && <TooltipIconButton type="button" data-field-hint="true" tooltip={hint} aria-label={label + " · ?"}><Info size={14} /></TooltipIconButton>}
       </div>
       {Children.map(children, bind)}
     </div>
@@ -183,6 +195,7 @@ export function Field({
 }
 export function NumberField({
   label,
+  hint,
   value,
   onChange,
   min,
@@ -190,6 +203,7 @@ export function NumberField({
   step = 1,
 }: {
   label: string;
+  hint?: string;
   value: number;
   onChange: (value: number) => void;
   min?: number;
@@ -220,7 +234,7 @@ export function NumberField({
     }
   };
   return (
-    <Field label={label}>
+    <Field label={label} hint={hint}>
       <Input
         type="number"
         inputMode="numeric"
@@ -260,6 +274,7 @@ export function Action({
   variant = "default",
   size,
   disabled = false,
+  title,
   style,
 }: {
   children: ReactNode;
@@ -268,6 +283,7 @@ export function Action({
   variant?: "default" | "outline" | "ghost" | "destructive";
   size?: "default" | "sm" | "lg" | "icon" | "icon-sm";
   disabled?: boolean;
+  title?: string;
   style?: CSSProperties;
 }) {
   const [state, setState] = useState("idle");
@@ -277,7 +293,7 @@ export function Action({
   const nodes = Children.toArray(children);
   const icon = isValidElement(nodes[0]) ? nodes.shift() : null;
   return (
-    <Button variant={variant} size={size} style={style} aria-busy={state === "busy" || undefined} disabled={state === "busy" || disabled}
+    <Button variant={variant} size={size} style={style} title={title} aria-busy={state === "busy" || undefined} disabled={state === "busy" || disabled}
       onClick={async () => {
         if (inFlight.current) return;
         inFlight.current = true;
@@ -347,7 +363,22 @@ export function Modal({
       <DialogContent
         className={"oc-dialog" + (footer ? " oc-dialog-fixed" : "")}
         {...(description ? {} : { "aria-describedby": undefined })}
-        onOpenAutoFocus={() => { origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
+        onOpenAutoFocus={(event) => {
+          origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          const dialog = event.currentTarget as HTMLElement | null;
+          if (!dialog) return;
+          // Prefer focusing the first enabled form control rather than a Field's (i) hint
+          // button, which would immediately pop open a tooltip over the dialog title and eat Escape.
+          const preferred = dialog.querySelector<HTMLElement>(
+            'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled]), [contenteditable="true"]',
+          ) || dialog.querySelector<HTMLElement>(
+            'button:not([disabled]):not([data-field-hint]):not([data-slot="dialog-close"])',
+          );
+          if (preferred) {
+            event.preventDefault();
+            preferred.focus({ preventScroll: true });
+          }
+        }}
         onCloseAutoFocus={(event) => {
         const target = returnFocusRef?.current || origin.current;
         if (target?.isConnected && !target.matches(":disabled")) {
@@ -397,20 +428,36 @@ export function jobLabel(stage: string, t: ReturnType<typeof useText>) {
     failed: ["失败", "Failed"],
     completed: ["已完成", "Completed"],
     cancelled: ["已取消", "Cancelled"],
+    paused: ["已暂停", "Paused"],
+    pausing: ["正在暂停", "Pausing"],
+    cancelling: ["正在取消", "Cancelling"],
     invalid: ["测量无效", "Invalid measurement"],
     unavailable: ["检查服务中", "Checking service"],
     queued: ["等待中", "Queued"],
     starting: ["准备中", "Starting"],
+    preparing: ["准备素材", "Preparing"],
+    submitting: ["提交任务", "Submitting"],
+    saving: ["保存作品", "Saving output"],
     checking: ["检查环境", "Checking environment"],
     awaiting_system_authorization: ["等待系统管理员授权", "Awaiting system authorization"],
     checking_gpu_control: ["检查 GPU 控制权限", "Checking GPU controls"],
     downloading: ["下载中", "Downloading"],
     resolving_model: ["检查模型文件", "Resolving model"],
     checking_model: ["校验模型", "Checking model"],
+    start_model: ["启动模型", "Start model"],
+    stop_model: ["停止模型", "Stop model"],
+    download_model: ["下载模型", "Download model"],
+    apply_gpu_settings: ["应用显卡功耗设置", "Apply GPU settings"],
+    configure_gpu_control: ["配置 GPU 控制权限", "Configure GPU control"],
     install_runtime: ["安装推理环境", "Install runtime"],
+    import_runtime: ["导入运行环境", "Import runtime"],
+    import_offline: ["导入离线运行包", "Import offline runtime"],
+    export_runtime: ["导出离线运行包", "Export offline runtime"],
+    measure_efficiency: ["运行能效测试", "Run efficiency test"],
     creative_load: ["加载创作模型", "Load creative model"],
     creative_stop: ["停止创作服务", "Stop creative service"],
     creative_generate: ["画布生成任务", "Canvas generation"],
+    creative_prepare_generate: ["图片与视频创作", "Image & video generation"],
     creative_download: ["下载创作组件", "Download creative component"],
     analyze_log: ["日志分析", "Log analysis"],
     analyzing_log: ["正在分析日志", "Analyzing log"],

@@ -284,9 +284,25 @@ def supported():
         reverse=True,
     )
     local = db.all_records("models")
+    verified_local_ids = {m["id"] for m in local if m.get("path") and model_entry(m["path"])}
+    support_items = directory().get("support", [])
+    support_checkpoints = [entry(item.get("catalog_id")) for item in support_items]
+    incomplete_map = None
+    missing_cids = [
+        cp["id"]
+        for item, cp in zip(support_items, support_checkpoints)
+        if cp
+        and not any(
+            m.get("catalog_id") == item.get("catalog_id") and m["id"] in verified_local_ids
+            for m in local
+        )
+    ]
+    if missing_cids:
+        from .models import incomplete_download_bytes_map
+
+        incomplete_map = incomplete_download_bytes_map(missing_cids, local_models=local)
     result = []
-    for item in directory().get("support", []):
-        checkpoint = entry(item.get("catalog_id"))
+    for item, checkpoint in zip(support_items, support_checkpoints):
         reasons = compatibility(checkpoint, devices=devices) if checkpoint else []
         model = next(
             (
@@ -294,7 +310,7 @@ def supported():
                 for m in local
                 if m.get("catalog_id") == item.get("catalog_id")
                 and checkpoint
-                and model_entry(m["path"])
+                and m["id"] in verified_local_ids
             ),
             None,
         )
@@ -350,9 +366,7 @@ def supported():
             )
         incomplete_bytes = 0
         if checkpoint and not model and (not job or job.get("state") in {"completed", "failed", "cancelled", "paused"}):
-            from .models import incomplete_download_bytes
-
-            incomplete_bytes = incomplete_download_bytes(checkpoint["id"])
+            incomplete_bytes = (incomplete_map or {}).get(checkpoint["id"], 0)
         max_context = (
             (model.get("max_context") if model else None)
             or (checkpoint.get("max_context") if checkpoint else None)
@@ -387,6 +401,7 @@ def supported():
                         "bytes_per_second",
                         "result",
                         "cancel_requested",
+                        "pause_requested",
                     )
                     if k in job
                 }
@@ -1102,7 +1117,10 @@ def backfill_default_profiles() -> list[str]:
                     "use_local_argmax_reduction": True,
                 }
                 prof_changed = True
-            selected_gpus = gpu.selected_devices(prof.get("gpu_uuids") or []) if prof.get("gpu_uuids") else []
+            try:
+                selected_gpus = gpu.selected_devices(prof.get("gpu_uuids") or []) if prof.get("gpu_uuids") else []
+            except ValueError:
+                selected_gpus = []
             if _is_32gb_tier(selected_gpus) and prof.get("max_num_batched_tokens") == 2048:
                 prof["max_num_batched_tokens"] = 8192
                 if prof.get("max_num_seqs") == 4:
@@ -1233,6 +1251,8 @@ def _native_v2_family_hint(path: str | Path) -> str:
                 return "gemma4"
             if "qwen4" in mt or "qwen4" in archs:
                 return "qwen4_moe"
+            if "glm_loop" in mt or "glmloop" in archs or "glm_loop" in archs:
+                return "glm_loop"
         except (OSError, ValueError):
             pass
     return "generic"
@@ -1468,7 +1488,9 @@ def capabilities(path, runtime_id, catalog_id: str | None = None):
         else 0
     )
     has_ple_ngram = ple_bytes > 0
-    host_ram_total_gb, host_ram_avail_gb = _host_ram_gb() if has_ple_ngram else (0.0, 0.0)
+    host_ram_total_gb, host_ram_avail_gb = (
+        _host_ram_gb() if (has_ple_ngram or is_v2) else (0.0, 0.0)
+    )
     ple_offload_supported = (
         False
         if is_v2
@@ -1482,6 +1504,18 @@ def capabilities(path, runtime_id, catalog_id: str | None = None):
     v2_extra = {}
     if is_v2:
         family_hint = _native_v2_family_hint(path) if has_path else "generic"
+        serve_flags = set((runtime.get("capabilities") or {}).get("serve_flags") or [])
+        is_v2_1_plus = bool({"--prefill-lane", "--qsa-index", "--l3-nvme-gb"} & serve_flags)
+        detected_mmproj: list[str] = []
+        if target_path and target_path.is_file() and "--mmproj" in serve_flags:
+            try:
+                detected_mmproj = [
+                    str(p.resolve())
+                    for p in sorted(target_path.parent.glob("*mmproj*.gguf"))
+                    if p.is_file()
+                ][:8]
+            except OSError:
+                detected_mmproj = []
         v2_extra = {
             "native_v2": True,
             "kv_codecs": (
@@ -1489,9 +1523,17 @@ def capabilities(path, runtime_id, catalog_id: str | None = None):
                 if family_hint == "deepseek_v41"
                 else ["fp16", "int8", "fp8_e4m3", "tq4_nc", "nvfp4"]
             ),
-            "supports_hicache": family_hint != "deepseek_v41",
-            "supports_compact_prefill_lane": "--compact-prefill-lane"
-            in ((runtime.get("capabilities") or {}).get("serve_flags") or []),
+            "supports_hicache": is_v2_1_plus or family_hint != "deepseek_v41",
+            "supports_hicache_auto": is_v2_1_plus,
+            "supports_compact_prefill_lane": "--compact-prefill-lane" in serve_flags,
+            "supports_prefill_lane_opt_in": "--prefill-lane" in serve_flags,
+            "supports_qsa_index": (
+                "--qsa-index" in serve_flags and family_hint == "qwen4_moe"
+            ),
+            "supports_mmproj": (
+                "--mmproj" in serve_flags and bool(target_path and target_path.is_file())
+            ),
+            "detected_mmproj_files": detected_mmproj,
         }
     return {
         **details,
@@ -1517,6 +1559,7 @@ def _model_capabilities(path, runtime_id, runtime, catalog_id: str | None = None
         muse = muse_pack_metadata(target)
         if muse:
             draft = muse.get("has_dflash2") is True
+            has_vision = bool(muse.get("has_vision") or muse.get("vision"))
             return {
                 "verified": True,
                 "runtime_compatible": is_v2,
@@ -1525,9 +1568,13 @@ def _model_capabilities(path, runtime_id, runtime, catalog_id: str | None = None
                     if is_v2
                     else "需要运行环境 / Requires runtime: 1CatRT (onecat)"
                 ),
-                "vision": False,
-                "max_images": 0,
-                "vision_reason": "当前 Muse 推理包仅支持文本 / Text-only Muse runtime",
+                "vision": has_vision,
+                "max_images": 4 if has_vision else 0,
+                "vision_reason": (
+                    ""
+                    if has_vision
+                    else "当前 Muse 推理包未包含视觉编码器 / This Muse pack does not include vision weights"
+                ),
                 "tool_parser": "muse_glimmer",
                 "tool_reason": "",
                 "accelerators": ["dflash", "dflash2"] if draft else [],
@@ -1616,7 +1663,11 @@ def _model_capabilities(path, runtime_id, runtime, catalog_id: str | None = None
         runtime_mismatch_reason = ""
         if target.is_file():
             inferred_parser = "auto"
-            inferred_vision, inferred_max_images = False, 0
+            serve_flags = set((runtime.get("capabilities") or {}).get("serve_flags") or [])
+            has_mmproj = "--mmproj" in serve_flags and any(
+                p.is_file() for p in target.parent.glob("*mmproj*.gguf")
+            )
+            inferred_vision, inferred_max_images = (True, 4) if has_mmproj else (False, 0)
             local_accels: list[str] = ["dflash", "dflash2"]
             local_mtp: list[int] = []
         else:
@@ -1635,7 +1686,7 @@ def _model_capabilities(path, runtime_id, runtime, catalog_id: str | None = None
                     archs_lc = " ".join(str(a).lower() for a in (raw_cfg.get("architectures") or []))
                 except (OSError, ValueError):
                     pass
-            if model_type_lc in {"glm4", "glm4_moe", "glm4_moe_lite", "glm_moe_dsa", "qwen3_moe"}:
+            if model_type_lc in {"glm4", "glm4_moe", "glm4_moe_lite", "glm_moe_dsa", "glm5", "qwen3_moe"}:
                 runtime_compatible = False
                 runtime_mismatch_reason = "需要运行环境 / Requires runtime: Python 1Cat-vLLM (1.x)"
             local_accels = []
@@ -1824,6 +1875,8 @@ def _infer_local_vision(folder: Path, runtime: dict) -> tuple[bool, int]:
     if model_type == "mistral5":
         return (True, 4) if bool(cfg.get("vision_encoder")) else (False, 0)
     if model_type in {"muse_glimmer", "muse_glimmer_text"}:
+        if _is_native_v2(runtime) and isinstance(cfg.get("vision_config"), dict):
+            return True, 4
         return False, 0
     if not isinstance(cfg.get("vision_config"), dict):
         return False, 0

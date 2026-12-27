@@ -359,10 +359,30 @@ def _build_runtime_update(
         rt_total_size = (int(chosen_manifest["size"]) + comp_bytes) if chosen_manifest.get("size") else (
             int(chosen_catalog.get("bytes") or 0) or None if chosen_catalog else None
         )
-        pkg_fmt = chosen_manifest.get("package_format") or "wheel"
-        is_v2 = pkg_fmt == "native-v2-tar.gz" or chosen_manifest.get("runtime_kind") == "native_v2"
+        explicit_fmt = chosen_manifest.get("package_format")
+        explicit_kind = chosen_manifest.get("runtime_kind")
+        manifest_name = str(chosen_manifest.get("name") or "")
+        manifest_url = str(chosen_manifest.get("url") or "")
+        catalog_matches_v2 = bool(
+            chosen_catalog
+            and chosen_catalog.get("runtime_kind") == "native_v2"
+            and _norm_rt_version(chosen_catalog.get("version")) == _norm_rt_version(target_rt_ver)
+        )
+        is_v2 = (
+            explicit_fmt == "native-v2-tar.gz"
+            or explicit_kind == "native_v2"
+            or (
+                not explicit_kind
+                and (
+                    catalog_matches_v2
+                    or manifest_name.lower().startswith("1catrt")
+                    or manifest_url.endswith(".tar.gz")
+                )
+            )
+        )
+        pkg_fmt = explicit_fmt or ("native-v2-tar.gz" if is_v2 else "wheel")
         return {
-            "name": chosen_manifest.get("name") or (f"1CatRT {target_rt_ver}" if is_v2 else f"1Cat-vLLM {target_rt_ver}"),
+            "name": manifest_name or (f"1CatRT {target_rt_ver}" if is_v2 else f"1Cat-vLLM {target_rt_ver}"),
             "version": target_rt_ver,
             "current_version": _norm_rt_version(cur_rt_ver) or None,
             "package_format": pkg_fmt,

@@ -9,6 +9,7 @@ import time
 
 import httpx
 from fastapi import HTTPException, Request
+from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse, StreamingResponse
 
 from . import db, engine, telemetry
@@ -222,6 +223,7 @@ def begin(
         task_id=context.get("task_id"),
         capacity=int(state.get("profile", {}).get("max_num_seqs") or DEFAULT_MAX_NUM_SEQS),
         passthrough=passthrough,
+        instance_key=str(iid or expected_port),
     )
     return id, now
 
@@ -484,8 +486,9 @@ async def _forward(request: Request, endpoint: str, source: str):
 
     def record(status, usage, error=None):
         end = time.monotonic()
+        timing_summary = timing.summary(usage)
         result = {
-            **timing.summary(usage),
+            **timing_summary,
             **usage_cache(usage),
             "elapsed_s": end - started,
             "model_name": state["profile"]["name"],
@@ -500,15 +503,19 @@ async def _forward(request: Request, endpoint: str, source: str):
                 if source == "studio"
                 else {}
             ),
-            "prefill_reason": "等待可归因的服务端统计 / Awaiting attributable engine statistics",
+            "prefill_reason": (
+                None
+                if timing_summary.get("prefill_tokens_s") is not None
+                else "等待可归因的服务端统计 / Awaiting attributable engine statistics"
+            ),
             "decode_reason": None
-            if timing.summary(usage).get("decode_tokens_s")
+            if timing_summary.get("decode_tokens_s")
             else "尚无完整 token 计数及有效时间区间 / Incomplete token counts or timing interval",
             "gpu_uuids": state["profile"].get("gpu_uuids", []),
             "agent_engine": agent_context.get("engine") if agent_context else None,
             "agent_task_id": agent_context.get("task_id") if agent_context else None,
             "swarm_id": agent_context.get("swarm_id") if agent_context else None,
-            "queue_s": None,
+            "queue_s": timing_summary.get("queue_s"),
             "endpoint": endpoint,
             "protocol_endpoint": endpoint,
         }
@@ -569,16 +576,32 @@ async def _forward(request: Request, endpoint: str, source: str):
                     task_metrics["ttft_count"] += 1
                 if result.get("decode_s"):
                     task_metrics["decode_s"] += result["decode_s"]
-                    task_metrics["decode_tokens"] += max(0, timing.tokens - timing.first_tokens)
+                    comp_toks = usage.get("completion_tokens")
+                    if (
+                        result.get("decode_source") == "engine_usage_timings"
+                        and isinstance(comp_toks, int)
+                        and comp_toks > 1
+                    ):
+                        decode_toks = comp_toks - 1
+                    else:
+                        decode_toks = max(0, timing.tokens - timing.first_tokens)
+                    task_metrics["decode_tokens"] += decode_toks
                     task_metrics["decode_calls"] += 1
-                run.record["live_metrics"] = None
+                remaining_snap = decode_aggregator.snapshot(2, agent_context["task_id"])
+                run.record["decode_aggregate"] = remaining_snap
+                current_live = run.record.get("live_metrics")
+                if remaining_snap.get("active_requests", 0) == 0 or (
+                    isinstance(current_live, dict) and current_live.get("request_id") == id
+                ):
+                    run.record["live_metrics"] = None
                 run.emit(
                     {
                         "type": "usage",
                         "usage": dict(totals),
                         "model_calls": run.record["model_calls"],
                         "metrics": task_metrics,
-                        "live_metrics": None,
+                        "decode_aggregate": remaining_snap,
+                        "live_metrics": run.record.get("live_metrics"),
                     }
                 )
         schedule_measurements(id, base, headers, before, usage, state, started, end, status, result)
@@ -597,24 +620,51 @@ async def _forward(request: Request, endpoint: str, source: str):
             raise
         raise HTTPException(502, "The inference service could not be reached") from error
     if upstream.status_code >= 400 or not stream:
+        recorded_non_stream = False
         try:
             content = await upstream.aread()
             try:
                 data = json.loads(content)
             except ValueError:
                 data = {"error": {"message": content.decode(errors="replace")[:1500]}}
-            record(upstream.status_code, data.get("usage", {}), data.get("error"))
+            if not isinstance(data, dict):
+                data = {"error": {"message": str(data)[:1500]}}
+            record(upstream.status_code, data.get("usage") if isinstance(data.get("usage"), dict) else {}, data.get("error"))
+            recorded_non_stream = True
             return JSONResponse(
                 data, status_code=upstream.status_code, headers={"X-Request-ID": id}
             )
-        except (httpx.HTTPError, asyncio.CancelledError) as error:
-            record(499 if isinstance(error, asyncio.CancelledError) else 502, {}, error)
+        except asyncio.CancelledError as error:
+            if not recorded_non_stream:
+                record(499, {}, error)
+            raise
+        except httpx.HTTPError as error:
+            if not recorded_non_stream:
+                record(502, {}, error)
+            raise HTTPException(502, "The inference service could not be reached") from error
+        except Exception as error:
+            if not recorded_non_stream:
+                record(502, {}, error)
             raise
         finally:
             await upstream.aclose()
             await client.aclose()
 
+    stream_finalized = False
+
+    async def ensure_stream_finalized():
+        nonlocal stream_finalized
+        if stream_finalized:
+            return
+        stream_finalized = True
+        try:
+            record(499, {}, None)
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
     async def events():
+        nonlocal stream_finalized
         release = track_agent(agent_context)
         usage, status, error = {}, 200, None
         done = False
@@ -653,7 +703,9 @@ async def _forward(request: Request, endpoint: str, source: str):
                                 run.record["decode_aggregate"] = decode_aggregator.snapshot(
                                     2, agent_context["task_id"]
                                 )
-                                run.record["live_metrics"] = timing.live(now)
+                                live_snap = timing.live(now)
+                                live_snap["request_id"] = id
+                                run.record["live_metrics"] = live_snap
                                 run.emit(
                                     {
                                         "type": "decode_aggregate",
@@ -690,6 +742,7 @@ async def _forward(request: Request, endpoint: str, source: str):
             status, error = 502, str(exc)
             yield b'data: {"error":{"message":"Inference stream disconnected (upstream error)","type":"server_error","code":"engine_disconnected"}}\n\n'
         finally:
+            stream_finalized = True
             result = record(status, usage, error)
             await upstream.aclose()
             await client.aclose()
@@ -703,6 +756,7 @@ async def _forward(request: Request, endpoint: str, source: str):
     return StreamingResponse(
         events(),
         media_type="text/event-stream",
+        background=BackgroundTask(ensure_stream_finalized),
         headers={
             "X-Request-ID": id,
             "Cache-Control": "no-cache",
@@ -970,23 +1024,57 @@ async def forward_passthrough(request: Request, endpoint: str, source: str = "ap
         raise HTTPException(502, "The inference service could not be reached") from error
 
     if upstream.status_code >= 400 or not stream:
+        recorded_pt = False
         try:
             content = await upstream.aread()
             try:
                 data = json.loads(content)
             except ValueError:
                 data = {"error": {"message": content.decode(errors="replace")[:1500]}}
-            record_simple(upstream.status_code, data.get("usage", {}), None, data.get("error"))
+            if not isinstance(data, dict):
+                data = {"error": {"message": str(data)[:1500]}}
+            record_simple(
+                upstream.status_code,
+                data.get("usage") if isinstance(data.get("usage"), dict) else {},
+                None,
+                data.get("error"),
+            )
+            recorded_pt = True
             return JSONResponse(data, status_code=upstream.status_code, headers={"X-Request-ID": id})
-        except (httpx.HTTPError, asyncio.CancelledError) as error:
-            record_simple(499 if isinstance(error, asyncio.CancelledError) else 502, {}, None, error)
+        except asyncio.CancelledError as error:
+            if not recorded_pt:
+                record_simple(499, {}, None, error)
+            raise
+        except httpx.HTTPError as error:
+            if not recorded_pt:
+                record_simple(502, {}, None, error)
+            raise HTTPException(502, "The inference service could not be reached") from error
+        except Exception as error:
+            if not recorded_pt:
+                record_simple(502, {}, None, error)
             raise
         finally:
             decode_aggregator.finish(id)
             await upstream.aclose()
             await client.aclose()
 
+    pt_finalized = False
+
+    async def ensure_pt_finalized():
+        nonlocal pt_finalized
+        if pt_finalized:
+            return
+        pt_finalized = True
+        try:
+            record_simple(499, {}, None, None)
+        finally:
+            decode_aggregator.finish(id)
+            await upstream.aclose()
+            await client.aclose()
+
     async def passthrough_events():
+        nonlocal pt_finalized
+        release = track_agent(agent_context)
         usage: dict = {}
         first_at: float | None = None
         last_at: float | None = None
@@ -1035,7 +1123,18 @@ async def forward_passthrough(request: Request, endpoint: str, source: str = "ap
             raise
         except httpx.HTTPError as exc:
             status_code, err = 502, str(exc)
+            err_payload = json.dumps(
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "api_error",
+                        "message": "Inference stream disconnected (upstream error)",
+                    },
+                }
+            )
+            yield f"event: error\ndata: {err_payload}\n\n".encode()
         finally:
+            pt_finalized = True
             try:
                 record_simple(
                     status_code,
@@ -1049,10 +1148,12 @@ async def forward_passthrough(request: Request, endpoint: str, source: str = "ap
                 decode_aggregator.finish(id)
                 await upstream.aclose()
                 await client.aclose()
+                release()
 
     return StreamingResponse(
         passthrough_events(),
         media_type="text/event-stream",
+        background=BackgroundTask(ensure_pt_finalized),
         headers={
             "X-Request-ID": id,
             "Cache-Control": "no-cache",

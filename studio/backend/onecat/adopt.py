@@ -64,6 +64,7 @@ def _parse_v2_serve_args(serve_args: list[str]) -> tuple[argparse.Namespace, lis
     parser.add_argument("--pack-dir", type=str, default=None)
     parser.add_argument("--cache-dir", type=str, default=None)
     parser.add_argument("--embed-from", type=str, default=None)
+    parser.add_argument("--mmproj", type=str, default=None)
     parser.add_argument("--host", type=str, default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--api-key", type=str, default=None)
@@ -75,8 +76,10 @@ def _parse_v2_serve_args(serve_args: list[str]) -> tuple[argparse.Namespace, lis
     parser.add_argument("--prefill-chunk", type=int, default=4096)
     parser.add_argument("--max-concurrency", type=int, default=DEFAULT_MAX_NUM_SEQS)
     parser.add_argument("--gpu-memory-util", type=float, default=0.8)
-    parser.add_argument("--hicache-gb", type=float, default=0.0)
+    parser.add_argument("--hicache-gb", type=float, default=None)
+    parser.add_argument("--l3-nvme-gb", type=float, default=None)
     parser.add_argument("--default-greedy", action="store_true")
+    parser.add_argument("--force-include-usage", action="store_true")
     parser.add_argument("--default-chat-template-kwargs", type=str, default=None)
     parser.add_argument("--default-max-tokens", type=int, default=None)
     parser.add_argument("--request-timeout-s", type=int, default=None)
@@ -84,6 +87,9 @@ def _parse_v2_serve_args(serve_args: list[str]) -> tuple[argparse.Namespace, lis
     parser.add_argument("--max-body-mb", type=int, default=None)
     parser.add_argument("--lora", action="append", default=[])
     parser.add_argument("--compact-prefill-lane", action="store_true")
+    parser.add_argument("--prefill-lane", action="store_true")
+    parser.add_argument("--no-prefill-lane", action="store_true")
+    parser.add_argument("--qsa-index", type=str, default=None)
     parser.add_argument("--schedule-policy", type=str, default=None)
     parser.add_argument("--radix-eviction-policy", type=str, default=None)
     parser.add_argument("--hybrid-checkpoints-level", type=str, default=None)
@@ -295,8 +301,16 @@ def adopt_service(unit: str) -> dict:
             enable_prefix_caching=True,
             pack_dir=args.pack_dir,
             embed_from=args.embed_from,
+            mmproj_path=args.mmproj,
             hicache_gb=float(args.hicache_gb or 0.0),
+            hicache_mode=(
+                "auto"
+                if args.hicache_gb is None
+                else ("off" if float(args.hicache_gb) <= 0.0 else "manual")
+            ),
+            l3_nvme_gb=args.l3_nvme_gb if args.l3_nvme_gb and args.l3_nvme_gb > 0 else None,
             default_greedy=bool(args.default_greedy),
+            force_include_usage=bool(args.force_include_usage),
             default_chat_template_kwargs=default_tpl_kwargs,
             default_max_tokens=args.default_max_tokens,
             request_timeout_s=args.request_timeout_s,
@@ -304,6 +318,12 @@ def adopt_service(unit: str) -> dict:
             max_body_mb=args.max_body_mb,
             lora_adapters=list(args.lora or []),
             compact_prefill_lane=bool(args.compact_prefill_lane),
+            prefill_lane=bool(args.prefill_lane and not args.no_prefill_lane),
+            qsa_index=(
+                args.qsa_index
+                if args.qsa_index in {"replicated-fp16", "sharded-fp16", "sharded-int8"}
+                else None
+            ),
             schedule_policy=args.schedule_policy if args.schedule_policy in {"lpm", "fcfs"} else None,
             radix_eviction_policy=args.radix_eviction_policy if args.radix_eviction_policy in {"state_cost", "lru"} else None,
             hybrid_checkpoints_level=args.hybrid_checkpoints_level if args.hybrid_checkpoints_level in {"minimal", "fork_endpoint", "chunked"} else None,
@@ -465,9 +485,13 @@ def attach_from_env() -> dict | None:
         lib_dir = None
         if attach_python:
             try:
+                from .runtime_environment import find_native_v2_backend_libs
+
                 cand_parent = Path(attach_python).expanduser().resolve().parent
-                if (cand_parent / "lib1cat_sm70.so").is_file():
-                    lib_dir = str(cand_parent)
+                for cand in (cand_parent, cand_parent.parent / "lib"):
+                    if find_native_v2_backend_libs(cand):
+                        lib_dir = str(cand)
+                        break
             except OSError:
                 pass
         db.put(

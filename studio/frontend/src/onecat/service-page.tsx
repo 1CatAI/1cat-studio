@@ -1,4 +1,5 @@
 import { LaunchProgress } from "./launch-progress";
+import { creativeServiceTitle, isVideoCreativeService, useH3ImageStatus } from "./creative/h3-image-loader";
 import { RequestHistory } from "./request-history";
 import { TokenUsage } from "./token-usage";
 import { accelerationLabel, formatContextLen, modelLabel, modelPublisher } from "./model-label";
@@ -30,6 +31,7 @@ import {
   Server,
   Moon,
   Sun,
+  Image as ImageIcon,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { Segments, SPRING, SpringNumber } from "./motion";
@@ -43,6 +45,7 @@ import {
   useQuery,
   copyText,
   mutation,
+  refreshData,
   type Engine,
   type GPU,
   type Job,
@@ -68,6 +71,17 @@ export function ServicePage() {
   const { data: engine, error } = useQuery<Engine>(
     "/api/inference/status",
     2000,
+  );
+  const { data: creativeStatus, refresh: refreshCreative } = useH3ImageStatus(true);
+  const creativeService =
+    creativeStatus?.active_native_service ||
+    creativeStatus?.active_video_service ||
+    creativeStatus?.active_service ||
+    null;
+  const creativeIsVideo = isVideoCreativeService(creativeService);
+  const creativeState = creativeService?.instance?.state || "stopped";
+  const creativeActive = Boolean(
+    creativeService && ["ready", "loading", "stopping"].includes(creativeState),
   );
   const { data: gpuSnap } = useQuery<{ gpus: GPU[] }>("/api/gpu", 5000);
   const allInstances = engine?.instances || [];
@@ -135,7 +149,7 @@ export function ServicePage() {
       preview: string;
     } | null>(null);
   const log = useQuery<{ text: string }>(
-    logName ? "/api/logs/" + logName : null,
+    logName ? (logName.startsWith("/api/") ? logName : "/api/logs/" + logName) : null,
     2000,
   );
   const currentEndpoint = window.location.origin + "/v1";
@@ -174,7 +188,21 @@ export function ServicePage() {
         configured_max_concurrency?: number;
         prefix_gdn_slots?: number;
         hicache_l2_blocks?: number;
+        hicache_l2_bytes?: number;
       };
+      prefix_cache?: {
+        hit_rate?: number;
+        l2_state?: {
+          capacity?: number;
+          resident?: number;
+          demotes?: number;
+          zero_copy_demotes?: number;
+          promotes?: number;
+          hits?: number;
+          evictions?: number;
+        } | null;
+      };
+      sm_version?: string;
       startup?: {
         total_ready_s?: number;
         ple_warmup_pending?: boolean;
@@ -203,9 +231,111 @@ export function ServicePage() {
   const accelText = accelerationLabel(engine?.profile);
   const ctxText = formatContextLen(engine?.profile?.max_model_len);
 
+  const creativeKind =
+    creativeState === "ready"
+      ? "ready"
+      : creativeState === "loading" || creativeState === "stopping"
+        ? "loading"
+        : "idle";
+  const creativePct = creativeService?.instance?.phase_progress?.percent;
+  const creativeStatusText =
+    creativeState === "ready"
+      ? creativeIsVideo
+        ? t("视频服务运行中", "Video service running")
+        : t("生图服务运行中", "Image service running")
+      : creativeState === "loading"
+        ? `${creativeIsVideo ? t("视频加载中", "Loading video model") : t("生图加载中", "Loading image model")}${typeof creativePct === "number" ? ` ${Math.round(creativePct)}%` : ""}`
+        : t("正在卸载", "Unloading");
+  const creativeGpuTag = formatGpuTag(creativeService?.gpu_uuids);
+  const creativeGpuCount = creativeService?.gpu_uuids?.length || 0;
+  const creativeTitle = creativeServiceTitle(creativeService) || "MiniMax-H3";
+
+  const creativeHeroCard = creativeActive && creativeService ? (
+    <div
+      className="oc-panel oc-service-hero"
+      data-state={creativeKind}
+      style={{ marginBottom: !isReady && !isLoading ? 14 : 0, marginTop: isReady || isLoading ? 14 : 0 }}
+    >
+      <div className="oc-service-hero-main">
+        <div className="oc-service-hero-info">
+          <div className="oc-service-status-row">
+            <span className="oc-service-pill" data-state={creativeKind}>
+              <span className="oc-service-dot" aria-hidden="true" />
+              {creativeStatusText}
+            </span>
+            <span className="oc-service-publisher">MiniMax</span>
+            <span className="oc-spec-chip">
+              <ImageIcon size={12} aria-hidden="true" />
+              {creativeIsVideo ? t("视频生成 · Ref2VA", "Video generation · Ref2VA") : t("图像生成", "Image generation")}
+            </span>
+          </div>
+          <h2 className="oc-service-title">{creativeTitle}</h2>
+          <div className="oc-service-specs">
+            {creativeGpuTag && (
+              <span className="oc-spec-chip">
+                <Cpu size={12} aria-hidden="true" />
+                {creativeGpuTag}
+              </span>
+            )}
+            <span className="oc-spec-chip oc-spec-chip-accent">
+              <Zap size={12} aria-hidden="true" />
+              {creativeGpuCount === 4
+                ? t("4卡全速", "4×V100 Full")
+                : creativeGpuCount === 2
+                  ? t("2卡紧凑", "2×V100 Compact")
+                  : `${creativeGpuCount} GPU`}
+            </span>
+            <span className="oc-spec-chip">
+              {creativeService.checkpoint === "h3-video-int8"
+                ? t("INT8 剪枝 · Turbo 8 步 · Sol-VAE", "Pruned INT8 · Turbo 8-step · Sol-VAE")
+                : creativeService.checkpoint === "h3-image-nvfp4"
+                  ? "NVFP4"
+                  : "ConvRot INT8"}
+            </span>
+            {creativeService.low_vram && (
+              <span className="oc-spec-chip">{t("低显存模式", "Low VRAM")}</span>
+            )}
+            {creativeState === "loading" && creativeService.instance.detail && (
+              <span className="oc-muted" style={{ fontSize: 12 }}>
+                {creativeService.instance.detail}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="oc-service-hero-actions">
+          <Button asChild>
+            <Link to="/creative">
+              <ImageIcon size={15} />
+              {t("打开创作工作台", "Open creative")}
+            </Link>
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => setLogName(`/api/creative/services/${creativeService.id}/log`)}
+          >
+            <FileText size={14} />
+            {t("日志", "Logs")}
+          </Button>
+          <Action
+            variant="outline"
+            run={async () => {
+              await mutation("/api/creative/native/unload", {});
+              refreshCreative();
+              refreshData();
+            }}
+          >
+            <Square size={14} />
+            {t("停止模型", "Stop model")}
+          </Action>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   return (
     <Page title={t("服务", "Service")}>
       <ErrorNotice error={error} />
+      {!isReady && !isLoading && creativeHeroCard}
       <div className="oc-panel oc-service-hero" data-state={statusKind}>
         <div className="oc-service-hero-main">
           <div className="oc-service-hero-info">
@@ -287,6 +417,33 @@ export function ServicePage() {
                             : ""}
                         </span>
                       ) : null}
+                      {((v2Status.kv?.hicache_l2_bytes ?? 0) > 0 ||
+                        (v2Status.kv?.hicache_l2_blocks ?? 0) > 0) && (
+                        <span className="oc-spec-chip">
+                          Host KV{" "}
+                          {v2Status.kv?.hicache_l2_bytes
+                            ? `${(v2Status.kv.hicache_l2_bytes / 1024 ** 3).toFixed(1)} GiB`
+                            : `${v2Status.kv?.hicache_l2_blocks} blk`}
+                        </span>
+                      )}
+                      {v2Status.prefix_cache?.l2_state &&
+                        (v2Status.prefix_cache.l2_state.capacity ?? 0) > 0 && (
+                          <span className="oc-spec-chip">
+                            {t("L2 状态", "L2 State")}{" "}
+                            {v2Status.prefix_cache.l2_state.resident ?? 0}/
+                            {v2Status.prefix_cache.l2_state.capacity}
+                            {(v2Status.prefix_cache.l2_state.hits ?? 0) > 0
+                              ? ` · ${t("命中", "hits")} ${v2Status.prefix_cache.l2_state.hits}`
+                              : ""}
+                          </span>
+                        )}
+                      {typeof v2Status.prefix_cache?.hit_rate === "number" &&
+                        v2Status.prefix_cache.hit_rate > 0 && (
+                          <span className="oc-spec-chip">
+                            {t("前缀命中", "Prefix hit")}{" "}
+                            {(v2Status.prefix_cache.hit_rate * 100).toFixed(0)}%
+                          </span>
+                        )}
                       {typeof v2Status.model?.speculative?.draft_accept_rate === "number" && (
                         <span className="oc-spec-chip">
                           {t("草稿接受率", "Accept")}{" "}
@@ -483,7 +640,18 @@ export function ServicePage() {
                 {engine.acceleration?.compile_cache && (
                   <span className="oc-launch-drawer-tag">
                     {engine.acceleration.compile_cache.reason === "native_aot_sm70_binary" || v2Status
-                      ? t("AOT SM70 原生算子已就绪", "AOT SM70 native kernels ready")
+                      ? (() => {
+                          const rawSm = String(v2Status?.sm_version || "").trim().toUpperCase();
+                          const smTag = rawSm
+                            ? rawSm.startsWith("SM")
+                              ? rawSm
+                              : `SM${rawSm.replace(/[^0-9]/g, "")}`
+                            : "SM70";
+                          return t(
+                            `AOT ${smTag} 原生算子已就绪`,
+                            `AOT ${smTag} native kernels ready`,
+                          );
+                        })()
                       : engine.acceleration.compile_cache.enabled
                         ? t("编译缓存已启用", "Compile cache on")
                         : t("编译缓存未启用", "Compile cache off")}
@@ -525,6 +693,8 @@ export function ServicePage() {
           </div>
         )}
       </div>
+
+      {(isReady || isLoading) && creativeHeroCard}
 
       {allInstances.length >= 2 && (
         <div className="oc-panel" style={{ marginTop: 14 }}>
@@ -864,7 +1034,9 @@ export function ServicePage() {
                       const { done, value } = await reader.read();
                       if (done) break;
                       buf += dec.decode(value, { stream: true });
-                      for (const line of buf.split("\n")) {
+                      const lines = buf.split("\n");
+                      buf = lines.pop() ?? "";
+                      for (const line of lines) {
                         if (!line.startsWith("data:")) continue;
                         const payload = line.slice(5).trim();
                         if (!payload || payload === "[DONE]") continue;
@@ -880,7 +1052,6 @@ export function ServicePage() {
                           /* ignore partial SSE frame */
                         }
                       }
-                      buf = buf.slice(buf.lastIndexOf("\n") + 1);
                     }
                     const tEnd = performance.now();
                     const ttftMs = Math.max(1, (firstTokenAt ?? tEnd) - t0);
@@ -1106,7 +1277,9 @@ export function ServicePage() {
         }}
         title={t("运行日志", "Runtime log")}
       >
-        {logName && <RuntimeLogActions key={logName} source={logName} text={log.data?.text || ""} />}
+        {logName && !logName.startsWith("/api/") && (
+          <RuntimeLogActions key={logName} source={logName} text={log.data?.text || ""} />
+        )}
         <ErrorNotice error={log.error} />
         <pre className="oc-log">
           {log.data?.text || t("暂时没有日志。", "No log output yet.")}

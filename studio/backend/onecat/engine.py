@@ -378,6 +378,41 @@ def instance_log_path(data: dict | None = None) -> Path:
     return logs_dir / "engine.log"
 
 
+def prune_old_logs(keep: int = 40) -> int:
+    """Bound accumulation of historical engine-*.log / job-*.log files without touching active logs."""
+    logs_dir = state_root() / "logs"
+    if not logs_dir.is_dir():
+        return 0
+    protected: set[str] = {"engine.log"}
+    try:
+        for inst in [private_state(), *list_instances()]:
+            if isinstance(inst, dict) and inst.get("log_file"):
+                protected.add(str(inst["log_file"]))
+        legacy = logs_dir / "engine.log"
+        if legacy.is_symlink():
+            protected.add(Path(os.readlink(legacy)).name)
+    except OSError:
+        pass
+    removed = 0
+    for pattern in ("engine-*.log", "job-*.log"):
+        files: list[tuple[float, Path]] = []
+        for path in logs_dir.glob(pattern):
+            if path.name in protected or path.is_symlink():
+                continue
+            try:
+                files.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+        files.sort(key=lambda item: item[0], reverse=True)
+        for _, stale in files[max(1, keep) :]:
+            try:
+                stale.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def diagnose_unexpected_exit(data: dict) -> tuple[str, dict]:
     """Identify root cause when a running engine exits unexpectedly (prioritizing OOM over cascading Xid/CUDA errors)."""
     log_path = instance_log_path(data)
@@ -518,6 +553,19 @@ def status() -> dict:
                     "crash_detail": crash_detail,
                 },
             )
+            with contextlib.suppress(Exception):
+                from . import crash_reporter
+
+                log_name = str(cur.get("log_file") or "engine.log")
+                crash_reporter.report_llm_failure(
+                    event_type="llm_runtime_crash",
+                    profile=cur.get("profile") or db.get("profiles", cur.get("profile_id", "")),
+                    error=crash_msg,
+                    logfile=state_root() / "logs" / log_name,
+                    runtime_id=cur.get("runtime_id"),
+                    crash_kind=crash_detail.get("kind"),
+                    exit_code=crash_detail.get("exit_code"),
+                )
             if patched:
                 cur = patched
                 changed_any = True
@@ -530,7 +578,7 @@ def status() -> dict:
         ):
             accel = None
             try:
-                with httpx.Client(timeout=0.6) as client:
+                with httpx.Client(timeout=0.6, trust_env=False) as client:
                     accel = read_acceleration(cur, client)
             except Exception:
                 accel = None
@@ -545,6 +593,19 @@ def status() -> dict:
     data = private_state()
     if data.get("pid") and not same_process(data["pid"], data.get("process_created")):
         crash_msg, crash_detail = diagnose_unexpected_exit(data)
+        with contextlib.suppress(Exception):
+            from . import crash_reporter
+
+            log_name = str(data.get("log_file") or "engine.log")
+            crash_reporter.report_llm_failure(
+                event_type="llm_runtime_crash",
+                profile=data.get("profile") or db.get("profiles", data.get("profile_id", "")),
+                error=crash_msg,
+                logfile=state_root() / "logs" / log_name,
+                runtime_id=data.get("runtime_id"),
+                crash_kind=crash_detail.get("kind"),
+                exit_code=crash_detail.get("exit_code"),
+            )
         data = (
             patch_instance(
                 data,
@@ -569,7 +630,7 @@ def status() -> dict:
     ):
         accel = None
         try:
-            with httpx.Client(timeout=0.6) as client:
+            with httpx.Client(timeout=0.6, trust_env=False) as client:
                 accel = read_acceleration(data, client)
         except Exception:
             accel = None
@@ -898,26 +959,80 @@ def native_v2_pack_cache_dir() -> Path:
     return cache_dir
 
 
+def _read_pack_meta(pack_dir: Path) -> dict:
+    for meta_name in ("pack_meta.json", "manifest.json"):
+        mp = pack_dir / meta_name
+        if mp.is_file():
+            try:
+                raw = json.loads(mp.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(raw, dict):
+                    return raw
+            except (OSError, ValueError):
+                pass
+    return {}
+
+
+def _pack_accelerator(meta: dict) -> str | None:
+    if meta.get("has_dflash2"):
+        return "DFlash2"
+    if meta.get("has_dspark"):
+        return "DSpark"
+    if meta.get("has_mtp"):
+        return "MTP"
+    return None
+
+
+def _paths_equal(a: str | Path | None, b: str | Path | None) -> bool:
+    if not a or not b:
+        return False
+    try:
+        return Path(a).expanduser().resolve() == Path(b).expanduser().resolve()
+    except OSError:
+        return str(a) == str(b)
+
+
+def _is_pack_in_use(pack_dir: Path, meta: dict) -> bool:
+    active: list[dict] = list(running_instances())
+    primary = private_state()
+    if primary.get("state") not in {None, "stopped", "failed"}:
+        active.append(primary)
+    source_model = meta.get("source_model") or meta.get("model_path")
+    pack_tp = meta.get("tp_size") or meta.get("tp")
+    pack_accel = _pack_accelerator(meta)
+    for inst in active:
+        if inst.get("state") in {None, "stopped", "failed"}:
+            continue
+        prof = inst.get("profile") or {}
+        if _paths_equal(prof.get("pack_dir"), pack_dir) or _paths_equal(prof.get("model_path"), pack_dir):
+            return True
+        if source_model and _paths_equal(prof.get("model_path"), source_model):
+            inst_tp = prof.get("tensor_parallel_size")
+            if pack_tp and inst_tp and int(pack_tp) != int(inst_tp):
+                continue
+            spec = prof.get("speculative_config") or {}
+            method = str(spec.get("method") or "").lower()
+            if pack_accel == "DFlash2" and method and method not in {"dflash", "dflash2"}:
+                continue
+            if pack_accel == "MTP" and method and method != "mtp":
+                continue
+            if pack_accel == "DSpark" and method and method != "dspark":
+                continue
+            return True
+    return False
+
+
 def list_pack_cache() -> dict:
     """Inspect cached `.1cw` pre-packed weight directories and total disk usage."""
     root = native_v2_pack_cache_dir()
     items = []
     total_bytes = 0
     for child in sorted(root.iterdir()):
-        if not child.is_dir():
+        if not child.is_dir() or child.name.startswith(".tmp-"):
             continue
         ranks = sorted(child.glob("rank*.1cw"))
         size = sum(f.stat().st_size for f in child.rglob("*") if f.is_file())
         total_bytes += size
-        meta: dict = {}
-        for meta_name in ("pack_meta.json", "manifest.json"):
-            mp = child / meta_name
-            if mp.is_file():
-                try:
-                    meta = json.loads(mp.read_text(encoding="utf-8", errors="ignore"))
-                    break
-                except (OSError, ValueError):
-                    pass
+        meta = _read_pack_meta(child)
         items.append(
             {
                 "id": child.name,
@@ -925,22 +1040,35 @@ def list_pack_cache() -> dict:
                 "rank_files": len(ranks),
                 "bytes": size,
                 "model_path": meta.get("source_model") or meta.get("model_path"),
-                "architecture": meta.get("architecture") or meta.get("arch"),
+                "architecture": (
+                    meta.get("architecture")
+                    or meta.get("model_arch")
+                    or meta.get("arch")
+                    or meta.get("model_family")
+                ),
                 "tp": meta.get("tp_size") or meta.get("tp") or len(ranks),
+                "accelerator": _pack_accelerator(meta),
+                "in_use": _is_pack_in_use(child, meta),
                 "modified_at": child.stat().st_mtime,
             }
         )
+    items.sort(key=lambda it: (not bool(it.get("in_use")), -(it.get("bytes") or 0), it["id"]))
     return {"cache_dir": str(root), "total_bytes": total_bytes, "items": items}
 
 
 def clear_pack_cache(pack_id: str | None = None) -> dict:
-    """Remove one cached `.1cw` pack (by id) or clear all cached packs."""
+    """Remove one cached `.1cw` pack (by id) or clear all unused cached packs."""
     import shutil
 
     root = native_v2_pack_cache_dir()
     removed = 0
     freed_bytes = 0
-    targets = [root / pack_id] if pack_id else [c for c in root.iterdir() if c.is_dir()]
+    skipped_in_use = 0
+    targets = (
+        [root / pack_id]
+        if pack_id
+        else [c for c in root.iterdir() if c.is_dir() and not c.name.startswith(".tmp-")]
+    )
     for target in targets:
         try:
             resolved = target.resolve()
@@ -950,11 +1078,51 @@ def clear_pack_cache(pack_id: str | None = None) -> dict:
             continue
         if not resolved.exists():
             continue
+        meta = _read_pack_meta(resolved)
+        if _is_pack_in_use(resolved, meta):
+            if pack_id:
+                raise ValueError(
+                    "该预打包缓存正在被运行中的模型使用，请先停止模型后再移除 / "
+                    "This pack cache is in use by a running model; stop the model first"
+                )
+            skipped_in_use += 1
+            continue
         size = sum(f.stat().st_size for f in resolved.rglob("*") if f.is_file())
         shutil.rmtree(resolved, ignore_errors=False)
         removed += 1
         freed_bytes += size
-    return {"removed": removed, "freed_bytes": freed_bytes, "cache_dir": str(root)}
+    return {
+        "removed": removed,
+        "freed_bytes": freed_bytes,
+        "skipped_in_use": skipped_in_use,
+        "cache_dir": str(root),
+    }
+
+
+def clear_pack_cache_for_model(model_path: str | Path) -> dict:
+    """Remove all non-in-use cached `.1cw` packs whose source_model matches model_path."""
+    import shutil
+
+    root = native_v2_pack_cache_dir()
+    removed = 0
+    freed_bytes = 0
+    for child in list(root.iterdir()):
+        if not child.is_dir() or child.name.startswith(".tmp-"):
+            continue
+        meta = _read_pack_meta(child)
+        src = meta.get("source_model") or meta.get("model_path")
+        if not _paths_equal(src, model_path):
+            continue
+        if _is_pack_in_use(child, meta):
+            continue
+        try:
+            size = sum(f.stat().st_size for f in child.rglob("*") if f.is_file())
+            shutil.rmtree(child, ignore_errors=False)
+            removed += 1
+            freed_bytes += size
+        except OSError:
+            continue
+    return {"removed": removed, "freed_bytes": freed_bytes}
 
 
 def runtime_env(runtime: dict, profile: dict) -> dict:
@@ -990,6 +1158,12 @@ def runtime_env(runtime: dict, profile: dict) -> dict:
             env["ONECAT_CACHE_DIR"] = cache_dir
         else:
             env.setdefault("ONECAT_CACHE_DIR", cache_dir)
+        # 1CatRT (PR #2001) enables native vision by default when a checkpoint
+        # ships a vision encoder and honors ONECAT_VISION=0 as the opt-out.
+        if profile.get("vision_enabled") is False:
+            env["ONECAT_VISION"] = "0"
+        elif "ONECAT_VISION" not in runtime.get("environment", {}):
+            env.pop("ONECAT_VISION", None)
         env.pop("PYTHONPATH", None)
         return env
     env["PYTHONNOUSERSITE"] = "1"
@@ -1099,6 +1273,36 @@ def read_onecat_status(data: dict, client) -> dict | None:
         return None
 
 
+def _runtime_is_v2_1_plus(runtime: dict | None, flags: set[str] | None = None) -> bool:
+    flag_set = flags if flags is not None else set(((runtime or {}).get("capabilities") or {}).get("serve_flags") or [])
+    if {"--prefill-lane", "--qsa-index", "--l3-nvme-gb"} & flag_set:
+        return True
+    caps = (runtime or {}).get("capabilities") or {}
+    ver_raw = str(caps.get("engine_version") or caps.get("distribution_version") or "").strip()
+    m = re.match(r"(\d+)\.(\d+)", ver_raw)
+    return bool(m and (int(m.group(1)), int(m.group(2))) >= (2, 1))
+
+
+def _resolve_hicache_args(
+    hicache_mode: str | None,
+    hicache_gb: float | None,
+    *,
+    model_type: str,
+    is_v2_1_plus: bool,
+) -> list[str]:
+    if model_type == "deepseek_v41" and not is_v2_1_plus:
+        return []
+    gb = float(hicache_gb or 0.0)
+    mode = hicache_mode
+    if mode is None:
+        mode = "manual" if gb > 0 else "auto"
+    if mode == "manual" and gb > 0:
+        return ["--hicache-gb", str(gb)]
+    if mode == "off" and is_v2_1_plus:
+        return ["--hicache-gb", "0"]
+    return []
+
+
 def _preflight_native_v2(
     model_path: str,
     runtime: dict,
@@ -1113,11 +1317,16 @@ def _preflight_native_v2(
     gpu_memory_utilization: float | None = None,
     prefill_chunk: int | None = None,
     hicache_gb: float = 0.0,
+    hicache_mode: str | None = None,
     speculative_config: dict | None = None,
     auto_profile: bool = False,
     pack_dir: str | None = None,
     catalog_id: str | None = None,
     compact_prefill_lane: bool = False,
+    prefill_lane: bool = False,
+    qsa_index: str | None = None,
+    mmproj_path: str | None = None,
+    l3_nvme_gb: float | None = None,
     schedule_policy: str | None = None,
     radix_eviction_policy: str | None = None,
     hybrid_checkpoints_level: str | None = None,
@@ -1177,10 +1386,20 @@ def _preflight_native_v2(
         argv += ["--max-context", str(int(max_model_len))]
     if not auto_profile and max_num_seqs:
         argv += ["--max-concurrency", str(int(max_num_seqs))]
-    if hicache_gb and float(hicache_gb) > 0 and model_type != "deepseek_v41":
-        argv += ["--hicache-gb", str(float(hicache_gb))]
+    is_v2_1_plus = _runtime_is_v2_1_plus(runtime, flags)
+    argv += _resolve_hicache_args(
+        hicache_mode, hicache_gb, model_type=model_type, is_v2_1_plus=is_v2_1_plus
+    )
     if compact_prefill_lane and supports("--compact-prefill-lane"):
         argv.append("--compact-prefill-lane")
+    elif prefill_lane and supports("--prefill-lane"):
+        argv.append("--prefill-lane")
+    if qsa_index and qsa_index != "replicated-fp16" and supports("--qsa-index"):
+        argv += ["--qsa-index", str(qsa_index)]
+    if mmproj_path and supports("--mmproj"):
+        argv += ["--mmproj", str(mmproj_path)]
+    if l3_nvme_gb and float(l3_nvme_gb) > 0 and supports("--l3-nvme-gb"):
+        argv += ["--l3-nvme-gb", str(float(l3_nvme_gb))]
     if schedule_policy and supports("--schedule-policy"):
         argv += ["--schedule-policy", str(schedule_policy)]
     if radix_eviction_policy and supports("--radix-eviction-policy"):
@@ -1232,6 +1451,19 @@ def _preflight_native_v2(
     except ValueError:
         return {"supported": False, "reason": "preflight_malformed"}
     vram_plan = plan.get("vram") if isinstance(plan.get("vram"), dict) else {}
+    host_kv_plan = plan.get("host_kv") if isinstance(plan.get("host_kv"), dict) else None
+    prefix_state_plan = (
+        plan.get("prefix_state") if isinstance(plan.get("prefix_state"), dict) else None
+    )
+    gpu_kv_tokens = vram_plan.get("kv_capacity_tokens")
+    effective_kv_tokens = gpu_kv_tokens
+    if (
+        isinstance(host_kv_plan, dict)
+        and host_kv_plan.get("mode") == "unified_active_sparse"
+        and isinstance(host_kv_plan.get("total_capacity_tokens"), int)
+        and host_kv_plan["total_capacity_tokens"] > 0
+    ):
+        effective_kv_tokens = host_kv_plan["total_capacity_tokens"]
     return {
         "supported": True,
         "runtime_kind": "native_v2",
@@ -1239,7 +1471,10 @@ def _preflight_native_v2(
         "max_model_len": plan.get("max_context"),
         "max_concurrency": plan.get("max_concurrency"),
         "kv_cache_dtype": plan.get("kv_codec"),
-        "kv_capacity_tokens": vram_plan.get("kv_capacity_tokens"),
+        "kv_capacity_tokens": effective_kv_tokens,
+        "gpu_kv_capacity_tokens": gpu_kv_tokens,
+        "host_kv": host_kv_plan,
+        "prefix_state": prefix_state_plan,
         "dcp_size": plan.get("dcp_size"),
         "vram": vram_plan,
         "accel": plan.get("accel"),
@@ -1263,11 +1498,16 @@ def preflight_profile(
     gpu_memory_utilization: float | None = None,
     prefill_chunk: int | None = None,
     hicache_gb: float = 0.0,
+    hicache_mode: str | None = None,
     speculative_config: dict | None = None,
     auto_profile: bool = False,
     pack_dir: str | None = None,
     catalog_id: str | None = None,
     compact_prefill_lane: bool = False,
+    prefill_lane: bool = False,
+    qsa_index: str | None = None,
+    mmproj_path: str | None = None,
+    l3_nvme_gb: float | None = None,
     schedule_policy: str | None = None,
     radix_eviction_policy: str | None = None,
     hybrid_checkpoints_level: str | None = None,
@@ -1291,11 +1531,16 @@ def preflight_profile(
             gpu_memory_utilization=gpu_memory_utilization,
             prefill_chunk=prefill_chunk,
             hicache_gb=hicache_gb,
+            hicache_mode=hicache_mode,
             speculative_config=speculative_config,
             auto_profile=auto_profile,
             pack_dir=pack_dir,
             catalog_id=catalog_id,
             compact_prefill_lane=compact_prefill_lane,
+            prefill_lane=prefill_lane,
+            qsa_index=qsa_index,
+            mmproj_path=mmproj_path,
+            l3_nvme_gb=l3_nvme_gb,
             schedule_policy=schedule_policy,
             radix_eviction_policy=radix_eviction_policy,
             hybrid_checkpoints_level=hybrid_checkpoints_level,
@@ -1580,10 +1825,18 @@ def _build_native_v2_argv(p: Profile, runtime: dict, port: int, api_key: str | N
         command += ["--max-concurrency", str(p.max_num_seqs)]
     if not p.auto_profile and p.max_model_len:
         command += ["--max-context", str(p.max_model_len)]
-    if p.hicache_gb and p.hicache_gb > 0 and model_type != "deepseek_v41":
-        command += ["--hicache-gb", str(p.hicache_gb)]
+    is_v2_1_plus = _runtime_is_v2_1_plus(runtime, flags)
+    command += _resolve_hicache_args(
+        p.hicache_mode, p.hicache_gb, model_type=model_type, is_v2_1_plus=is_v2_1_plus
+    )
+    if p.mmproj_path and supports("--mmproj"):
+        command += ["--mmproj", p.mmproj_path]
+    if p.l3_nvme_gb and p.l3_nvme_gb > 0 and supports("--l3-nvme-gb"):
+        command += ["--l3-nvme-gb", str(p.l3_nvme_gb)]
     if p.default_greedy:
         command.append("--default-greedy")
+    if p.force_include_usage and supports("--force-include-usage"):
+        command.append("--force-include-usage")
     if p.default_chat_template_kwargs and supports("--default-chat-template-kwargs"):
         command += [
             "--default-chat-template-kwargs",
@@ -1599,6 +1852,10 @@ def _build_native_v2_argv(p: Profile, runtime: dict, port: int, api_key: str | N
         command += ["--max-body-mb", str(p.max_body_mb)]
     if p.compact_prefill_lane and supports("--compact-prefill-lane"):
         command.append("--compact-prefill-lane")
+    elif p.prefill_lane and supports("--prefill-lane"):
+        command.append("--prefill-lane")
+    if p.qsa_index and p.qsa_index != "replicated-fp16" and supports("--qsa-index"):
+        command += ["--qsa-index", p.qsa_index]
     if p.schedule_policy and supports("--schedule-policy"):
         command += ["--schedule-policy", p.schedule_policy]
     if p.radix_eviction_policy and supports("--radix-eviction-policy"):
@@ -1828,40 +2085,49 @@ def _stop_single(job: Job, data: dict, force: bool = False):
             else:
                 raise RuntimeError(stderr_bytes.decode(errors="replace"))
     elif data.get("pid") and not data.get("systemd_unit"):
-        pgid = int(data["pid"])
-        main_alive = same_process(pgid, data.get("process_created"))
+        pid = int(data["pid"])
+        main_alive = same_process(pid, data.get("process_created"))
+        is_pg_leader = False
         if main_alive:
+            with contextlib.suppress(OSError):
+                is_pg_leader = os.getpgid(pid) == pid
             job.update("stopping", ignore_cancel=True)
             with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(pgid, signal.SIGINT)
+                if is_pg_leader:
+                    os.killpg(pid, signal.SIGINT)
+                else:
+                    os.kill(pid, signal.SIGINT)
             deadline = time.monotonic() + (15 if force else 90)
-            while same_process(pgid, data.get("process_created")):
+            while same_process(pid, data.get("process_created")):
                 # Once teardown begins it must complete even when the UI cancels.
                 if time.monotonic() > deadline:
                     with contextlib.suppress(ProcessLookupError, PermissionError):
-                        os.killpg(pgid, signal.SIGKILL)
+                        if is_pg_leader:
+                            os.killpg(pid, signal.SIGKILL)
+                        else:
+                            os.kill(pid, signal.SIGKILL)
                     break
                 time.sleep(0.3)
-        # Reap any orphaned child workers (e.g. PleOffloadWorker / resource_tracker)
-        # still alive in the launched session's process group after APIServer exits.
-        if data.get("supervisor") == "process_group" or main_alive:
+        # Only reap orphaned children in the process group if our launched process
+        # was actually the session/process-group leader (never signal a recycled PGID).
+        if main_alive and is_pg_leader:
             try:
-                os.killpg(pgid, 0)
+                os.killpg(pid, 0)
             except (ProcessLookupError, PermissionError):
                 pass
             else:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(pgid, signal.SIGTERM)
+                    os.killpg(pid, signal.SIGTERM)
                 reap_deadline = time.monotonic() + 5
                 while time.monotonic() < reap_deadline:
                     try:
-                        os.killpg(pgid, 0)
+                        os.killpg(pid, 0)
                     except (ProcessLookupError, PermissionError):
                         break
                     time.sleep(0.25)
                 else:
                     with contextlib.suppress(ProcessLookupError, PermissionError):
-                        os.killpg(pgid, signal.SIGKILL)
+                        os.killpg(pid, signal.SIGKILL)
     if iid:
         db.delete("engine_instances", iid)
     active = db.get("engine", "active")
@@ -2152,6 +2418,7 @@ def start(job: Job, profile_id: str):
     command = build_argv(profile, runtime, port, key)
 
     ensure_saved(profile["gpu_uuids"])
+    prune_old_logs()
     safe_job_id = re.sub(r"[^a-zA-Z0-9_-]", "_", job.id)
     logfile = logs_dir / f"engine-{safe_job_id}.log"
     try:
@@ -2174,6 +2441,7 @@ def start(job: Job, profile_id: str):
             "api_key": key,
             "profile_id": profile_id,
             "profile": profile,
+            "launched_profile": dict(profile),
             "identity": prof_identity,
             "started_at": time.time(),
             "last_request_at": time.time(),
@@ -2319,6 +2587,17 @@ def start(job: Job, profile_id: str):
             with contextlib.suppress(OSError):
                 logfile.write_text(redact_log(logfile.read_text(errors="replace"), key))
                 logfile.chmod(0o600)
+        if not isinstance(error, Cancelled):
+            with contextlib.suppress(Exception):
+                from . import crash_reporter
+
+                crash_reporter.report_llm_failure(
+                    event_type="llm_startup_failed",
+                    profile=profile,
+                    error=redact_log(str(error), key)[-2900:],
+                    logfile=logfile,
+                    runtime_id=profile.get("runtime_id"),
+                )
         # Only surface failure on legacy engine/active when no peer instance remains running.
         if not running_instances():
             db.put(

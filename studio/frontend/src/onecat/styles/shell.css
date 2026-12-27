@@ -557,6 +557,12 @@ textarea {
     font-size: 13px;
   }
 }
+@container workspace (max-width:520px) {
+  .oc-header-model .oc-model-publisher-tag,
+  .oc-header-model .oc-header-tag {
+    display: none;
+  }
+}
 @container workspace (max-width:400px) {
   .oc-app-header {
     padding: 6px 12px;
@@ -687,6 +693,13 @@ textarea {
   from { transform: scaleY(0.32); }
   to { transform: scaleY(1); }
 }
+.oc-fluid-value {
+  display: inline-block;
+  min-width: 72px;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 .oc-fluid-badge {
   padding: 1px 6px;
   border-radius: 999px;
@@ -741,6 +754,12 @@ textarea {
   overflow: hidden;
   will-change: transform, opacity;
   animation: oc-cmdk-in 240ms var(--oc-motion-spring) both;
+}
+@media (min-width: 640px) {
+  body:has(.oc-rail) .oc-cmdk-dialog {
+    left: calc(50% + 40px);
+    width: min(580px, calc(100vw - 108px));
+  }
 }
 @keyframes oc-cmdk-in {
   from { opacity: 0; transform: translate(-50%, 10px) scale(0.97); }

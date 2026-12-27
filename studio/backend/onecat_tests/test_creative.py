@@ -267,9 +267,11 @@ def test_component_catalog_is_pinned_and_only_modelscope(state):
     for entry in catalog:
         assert entry["repo_id"] in {
             "MiniMax/MiniMax-H3",
+            "MiniMax/MiniMax-H3-Image",
             "Tongyi-MAI/Z-Image-Turbo",
             "Tongyi-MAI/Z-Image",
             "Comfy-Org/MiniMax-H3",
+            "Comfy-Org/MiniMax-H3-Image",
             "lightx2v/Minimax-h3-Turbo",
             "FastVideo/FastVideo-FastH3-4-step-Preview-v1-LoRA",
         }

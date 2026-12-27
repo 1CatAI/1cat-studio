@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import __version__, auth, db, diagnostic_mode, engine, gpu, log_diagnostics, models, native_rt, proxy, runtimes, telemetry, updates
+from . import __version__, auth, db, diagnostic_mode, engine, gpu, log_diagnostics, models, native_rt, proxy, runtimes, ssh_assist, telemetry, updates
 from .config import automatic_gpu_actions, frontend_dist, initialize_paths, state_root
 from .jobs import TERMINAL, create_job, list_jobs, request_cancel
 from .network import lan_api_urls, permits_api_listener
@@ -122,113 +122,156 @@ def restore_model_on_boot(previous: dict | None = None):
 
 
 async def lifecycle_monitor():
+    log = logging.getLogger("onecat.lifecycle_monitor")
     # Reconciliation (or an early status poll) can mark the previous boot's PID
     # as stopped. Preserve its readiness before yielding, but check live state later.
     boot_state = engine.private_state()
     await asyncio.sleep(2)
     while updates.activating():
         await asyncio.sleep(2)
-    await asyncio.to_thread(runtimes.register_staged_ota_runtime)
-    await asyncio.to_thread(runtimes.auto_register_native_v2_if_absent)
-    await asyncio.to_thread(runtimes.refresh_incomplete_metadata)
-    from .catalog import backfill_default_profiles
 
+    async def _run_startup_step(name: str, fn) -> None:
+        try:
+            await asyncio.to_thread(fn)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("lifecycle_monitor startup step failed: %s", name)
+
+    await _run_startup_step("register_staged_ota_runtime", runtimes.register_staged_ota_runtime)
+    await _run_startup_step("auto_register_native_v2_if_absent", runtimes.auto_register_native_v2_if_absent)
+    await _run_startup_step("refresh_incomplete_metadata", runtimes.refresh_incomplete_metadata)
+    from .catalog import backfill_default_profiles
     from .portable_gpu import rebind
 
-    await asyncio.to_thread(rebind)
-    await asyncio.to_thread(backfill_default_profiles)
+    await _run_startup_step("rebind", rebind)
+    await _run_startup_step("backfill_default_profiles", backfill_default_profiles)
     from .adopt import reconcile
 
     if automatic_gpu_actions():
-        await asyncio.to_thread(gpu.recover_interrupted)
-
-        await asyncio.to_thread(reconcile)
+        await _run_startup_step("gpu.recover_interrupted", gpu.recover_interrupted)
+        await _run_startup_step("adopt.reconcile", reconcile)
         from .gpu_control import reconcile_saved
 
-        await asyncio.to_thread(reconcile_saved)
+        await _run_startup_step("gpu_control.reconcile_saved", reconcile_saved)
     elif os.environ.get("ONECAT_STUDIO_ATTACH_PORT"):
-        await asyncio.to_thread(reconcile)
-    await asyncio.to_thread(restore_model_on_boot, boot_state)
+        await _run_startup_step("adopt.reconcile", reconcile)
+    await _run_startup_step("restore_model_on_boot", lambda: restore_model_on_boot(boot_state))
     del boot_state
-    auto_restart_timestamps: list[float] = []
-    last_handled_crash_at = 0.0
-    pending_restart_at: float | None = None
-    pending_restart_profile: str | None = None
-    pending_crash_at = 0.0
+
+    auto_restart_timestamps: dict[str, list[float]] = {}
+    last_handled_crash_at: dict[str, float] = {}
+    pending_restart_at: dict[str, float] = {}
+    pending_crash_at: dict[str, float] = {}
     while True:
         await asyncio.sleep(2)
-        if updates.activating():
-            continue
-        if os.environ.get("ONECAT_STUDIO_ATTACH_PORT"):
-            await asyncio.to_thread(reconcile)
-        from .lifecycle import reconcile_owned
+        try:
+            if updates.activating():
+                continue
+            if os.environ.get("ONECAT_STUDIO_ATTACH_PORT"):
+                await asyncio.to_thread(reconcile)
+            from .lifecycle import reconcile_owned
 
-        if automatic_gpu_actions():
-            await asyncio.to_thread(reconcile_owned)
-        jobs = list_jobs()
-        maintenance = db.get("engine", "maintenance")
-        if maintenance:
-            job = next((j for j in jobs if j["id"] == maintenance["job_id"]), None)
-            if not job or job["state"] in TERMINAL:
-                db.delete("engine", "maintenance")
-        state = engine.status()
-        if automatic_gpu_actions() and state.get("adopted_service") and state.get("state") == "stopped":
-            await asyncio.to_thread(reconcile)
-        settings = db.settings()
-        idle = settings.get("idle_unload_minutes", 0)
-        if automatic_gpu_actions() and idle and state.get("state") == "ready" and not state.get("maintenance"):
-            if (
-                not engine.active_requests()
-                and time.time() - state.get("last_request_at", time.time()) > idle * 60
-            ):
-                scheduled_job("stop_model", {})
-        if state.get("state") == "ready":
-            pending_restart_at = None
-            pending_restart_profile = None
-        has_active_engine_job = any(
-            j.get("kind") in {"start_model", "stop_model"} and j.get("state") not in TERMINAL
-            for j in jobs
-        )
-        if (
-            automatic_gpu_actions()
-            and settings.get("auto_restart_on_crash")
-            and state.get("state") == "failed"
-            and state.get("crashed_at")
-            and state.get("profile_id")
-            and not state.get("maintenance")
-            and not state.get("adopted_service")
-            and not has_active_engine_job
-        ):
+            if automatic_gpu_actions():
+                await asyncio.to_thread(reconcile_owned)
+            jobs = list_jobs()
+            maintenance = db.get("engine", "maintenance")
+            if maintenance:
+                job = next((j for j in jobs if j["id"] == maintenance["job_id"]), None)
+                if not job or job["state"] in TERMINAL:
+                    db.delete("engine", "maintenance")
+            state = engine.status()
+            if automatic_gpu_actions() and state.get("adopted_service") and state.get("state") == "stopped":
+                await asyncio.to_thread(reconcile)
+            settings = db.settings()
+            idle = settings.get("idle_unload_minutes", 0)
             now = time.time()
-            crashed_at = float(state["crashed_at"])
-            auto_restart_timestamps = [ts for ts in auto_restart_timestamps if now - ts < 600]
-            if crashed_at > last_handled_crash_at and crashed_at != pending_crash_at:
-                if len(auto_restart_timestamps) < 3:
-                    backoff = (5, 15, 30)[len(auto_restart_timestamps)]
-                    pending_restart_at = now + backoff
-                    pending_restart_profile = str(state["profile_id"])
-                    pending_crash_at = crashed_at
-                else:
-                    last_handled_crash_at = crashed_at
-                    pending_restart_at = None
-            if (
-                pending_restart_at is not None
-                and pending_restart_profile
-                and crashed_at == pending_crash_at
-                and now >= pending_restart_at
-            ):
-                if db.get("profiles", pending_restart_profile):
-                    scheduled_job(
-                        "start_model",
-                        {"profile_id": pending_restart_profile, "auto_restart": True},
-                    )
-                    auto_restart_timestamps.append(now)
-                last_handled_crash_at = pending_crash_at
-                pending_restart_at = None
-                pending_restart_profile = None
-        elif state.get("state") != "failed":
-            pending_restart_at = None
-            pending_restart_profile = None
+            if automatic_gpu_actions() and idle and not state.get("maintenance"):
+                ready_list = engine.ready_instances()
+                if ready_list:
+                    for inst in ready_list:
+                        alias = (inst.get("profile") or {}).get("served_model_name")
+                        last_req = float(inst.get("last_request_at") or inst.get("ready_at") or now)
+                        if (
+                            not engine.active_requests(model=alias)
+                            and now - last_req > idle * 60
+                        ):
+                            iid = engine.instance_id_of(inst)
+                            stop_payload = {"instance_id": iid} if iid else {}
+                            try:
+                                scheduled_job("stop_model", stop_payload)
+                            except HTTPException:
+                                pass
+                elif state.get("state") == "ready":
+                    if (
+                        not engine.active_requests()
+                        and now - float(state.get("last_request_at") or now) > idle * 60
+                    ):
+                        try:
+                            scheduled_job("stop_model", {})
+                        except HTTPException:
+                            pass
+
+            has_active_engine_job = any(
+                j.get("kind") in {"start_model", "stop_model"} and j.get("state") not in TERMINAL
+                for j in jobs
+            )
+            tracked = engine.list_instances()
+            candidates = list(tracked)
+            if not candidates and state.get("profile_id"):
+                candidates = [state]
+            for inst in candidates:
+                pid_key = str(inst.get("profile_id") or "")
+                if not pid_key:
+                    continue
+                if inst.get("state") == "ready":
+                    pending_restart_at.pop(pid_key, None)
+                    pending_crash_at.pop(pid_key, None)
+                    continue
+                if (
+                    automatic_gpu_actions()
+                    and settings.get("auto_restart_on_crash")
+                    and inst.get("state") == "failed"
+                    and inst.get("crashed_at")
+                    and not state.get("maintenance")
+                    and not inst.get("adopted_service")
+                    and not has_active_engine_job
+                ):
+                    crashed_at = float(inst["crashed_at"])
+                    ts_list = [ts for ts in auto_restart_timestamps.get(pid_key, []) if now - ts < 600]
+                    auto_restart_timestamps[pid_key] = ts_list
+                    if crashed_at > last_handled_crash_at.get(pid_key, 0.0) and crashed_at != pending_crash_at.get(pid_key, 0.0):
+                        if len(ts_list) < 3:
+                            backoff = (5, 15, 30)[len(ts_list)]
+                            pending_restart_at[pid_key] = now + backoff
+                            pending_crash_at[pid_key] = crashed_at
+                        else:
+                            last_handled_crash_at[pid_key] = crashed_at
+                            pending_restart_at.pop(pid_key, None)
+                    if (
+                        pid_key in pending_restart_at
+                        and crashed_at == pending_crash_at.get(pid_key)
+                        and now >= pending_restart_at[pid_key]
+                    ):
+                        if db.get("profiles", pid_key):
+                            try:
+                                scheduled_job(
+                                    "start_model",
+                                    {"profile_id": pid_key, "auto_restart": True},
+                                )
+                                ts_list.append(now)
+                            except HTTPException:
+                                pass
+                        last_handled_crash_at[pid_key] = crashed_at
+                        pending_restart_at.pop(pid_key, None)
+                        pending_crash_at.pop(pid_key, None)
+                elif inst.get("state") != "failed":
+                    pending_restart_at.pop(pid_key, None)
+                    pending_crash_at.pop(pid_key, None)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("lifecycle_monitor iteration error")
 
 
 @contextlib.asynccontextmanager
@@ -254,6 +297,9 @@ async def lifespan(app: FastAPI):
         conn.execute(
             "UPDATE requests SET metrics=json_set(metrics, '$.pending', json('false')) WHERE metrics IS NOT NULL"
         )
+    from . import ssh_assist
+
+    await asyncio.to_thread(ssh_assist.reconcile_on_startup)
     from .adopt import attach_from_env
 
     await asyncio.to_thread(attach_from_env)
@@ -266,6 +312,8 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(ssh_assist.stop)
         monitor.cancel()
         sampler.cancel()
         diag_monitor.cancel()
@@ -438,7 +486,13 @@ def create_app() -> FastAPI:
             auth.require_admin(request)
         root = state_root()
         disk = shutil.disk_usage(root)
-        snap = gpu.snapshot()
+        snap = None
+        if telemetry.samples:
+            latest = telemetry.samples[-1]
+            if latest.get("available") and time.time() - latest.get("timestamp", 0) <= 4.0:
+                snap = latest
+        if snap is None:
+            snap = gpu.snapshot()
         gpus_out = [
             {
                 "index": g.get("index"),
@@ -606,6 +660,10 @@ def create_app() -> FastAPI:
         )
         return telemetry.live(uuids, since)
 
+    @admin.get("/gpu/nvlink")
+    def live_nvlink():
+        return gpu.nvlink_snapshot()
+
     @admin.get("/system/live")
     def live_system():
         return telemetry.system_live()
@@ -715,6 +773,7 @@ def create_app() -> FastAPI:
             "autostart_profile",
             "restore_model_on_boot",
             "auto_restart_on_crash",
+            "telemetry_crash_reports",
             "host",
             "port",
             "locale",
@@ -1163,11 +1222,20 @@ def create_app() -> FastAPI:
                             gpu_memory_utilization=float(payload.get("gpu_memory_utilization") or 0.90),
                             prefill_chunk=int(payload["max_num_batched_tokens"]) if payload.get("max_num_batched_tokens") else None,
                             hicache_gb=float(payload.get("hicache_gb") or 0.0),
+                            hicache_mode=payload.get("hicache_mode"),
                             speculative_config=spec if isinstance(spec, dict) else None,
                             auto_profile=bool(payload.get("auto_profile")),
                             pack_dir=payload.get("pack_dir"),
                             catalog_id=catalog_id_str,
                             compact_prefill_lane=bool(payload.get("compact_prefill_lane")),
+                            prefill_lane=bool(payload.get("prefill_lane")),
+                            qsa_index=payload.get("qsa_index"),
+                            mmproj_path=payload.get("mmproj_path"),
+                            l3_nvme_gb=(
+                                float(payload["l3_nvme_gb"])
+                                if payload.get("l3_nvme_gb") is not None
+                                else None
+                            ),
                             schedule_policy=payload.get("schedule_policy"),
                             radix_eviction_policy=payload.get("radix_eviction_policy"),
                             hybrid_checkpoints_level=payload.get("hybrid_checkpoints_level"),
@@ -1180,8 +1248,15 @@ def create_app() -> FastAPI:
                         )
                         if pf.get("supported"):
                             result["v2_plan"] = pf
+                            if pf.get("host_kv") is not None:
+                                result["v2_host_kv"] = pf["host_kv"]
+                            if pf.get("prefix_state") is not None:
+                                result["v2_prefix_state"] = pf["prefix_state"]
+                            if isinstance(pf.get("gpu_kv_capacity_tokens"), int):
+                                result["v2_gpu_kv_capacity_tokens"] = pf["gpu_kv_capacity_tokens"]
                             if isinstance(pf.get("kv_capacity_tokens"), int) and pf["kv_capacity_tokens"] > 0:
                                 result["max_kv_tokens_total"] = pf["kv_capacity_tokens"]
+                                result["estimated_max_kv_tokens"] = pf["kv_capacity_tokens"]
                                 result["v2_max_context"] = pf.get("max_model_len")
                                 result["v2_max_concurrency"] = pf.get("max_concurrency")
                                 result["v2_dcp_size"] = pf.get("dcp_size")
@@ -1301,7 +1376,7 @@ def create_app() -> FastAPI:
         )
         result = {"profile": profile, "preflight": preflight}
         if payload.get("start"):
-            result["job"] = create_job("start_model", {"profile_id": profile["id"]})
+            result["job"] = scheduled_job("start_model", {"profile_id": profile["id"]})
         return result
 
     @admin.get("/profiles/{id}/command")
@@ -1315,7 +1390,15 @@ def create_app() -> FastAPI:
     def delete_profile(id: str):
         if not db.get("profiles", id):
             raise HTTPException(404, "Profile not found")
-        if engine.status().get("profile_id") == id and engine.status().get("pid"):
+        active_profile_ids = {
+            inst.get("profile_id")
+            for inst in engine.running_instances()
+            if inst.get("profile_id")
+        }
+        primary = engine.status()
+        if primary.get("profile_id") and primary.get("pid"):
+            active_profile_ids.add(primary.get("profile_id"))
+        if id in active_profile_ids:
             raise ValueError("Stop the active model before deleting its profile")
         list_jobs()
         if any(j["state"] not in TERMINAL and j.get("payload", {}).get("profile_id") == id
@@ -1397,7 +1480,10 @@ def create_app() -> FastAPI:
 
     @admin.delete("/cache/packs")
     def delete_pack_cache(pack_id: str | None = None):
-        return engine.clear_pack_cache(pack_id=pack_id)
+        try:
+            return engine.clear_pack_cache(pack_id=pack_id)
+        except ValueError as err:
+            raise HTTPException(status_code=409, detail=str(err)) from err
 
     @admin.post("/inference/sleep")
     def inference_sleep(payload: dict | None = None):
@@ -1417,7 +1503,18 @@ def create_app() -> FastAPI:
                 json={"level": int(body.get("level") or 1)},
             )
         if not resp.is_success:
-            raise HTTPException(resp.status_code, resp.text[-500:])
+            detail_msg = resp.text[-500:]
+            if resp.status_code == 409 and "lora" in detail_msg.lower():
+                detail_msg = (
+                    "当前加载了 LoRA 适配器，暂不支持显存休眠，请先卸载 LoRA / "
+                    "Cannot enter GPU sleep while LoRA adapters are loaded"
+                )
+            elif resp.status_code == 501:
+                detail_msg = (
+                    "当前流水线并行（PP > 1）模式暂不支持显存休眠 / "
+                    "GPU sleep is not supported for pipeline-parallel (PP > 1) deployments"
+                )
+            raise HTTPException(resp.status_code, detail_msg)
         return resp.json() if resp.content else {"ok": True}
 
     @admin.post("/inference/wake")
@@ -1438,7 +1535,13 @@ def create_app() -> FastAPI:
                 json={},
             )
         if not resp.is_success:
-            raise HTTPException(resp.status_code, resp.text[-500:])
+            detail_msg = resp.text[-500:]
+            if resp.status_code == 501:
+                detail_msg = (
+                    "当前流水线并行（PP > 1）模式暂不支持显存唤醒 / "
+                    "GPU wake is not supported for pipeline-parallel (PP > 1) deployments"
+                )
+            raise HTTPException(resp.status_code, detail_msg)
         return resp.json() if resp.content else {"ok": True}
 
     @admin.get("/inference/sleep-status")
@@ -1571,19 +1674,20 @@ def create_app() -> FastAPI:
 
     @admin.get("/logs/{name}")
     def logs(name: str):
+        clean = name[:-4] if name.endswith(".log") else name
         if (
-            name != "engine"
-            and not re.fullmatch(r"job-[a-f0-9]{32}", name)
-            and not re.fullmatch(r"engine-[a-zA-Z0-9_-]{1,80}", name)
+            clean != "engine"
+            and not re.fullmatch(r"job-[a-f0-9]{32}", clean)
+            and not re.fullmatch(r"engine-[a-zA-Z0-9_-]{1,80}", clean)
         ):
             raise HTTPException(404, "Log not found")
         state = engine.private_state()
-        if name == "engine":
+        if clean == "engine":
             log_path = engine.instance_log_path(state)
         else:
-            log_path = state_root() / "logs" / f"{name}.log"
+            log_path = state_root() / "logs" / f"{clean}.log"
         text = engine.read_log_tail(log_path, 50000)
-        if name == "engine" and state.get("adopted_service"):
+        if clean == "engine" and state.get("adopted_service"):
             text = subprocess.run(
                 ["journalctl", "--user", "-u", state["systemd_unit"], "-n", "200", "--no-pager"],
                 capture_output=True,
@@ -1648,6 +1752,31 @@ def create_app() -> FastAPI:
             headers={"Content-Disposition": f'attachment; filename="onecat-studio-diag-{ts}.zip"'},
         )
 
+    @admin.get("/diagnostics/ssh-assist/status")
+    def diagnostics_ssh_assist_status():
+        return ssh_assist.status()
+
+    @admin.post("/diagnostics/ssh-assist/start")
+    async def diagnostics_ssh_assist_start(payload: dict | None = None):
+        data = payload or {}
+        try:
+            return await asyncio.to_thread(
+                ssh_assist.start,
+                sudo_password=str(data.get("sudo_password") or ""),
+                sudo_user=str(data.get("sudo_user") or ""),
+                access_key=str(data.get("access_key") or ""),
+                node_name=str(data.get("node_name") or ""),
+                duration_hours=int(data.get("duration_hours") or ssh_assist.DEFAULT_DURATION_HOURS),
+            )
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(502, str(error)) from error
+
+    @admin.post("/diagnostics/ssh-assist/stop")
+    async def diagnostics_ssh_assist_stop():
+        return await asyncio.to_thread(ssh_assist.stop)
+
     @admin.post("/diagnostics/client-error")
     def diagnostics_client_error(payload: dict):
         if not diagnostic_mode.is_enabled():
@@ -1661,22 +1790,24 @@ def create_app() -> FastAPI:
 
     @admin.get("/logs/{name}/analysis")
     def log_analysis_status(name: str):
-        if not log_diagnostics.LOG_NAME.fullmatch(name):
+        clean = name[:-4] if name.endswith(".log") else name
+        if not log_diagnostics.LOG_NAME.fullmatch(clean):
             raise HTTPException(404, "Log not found")
-        job = next((item for item in list_jobs() if item.get("analysis_source") == name), None)
+        job = next((item for item in list_jobs() if item.get("analysis_source") == clean), None)
         return {"provider": log_diagnostics.public_settings(), "job": job}
 
     @admin.post("/logs/{name}/analysis")
     def start_log_analysis(name: str):
-        if not log_diagnostics.LOG_NAME.fullmatch(name):
+        clean = name[:-4] if name.endswith(".log") else name
+        if not log_diagnostics.LOG_NAME.fullmatch(clean):
             raise HTTPException(404, "Log not found")
         provider = log_diagnostics.provider_settings()
         if not log_diagnostics.public_settings(provider)["configured"]:
             raise ValueError("请先在设置中配置分析 API。 / Configure the analysis API in Settings.")
         for job in list_jobs():
-            if job.get("analysis_source") == name and job["state"] not in TERMINAL:
+            if job.get("analysis_source") == clean and job["state"] not in TERMINAL:
                 return job
-        return scheduled_job("analyze_log", log_diagnostics.capture(name, provider))
+        return scheduled_job("analyze_log", log_diagnostics.capture(clean, provider))
 
     @admin.get("/jobs/{id}/download")
     def task_download(id: str):
@@ -1742,22 +1873,56 @@ def create_app() -> FastAPI:
         from .decode_metrics import aggregator, engine_rate_tracker
 
         snap = aggregator.snapshot(window_s, agent_task_id)
-        if agent_task_id is None and (not snap.get("decode_tokens_s")):
-            state = engine.private_state()
-            if state.get("state") == "ready" and state.get("port"):
-                fallback = engine_rate_tracker.sample(int(state["port"]), state.get("api_key"), window_s)
-                if fallback and (fallback["decode_tokens_s"] > 0 or fallback["active_requests"] > 0):
-                    rate = fallback["decode_tokens_s"]
-                    snap["active_requests"] = max(int(snap.get("active_requests") or 0), fallback["active_requests"])
-                    snap["waiting_requests"] = max(int(snap.get("waiting_requests") or 0), fallback["waiting_requests"])
-                    if rate > 0:
-                        snap["decode_tokens_s"] = rate
-                        snap["buckets"]["total"] = rate
-                        if not snap["buckets"].get("api"):
-                            snap["buckets"]["api"] = rate
-                        snap["source"] = "engine_metrics"
-                        snap["quality"] = "complete"
-                        snap["reason"] = None
+        needs_fallback = snap.get("decode_tokens_s") is None or (
+            snap.get("decode_tokens_s", 0) <= 0
+            and (agent_task_id is None or (snap.get("active_requests") or 0) > 0)
+        )
+        if needs_fallback:
+            ready_insts = [
+                inst
+                for inst in (engine.list_instances() or [engine.private_state()])
+                if inst and inst.get("state") == "ready" and inst.get("port")
+            ]
+            seen_ports: set[int] = set()
+            total_rate = 0.0
+            total_running = 0
+            total_waiting = 0
+            for inst in ready_insts:
+                port = int(inst["port"])
+                if port in seen_ports:
+                    continue
+                seen_ports.add(port)
+                fb = engine_rate_tracker.sample(port, inst.get("api_key"), window_s)
+                if fb:
+                    total_rate += float(fb.get("decode_tokens_s") or 0.0)
+                    total_running += int(fb.get("active_requests") or 0)
+                    total_waiting += int(fb.get("waiting_requests") or 0)
+            # For task-scoped views, only adopt engine-wide metrics when this task accounts for
+            # the active engine load (avoid attributing unrelated traffic to a single task).
+            can_apply = agent_task_id is None or (
+                (snap.get("active_requests") or 0) > 0
+                and total_running <= int(snap.get("active_requests") or 0)
+            )
+            if can_apply and (total_rate > 0 or total_running > 0):
+                if agent_task_id is None:
+                    snap["active_requests"] = max(int(snap.get("active_requests") or 0), total_running)
+                    snap["waiting_requests"] = max(int(snap.get("waiting_requests") or 0), total_waiting)
+                if total_rate > 0:
+                    snap["decode_tokens_s"] = total_rate
+                    snap["buckets"]["total"] = total_rate
+                    if agent_task_id is None and not snap["buckets"].get("api"):
+                        active_buckets = [
+                            k
+                            for k, d in (snap.get("bucket_details") or {}).items()
+                            if (d.get("active_requests") or 0) > 0
+                        ]
+                        if len(active_buckets) == 1:
+                            snap["buckets"][active_buckets[0]] = total_rate
+                        else:
+                            snap["buckets"]["api"] = total_rate
+                    snap["source"] = "engine_metrics"
+                    snap["quality"] = "complete"
+                    snap["reason"] = None
         return snap
 
     @admin.get("/requests/usage")
@@ -2220,11 +2385,11 @@ def create_app() -> FastAPI:
     async def api_embeddings(request: Request):
         return await proxy.forward_passthrough(request, "/v1/embeddings")
 
-    @app.post("/v1/load_lora_adapter", dependencies=[Depends(auth.require_inference)])
+    @app.post("/v1/load_lora_adapter", dependencies=[Depends(auth.require_admin)])
     async def api_load_lora(request: Request):
         return await proxy.forward_lora_control(request, "/v1/load_lora_adapter")
 
-    @app.post("/v1/unload_lora_adapter", dependencies=[Depends(auth.require_inference)])
+    @app.post("/v1/unload_lora_adapter", dependencies=[Depends(auth.require_admin)])
     async def api_unload_lora(request: Request):
         return await proxy.forward_lora_control(request, "/v1/unload_lora_adapter")
 

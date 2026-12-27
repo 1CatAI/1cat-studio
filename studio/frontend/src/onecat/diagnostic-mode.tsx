@@ -8,6 +8,9 @@ import {
   ChevronUp,
   Copy,
   Download,
+  Lock,
+  PlugZap,
+  PowerOff,
   RefreshCw,
   ShieldCheck,
   Terminal,
@@ -17,7 +20,7 @@ import {
 import { toast } from "sonner";
 import { Button, Input } from "@/onecat/ui";
 import { copyText, mutation, refreshData, useQuery } from "./api";
-import { Action, ErrorNotice, Field, useText } from "./common";
+import { Action, ErrorNotice, Field, Modal, useText } from "./common";
 import { Segments } from "./motion";
 
 export type DiagnosticAuditItem = {
@@ -157,13 +160,47 @@ function loadDismissedChecks(): string[] {
   }
 }
 
+export type SshAssistStatus = {
+  active: boolean;
+  state: "idle" | "connecting" | "connected" | "failed";
+  server: string;
+  node_name?: string | null;
+  default_node_name?: string;
+  public_addr?: string | null;
+  ssh_command?: string | null;
+  started_at?: number | null;
+  expires_at?: number | null;
+  remaining_seconds: number;
+  local_ssh_ready: boolean;
+  service_user: string;
+  user_in_sudo: boolean;
+  passwordless_sudo: boolean;
+  has_preset_key: boolean;
+  binary_cached: boolean;
+  error?: string | null;
+  logs: string[];
+};
+
 export function DiagnosticModeSection() {
   const t = useText();
   const { data, error } = useQuery<DiagnosticStatus>("/api/diagnostics/status", 8000);
+  const { data: sshStatus, refresh: refreshSsh } = useQuery<SshAssistStatus>(
+    "/api/diagnostics/ssh-assist/status",
+    4000,
+  );
   const [duration, setDuration] = useState<number>(24);
   const [note, setNote] = useState("");
   const [showAudit, setShowAudit] = useState(false);
-  const [showSsh, setShowSsh] = useState(false);
+  const [showManualSsh, setShowManualSsh] = useState(false);
+  const [showSshLogs, setShowSshLogs] = useState(false);
+  const [sshModalOpen, setSshModalOpen] = useState(false);
+  const [sudoPassword, setSudoPassword] = useState("");
+  const [sudoUser, setSudoUser] = useState("");
+  const [accessKey, setAccessKey] = useState("");
+  const [nodeName, setNodeName] = useState("");
+  const [sshDuration, setSshDuration] = useState<number>(4);
+  const [sshBusy, setSshBusy] = useState(false);
+  const [sshErr, setSshErr] = useState("");
   const [exporting, setExporting] = useState(false);
   const [dismissed, setDismissed] = useState<string[]>(() => loadDismissedChecks());
 
@@ -221,7 +258,45 @@ export function DiagnosticModeSection() {
     }
   }
 
+  async function handleStartSshAssist(event: React.FormEvent) {
+    event.preventDefault();
+    if (sshBusy) return;
+    if (sshStatus?.user_in_sudo === false && !sudoUser.trim()) {
+      setSshErr(
+        t(
+          `当前运行用户「${sshStatus.service_user}」无 sudo 权限，请先填写宿主机管理员用户名（如 ubuntu / ymzx / root）`,
+          `Current user '${sshStatus.service_user}' is not in sudoers; enter an administrator username`,
+        ),
+      );
+      return;
+    }
+    setSshBusy(true);
+    setSshErr("");
+    try {
+      await mutation<SshAssistStatus>("/api/diagnostics/ssh-assist/start", {
+        sudo_password: sudoPassword,
+        sudo_user: sudoUser.trim(),
+        access_key: accessKey.trim(),
+        node_name: nodeName.trim(),
+        duration_hours: sshDuration,
+      });
+      setSudoPassword("");
+      setAccessKey("");
+      setSshModalOpen(false);
+      refreshSsh();
+      refreshData();
+      toast.success(
+        t("已直连官方排查服务器，协助结束后可随时一键断开", "Connected to support relay server"),
+      );
+    } catch (err) {
+      setSshErr((err as Error).message);
+    } finally {
+      setSshBusy(false);
+    }
+  }
+
   const enabled = !!data?.enabled;
+  const sshActive = !!sshStatus?.active;
   const checks = data?.auto_checks || [];
   const dismissedSet = new Set(dismissed);
   const visibleChecks = checks.filter((item) => !dismissedSet.has(checkKey(item)));
@@ -480,43 +555,307 @@ export function DiagnosticModeSection() {
         </div>
       )}
 
-      <div className="oc-diag-fold">
-        <button
-          type="button"
-          className="oc-diag-fold-trigger"
-          onClick={() => setShowSsh((v) => !v)}
-        >
-          <span>
-            <Terminal size={14} aria-hidden="true" />
-            {t("深度排障：临时 SSH 远程协助（可选，仅需时手动授权）", "Deep support: optional temporary SSH tunnel (manual)")}
-          </span>
-          {showSsh ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-        </button>
-        {showSsh && (
-          <div className="oc-diag-ssh-body">
-            <p className="oc-muted" style={{ margin: "0 0 8px" }}>
-              {t(
-                "常规问题只需上方只读诊断模式即可定位。为保障主机安全，Studio 不会自动开放 SSH。仅当工程师确认需要进机修复时，可在宿主机终端手动运行以下官方临时隧道命令（协助结束后按 Ctrl+C 即彻底断开）：",
-                "Most issues are diagnosed via read-only Diagnostic Mode above. Studio never opens SSH automatically. Only when an engineer asks for live host intervention, run this official temporary tunnel in your terminal (press Ctrl+C anytime to disconnect):",
-              )}
-            </p>
-            <div className="oc-diag-ssh-cmd">
-              <code>{sshCmd}</code>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={async () => {
-                  await copyText(sshCmd);
-                  toast.success(t("已复制临时 SSH 协助命令", "Copied SSH helper command"));
-                }}
-              >
-                <Copy size={14} />
-                {t("复制命令", "Copy")}
-              </Button>
-            </div>
+      <div className="oc-diag-fold oc-diag-ssh-card">
+        <div className="oc-diag-ssh-head">
+          <div className="oc-diag-ssh-head-main">
+            <Terminal size={15} aria-hidden="true" />
+            <strong>
+              {t("深度排障：一键 SSH 远程协助", "Deep support: One-click SSH remote assist")}
+            </strong>
+            {sshActive && (
+              <span className="oc-diag-live-pill">
+                <i className="oc-diag-live-dot" />
+                {sshStatus?.state === "connected"
+                  ? t("已直连 45 服务器", "Connected")
+                  : t("正在连接…", "Connecting…")}
+              </span>
+            )}
           </div>
-        )}
+          {!sshActive ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setSshErr("");
+                setSudoPassword("");
+                setNodeName(sshStatus?.default_node_name || "");
+                setSshModalOpen(true);
+              }}
+            >
+              <PlugZap size={14} />
+              {t("一键开启远程协助", "Connect remote assist")}
+            </Button>
+          ) : (
+            <Action
+              variant="outline"
+              run={async () => {
+                await mutation("/api/diagnostics/ssh-assist/stop");
+                refreshSsh();
+                refreshData();
+              }}
+              success={t("远程 SSH 协助已彻底断开", "Remote SSH assist disconnected")}
+            >
+              <PowerOff size={14} />
+              {t("断开远程协助", "Disconnect")}
+            </Action>
+          )}
+        </div>
+
+        <div className="oc-diag-ssh-body">
+          <p className="oc-muted" style={{ margin: "0 0 10px" }}>
+            {t(
+              "无需在宿主机终端手动安装任何工具。点击开启并输入本机管理员（sudo）密码授权后，Studio 将内置直连官方排查服务器（45.192.107.73），到期或点击断开即刻彻底关闭。",
+              "No terminal installation required. Authorize once with your host administrator (sudo) password and Studio connects directly to the official support relay (45.192.107.73). Auto-closes on expiry or disconnect.",
+            )}
+          </p>
+
+          {sshStatus?.error && <ErrorNotice error={sshStatus.error} />}
+
+          {sshActive && (
+            <div className="oc-diag-ssh-active-box">
+              <div className="oc-diag-ssh-kv">
+                <span>
+                  {t("节点名称", "Node")} <code>{sshStatus?.node_name || "-"}</code>
+                </span>
+                <span>
+                  {t("中继服务器", "Relay")} <code>{sshStatus?.server || "45.192.107.73:8687"}</code>
+                </span>
+                <span>
+                  {t("剩余时长", "Expires in")}{" "}
+                  <b>{formatRemaining(sshStatus?.remaining_seconds || 0, t)}</b>
+                </span>
+              </div>
+              {sshStatus?.public_addr ? (
+                <div className="oc-diag-ssh-cmd">
+                  <code>{sshStatus.ssh_command || sshStatus.public_addr}</code>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={async () => {
+                      await copyText(sshStatus.ssh_command || sshStatus.public_addr!);
+                      toast.success(t("已复制远程连接地址", "Copied remote SSH endpoint"));
+                    }}
+                  >
+                    <Copy size={14} />
+                    {t("复制连接信息", "Copy")}
+                  </Button>
+                </div>
+              ) : (
+                <p className="oc-muted" style={{ margin: "6px 0 0", fontSize: 12 }}>
+                  {t(
+                    "正在与 45.192.107.73 建立加密隧道并分配端口，请稍候…",
+                    "Establishing encrypted tunnel to 45.192.107.73…",
+                  )}
+                </p>
+              )}
+              {!!sshStatus?.logs?.length && (
+                <div className="oc-diag-ssh-log-toggle">
+                  <button
+                    type="button"
+                    className="oc-diag-text-btn"
+                    onClick={() => setShowSshLogs((v) => !v)}
+                  >
+                    {showSshLogs
+                      ? t("收起隧道日志", "Hide tunnel log")
+                      : t("查看隧道日志", "View tunnel log")}
+                  </button>
+                  {showSshLogs && (
+                    <pre className="oc-diag-ssh-log-pre">{sshStatus.logs.join("\n")}</pre>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="oc-diag-ssh-fallback">
+            <button
+              type="button"
+              className="oc-diag-text-btn"
+              onClick={() => setShowManualSsh((v) => !v)}
+            >
+              {showManualSsh ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              {t("备选：手动在终端运行安装命令", "Alternative: manual terminal command")}
+            </button>
+            {showManualSsh && (
+              <div className="oc-diag-ssh-cmd" style={{ marginTop: 8 }}>
+                <code>{sshCmd}</code>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={async () => {
+                    await copyText(sshCmd);
+                    toast.success(t("已复制临时 SSH 协助命令", "Copied SSH helper command"));
+                  }}
+                >
+                  <Copy size={14} />
+                  {t("复制命令", "Copy")}
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
+
+      <Modal
+        open={sshModalOpen}
+        onOpenChange={(open) => {
+          if (!sshBusy) {
+            setSshModalOpen(open);
+            if (!open) {
+              setSudoPassword("");
+              setSshErr("");
+            }
+          }
+        }}
+        title={t("一键开启 SSH 远程协助", "Connect temporary SSH remote assist")}
+        description={t(
+          "输入本机管理员（sudo）密码确认授权，Studio 将直接通过内置加密隧道连接至官方 45 排查服务器，无需在宿主机手动安装任何软件。",
+          "Authorize with your host administrator (sudo) password to connect directly to the official support relay without installing anything manually.",
+        )}
+      >
+        <form className="oc-diag-ssh-form" onSubmit={handleStartSshAssist}>
+          <div className="oc-diag-privacy">
+            <Lock size={15} aria-hidden="true" />
+            <span>
+              {t(
+                "安全承诺：管理员密码仅在内存中用于本次本机授权与确认 SSH 服务就绪，绝不落盘、绝不记录日志、绝不上传至任何服务器。",
+                "Security guarantee: Your password is used once in memory for local authorization and verifying sshd. It is never saved, logged, or uploaded.",
+              )}
+            </span>
+          </div>
+
+          {typeof window !== "undefined" &&
+            window.location.protocol === "http:" &&
+            !["localhost", "127.0.0.1", "::1"].includes(window.location.hostname) && (
+              <div className="oc-diag-check-item oc-diag-level-warning">
+                <div className="oc-diag-check-body">
+                  <strong>{t("非加密 HTTP 连接提示", "Unencrypted HTTP connection")}</strong>
+                  <span>
+                    {t(
+                      "当前浏览器通过明文 HTTP 远程访问 Studio，建议仅在可信内网或通过 HTTPS / SSH 端口转发使用管理员密码授权。",
+                      "Studio is accessed remotely over plain HTTP. Prefer a trusted LAN, HTTPS, or SSH port forwarding when entering administrator passwords.",
+                    )}
+                  </span>
+                </div>
+              </div>
+            )}
+
+          {sshStatus?.user_in_sudo === false && (
+            <Field
+              label={t("宿主机管理员用户名（必填）", "Host administrator username (required)")}
+              hint={t(
+                `当前运行用户「${sshStatus.service_user}」无 sudo 权限，必须填写宿主机管理员用户名（如 ubuntu / ymzx / root）`,
+                `Current user '${sshStatus.service_user}' is not in sudoers; enter an admin username (e.g. ubuntu / ymzx / root)`,
+              )}
+            >
+              <Input
+                autoFocus
+                required
+                value={sudoUser}
+                placeholder="ubuntu / ymzx / root"
+                onChange={(e) => setSudoUser(e.target.value)}
+              />
+            </Field>
+          )}
+
+          {!sshStatus?.passwordless_sudo && (
+            <Field
+              label={t("本机管理员密码（sudo 密码）", "Host administrator (sudo) password")}
+              hint={
+                sshStatus?.user_in_sudo === false
+                  ? t(
+                      "输入上方管理员账号的登录/sudo 密码",
+                      "Enter the password for the administrator user above",
+                    )
+                  : t(
+                      `验证宿主机「${sshStatus?.service_user || "当前用户"}」的 sudo 权限并确保 SSH 服务就绪`,
+                      `Verifies sudo on '${sshStatus?.service_user || "current user"}' and ensures sshd is running`,
+                    )
+              }
+            >
+              <Input
+                type="password"
+                autoComplete="current-password"
+                autoFocus={sshStatus?.user_in_sudo !== false}
+                required={!sshStatus?.passwordless_sudo}
+                value={sudoPassword}
+                placeholder={t("请输入 sudo / 管理员密码", "Enter sudo / administrator password")}
+                onChange={(e) => setSudoPassword(e.target.value)}
+              />
+            </Field>
+          )}
+
+          {!sshStatus?.has_preset_key && (
+            <Field
+              label={t("接入密钥（由技术支持提供）", "Support access key")}
+              hint={t(
+                "用于连接官方 45.192.107.73 排查中继服务器（支持三重兜底与证书钉扎）",
+                "Authenticates with the official 45.192.107.73 TLS-pinned relay",
+              )}
+            >
+              <Input
+                type="password"
+                autoComplete="off"
+                required={!sshStatus?.has_preset_key}
+                value={accessKey}
+                placeholder={t("请输入技术支持提供的接入密钥", "Enter access key from support")}
+                onChange={(e) => setAccessKey(e.target.value)}
+              />
+            </Field>
+          )}
+
+          <div className="oc-form-grid">
+            <Field label={t("自动断开时长", "Auto-disconnect after")}>
+              <Segments role="radiogroup" aria-label={t("自动断开时长", "Auto-disconnect duration")}>
+                {[1, 4, 12].map((h) => (
+                  <button
+                    key={h}
+                    type="button"
+                    role="radio"
+                    aria-checked={sshDuration === h}
+                    onClick={() => setSshDuration(h)}
+                  >
+                    {t(`${h} 小时`, `${h}h`)}
+                  </button>
+                ))}
+              </Segments>
+            </Field>
+            <Field
+              label={t("节点名称（可选）", "Node name (optional)")}
+              hint={t(
+                "默认按「主机名-6位安装ID-日期」自动生成，避免多台客户机同日维护时撞名；也可手动填写客户备注。",
+                "Defaults to hostname-6charInstallID-MMDD to prevent name collisions across hosts; you can also enter a custom note.",
+              )}
+            >
+              <Input
+                value={nodeName}
+                maxLength={64}
+                placeholder={sshStatus?.default_node_name || "studio-node"}
+                onChange={(e) => setNodeName(e.target.value)}
+              />
+            </Field>
+          </div>
+
+          <ErrorNotice error={sshErr} />
+
+          <div className="oc-actions" style={{ justifyContent: "flex-end" }}>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={sshBusy}
+              onClick={() => setSshModalOpen(false)}
+            >
+              {t("取消", "Cancel")}
+            </Button>
+            <Button type="submit" disabled={sshBusy}>
+              <PlugZap size={14} />
+              {sshBusy
+                ? t("正在授权并连接 45 服务器…", "Authorizing & connecting…")
+                : t("授权并直连 45 服务器", "Authorize & connect")}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </section>
   );
 }

@@ -217,6 +217,13 @@
   will-change: transform, opacity;
   animation: oc-kit-dialog-in 280ms var(--oc-motion-spring) both;
 }
+/* Visually center modals over the main workspace column (offset for the 80px left rail on desktop). */
+@media (min-width: 640px) {
+  body:has(.oc-rail) .oc-kit-dialog {
+    left: calc(50% + 40px);
+    width: calc(100% - 112px);
+  }
+}
 .oc-kit-dialog[data-state="closed"] { animation: oc-kit-dialog-out 180ms var(--oc-motion-ease) both; }
 .oc-kit-dialog-header { display: flex; flex-direction: column; gap: 8px; }
 .oc-kit-dialog-title { font-size: 18px; line-height: 1.2; font-weight: 600; letter-spacing: -0.02em; }

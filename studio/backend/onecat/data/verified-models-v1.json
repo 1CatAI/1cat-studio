@@ -897,11 +897,13 @@
       "evidence": [
         "https://modelscope.cn/models/meta-models/Muse-Glimmer-1.5-30B-NVFP4",
         "https://github.com/1CatAI/1CatRT/pull/1954",
-        "https://github.com/1CatAI/1CatRT/pull/1966"
+        "https://github.com/1CatAI/1CatRT/pull/1966",
+        "https://github.com/1CatAI/1CatRT/pull/2001"
       ],
       "tool_parser": "muse_glimmer",
       "max_context": 1048576,
-      "vision": false,
+      "vision": true,
+      "max_images": 4,
       "accelerators": [
         "dflash"
       ],
@@ -911,7 +913,7 @@
         "num_speculative_tokens": 7,
         "model": ""
       },
-      "vision_reason": "当前 1CatRT 仅加载 Muse-Glimmer 文本权重 / 1CatRT loads the Muse-Glimmer text weights only",
+      "vision_reason": "",
       "recommended": {
         "dtype": "half",
         "tensor_parallel_size": 2,
@@ -920,6 +922,7 @@
         "max_num_batched_tokens": 4096,
         "max_num_seqs": 4,
         "gpu_memory_utilization": 0.9,
+        "vision_enabled": true,
         "default_sampling": {
           "temperature": 1.0,
           "top_p": 0.95,
@@ -1086,11 +1089,13 @@
       "evidence": [
         "https://modelscope.cn/models/meta-models/Muse-Glimmer-1.5-30B",
         "https://github.com/1CatAI/1CatRT/pull/1954",
-        "https://github.com/1CatAI/1CatRT/pull/1966"
+        "https://github.com/1CatAI/1CatRT/pull/1966",
+        "https://github.com/1CatAI/1CatRT/pull/2001"
       ],
       "tool_parser": "muse_glimmer",
       "max_context": 1048576,
-      "vision": false,
+      "vision": true,
+      "max_images": 4,
       "accelerators": [
         "dflash"
       ],
@@ -1100,7 +1105,7 @@
         "num_speculative_tokens": 7,
         "model": ""
       },
-      "vision_reason": "当前 1CatRT 仅加载 Muse-Glimmer 文本权重 / 1CatRT loads the Muse-Glimmer text weights only",
+      "vision_reason": "",
       "recommended": {
         "dtype": "half",
         "tensor_parallel_size": 4,
@@ -1109,6 +1114,7 @@
         "max_num_batched_tokens": 4096,
         "max_num_seqs": 4,
         "gpu_memory_utilization": 0.9,
+        "vision_enabled": true,
         "default_sampling": {
           "temperature": 1.0,
           "top_p": 0.95,
@@ -14073,6 +14079,151 @@
       "max_images": 0,
       "accelerators": [],
       "recommended": {}
+    },
+    {
+      "id": "RedHatAI/Qwen3.8-27B-NVFP4",
+      "repo_id": "RedHatAI/Qwen3.8-27B-NVFP4",
+      "name": "Qwen3.8-27B · NVFP4",
+      "family": "Qwen3.8",
+      "role": "target",
+      "revision": "master",
+      "files": [
+        {
+          "path": ".gitattributes",
+          "bytes": 2229,
+          "sha256": "1bdfad650e2a3160204af2ef5c5a38665571abcba5357dee7c2d88a454973157"
+        },
+        {
+          "path": "README.md",
+          "bytes": 10414,
+          "sha256": "e3b33d5b6d356acc4fa0b82f697203f83f1d8fd7cf98aeab897021d6f53c7f8e"
+        },
+        {
+          "path": "chat_template.jinja",
+          "bytes": 9004,
+          "sha256": "af16f654968d47d09a6c604e00370b12dbc21f76456f59c9e98b82e84d9f6375"
+        },
+        {
+          "path": "config.json",
+          "bytes": 17263,
+          "sha256": "f88aad53f300b6445ca79249c9c98ec45f82576bfec27f7354ba1729d6788776"
+        },
+        {
+          "path": "configuration.json",
+          "bytes": 64,
+          "sha256": "625c81a3527ce4f7a739854b431f380a987dc4af5e07e099b568e50e2e3b248c"
+        },
+        {
+          "path": "generation_config.json",
+          "bytes": 214,
+          "sha256": "df6f86c3fdce573ecdb55cec35f502ddda70e70abe78288a78164aef120232e7"
+        },
+        {
+          "path": "merges.txt",
+          "bytes": 3353259,
+          "sha256": "a9d356d7bdf1ef4949e3e748e95b8e10ad9d4e2e838eddc38a0a7b6b94d1db8d"
+        },
+        {
+          "path": "model-00001-of-00002.safetensors",
+          "bytes": 19977728084,
+          "sha256": "0d748e71b77483ea270edc7852b0313aab7ed340fcd1d02b274ffd63b7878c01"
+        },
+        {
+          "path": "model-00002-of-00002.safetensors",
+          "bytes": 3861367388,
+          "sha256": "bd8ad6c896bdefef83d4281a364280ccd0ca63abbcbb161f968348b182bf5f23"
+        },
+        {
+          "path": "model.safetensors.index.json",
+          "bytes": 193602,
+          "sha256": "835f853aadba376996754a2b87f997624682c1f2d379f462f0bc82f25c842bd0"
+        },
+        {
+          "path": "model_mtp.safetensors",
+          "bytes": 849400392,
+          "sha256": "1d8268aa85ace093a561e3e7b63b9d390dac1cd55a90cd55b5ec509c3c9da9fe"
+        },
+        {
+          "path": "preprocessor_config.json",
+          "bytes": 390,
+          "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"
+        },
+        {
+          "path": "recipe.yaml",
+          "bytes": 3804,
+          "sha256": "b3332fff915f99a1cf39b9a828888c3f90c6d10246096c1385f75a021b9df6cb"
+        },
+        {
+          "path": "tokenizer.json",
+          "bytes": 12809320,
+          "sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "bytes": 9984,
+          "sha256": "207c03c41a06a9c3b0cc527d8a56115159c1eac6b59a4ffae85b646e773d074e"
+        },
+        {
+          "path": "video_preprocessor_config.json",
+          "bytes": 385,
+          "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13"
+        },
+        {
+          "path": "vocab.json",
+          "bytes": 6722759,
+          "sha256": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"
+        }
+      ],
+      "architecture": "Qwen3_5ForConditionalGeneration",
+      "quantization": "NVFP4 / FP8",
+      "runtime_kind": "1catrt",
+      "runtime_versions": [
+        "2.0.0",
+        "2.0.1",
+        "2.1.0"
+      ],
+      "gpu": {
+        "compute_capability": [
+          7,
+          0
+        ],
+        "count": 4,
+        "memory_mib": 32000,
+        "tp": 4,
+        "pp": 1
+      },
+      "evidence": [
+        "https://github.com/1CatAI/1Cat-vLLM/blob/v1.5.0/docs/design/sm70_qwen38_nvfp4_decode.md",
+        "https://github.com/1CatAI/1Cat-vLLM/pull/422",
+        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.0"
+      ],
+      "tool_parser": "qwen3_coder",
+      "vision": true,
+      "vision_reason": "",
+      "max_images": 4,
+      "draft_repo_id": "incoai/Qwen3.8-27B-DFlash2",
+      "accelerators": [
+        "dflash",
+        "mtp"
+      ],
+      "recommended": {
+        "dtype": "half",
+        "tensor_parallel_size": 4,
+        "kv_cache_dtype": "fp8_e4m3",
+        "attention_backend": "FLASH_ATTN_V100",
+        "max_model_len": 262144,
+        "max_num_batched_tokens": 8192,
+        "max_num_seqs": 4,
+        "gpu_memory_utilization": 0.8,
+        "extra_args": [],
+        "enable_prefix_caching": true,
+        "served_model_name": "RedHatAI-Qwen3.8-27B-NVFP4",
+        "tool_calling": true,
+        "tool_parser": "qwen3_coder",
+        "default_chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      }
     }
   ],
   "audit": [
@@ -14129,7 +14280,7 @@
         "基础推理 / Base inference",
         "DFlash2",
         "MTP",
-        "N-gram 卸载",
+        "N-gram 卸载 / N-gram Offload",
         "多模态 / Vision"
       ],
       "note": "千问四 35B-A3B NVFP4 稀疏混合注意力 MoE（30层 GDN + 10层 QSA + 19.1 GB FP8 N-gram PLE），支持 DFlash2-7 / 原生 MTP4 双投机加速与 N-gram 内存/硬盘卸载，4×V100 16GB/32GB 均流畅运行。"
@@ -14152,7 +14303,7 @@
         "基础推理 / Base inference",
         "DFlash2",
         "MTP",
-        "N-gram 卸载",
+        "N-gram 卸载 / N-gram Offload",
         "多模态 / Vision"
       ],
       "note": "通义千问官方 Qwen4-35B-A3B FP8 稀疏混合注意力 MoE（19.1 GB FP8 N-gram PLE 驻内存/硬盘不占显存），支持 DFlash2-7 与原生 MTP4 双投机加速。"
@@ -14190,17 +14341,18 @@
       "evidence": [
         "https://modelscope.cn/models/meta-models/Muse-Glimmer-1.5-30B-NVFP4",
         "https://github.com/1CatAI/1CatRT/pull/1954",
-        "https://github.com/1CatAI/1CatRT/pull/1966"
+        "https://github.com/1CatAI/1CatRT/pull/1966",
+        "https://github.com/1CatAI/1CatRT/pull/2001"
       ],
-      "runtime": "1CatRT main · #1966",
+      "runtime": "1CatRT main · #2001",
       "hardware": "2 × V100 32 GB · TP2 / PP1",
       "features": [
         "1CatRT",
         "工具调用 / Tools",
         "DFlash2 · K=7",
-        "文本 / Text"
+        "多模态 / Vision"
       ],
-      "note": "可按需下载匹配的 DFlash2 草稿模型。 / The matching DFlash2 assistant is optional."
+      "note": "支持原生图像理解，可按需下载匹配的 DFlash2 草稿模型。 / Supports native vision; the matching DFlash2 assistant is optional."
     },
     {
       "id": "meta-models/Muse-Glimmer-1.5-30B",
@@ -14212,17 +14364,18 @@
       "evidence": [
         "https://modelscope.cn/models/meta-models/Muse-Glimmer-1.5-30B",
         "https://github.com/1CatAI/1CatRT/pull/1954",
-        "https://github.com/1CatAI/1CatRT/pull/1966"
+        "https://github.com/1CatAI/1CatRT/pull/1966",
+        "https://github.com/1CatAI/1CatRT/pull/2001"
       ],
-      "runtime": "1CatRT main · #1966",
+      "runtime": "1CatRT main · #2001",
       "hardware": "4 × V100 32 GB · TP4 / PP1",
       "features": [
         "1CatRT",
         "工具调用 / Tools",
         "DFlash2 · K=7",
-        "文本 / Text"
+        "多模态 / Vision"
       ],
-      "note": "可按需下载匹配的 DFlash2 草稿模型。 / The matching DFlash2 assistant is optional."
+      "note": "支持原生图像理解，可按需下载匹配的 DFlash2 草稿模型。 / Supports native vision; the matching DFlash2 assistant is optional."
     },
     {
       "id": "unsloth/Qwen3.8-27B-NVFP4",
@@ -14844,6 +14997,28 @@
         "DFlash2"
       ],
       "note": "TP8 与 PP2 验证分别记录；需要较新源码和草稿配方 / Separate TP8 and PP2 gates; requires newer source and draft recipe."
+    },
+    {
+      "id": "RedHatAI/Qwen3.8-27B-NVFP4",
+      "name": "Qwen3.8-27B · NVFP4",
+      "family": "Qwen3.8",
+      "quantization": "NVFP4 / FP8",
+      "level": "validated",
+      "catalog_id": "RedHatAI/Qwen3.8-27B-NVFP4",
+      "evidence": [
+        "https://github.com/1CatAI/1Cat-vLLM/blob/v1.5.0/docs/design/sm70_qwen38_nvfp4_decode.md",
+        "https://github.com/1CatAI/1Cat-vLLM/pull/422",
+        "https://github.com/1CatAI/1Cat-vLLM/releases/tag/v1.5.0"
+      ],
+      "runtime": "1CatRT 2.0",
+      "hardware": "4 × V100 32 GB · TP4 / PP1",
+      "features": [
+        "1CatRT",
+        "DFlash2",
+        "MTP",
+        "多模态 / Vision"
+      ],
+      "note": "RedHatAI 混合精度 NVFP4 / FP8（Attention 与末 8 层 MLP 保持 FP8，视觉塔保留 BF16，内置 MTP 权重），支持 1CatRT V2 原生推理、DFlash2 / MTP 投机采样与多模态。 / RedHatAI mixed NVFP4 + FP8 (FP8 attention & last 8 MLP layers, BF16 vision tower, built-in MTP)."
     }
   ]
 }

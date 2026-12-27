@@ -204,7 +204,7 @@
 }
 .oc-chat-toolbar .oc-chat-title-slot {
   display: block;
-  width: 22px;
+  width: 26px;
   min-width: 0;
 }
 .oc-chat-title {
@@ -214,8 +214,9 @@
   gap: 8px;
   margin: 0;
   color: var(--foreground);
-  font-size: 17px;
-  line-height: 1.25;
+  font-size: 16px;
+  line-height: 1.4;
+  padding-bottom: 4px;
   animation: oc-chat-title-in 460ms cubic-bezier(.22,.75,.2,1) both;
 }
 @layer base {
@@ -278,7 +279,7 @@
     padding-inline: 6px;
   }
   .oc-header-stats:has(.oc-chat-tools-target) { grid-area: 2 / 2; gap: 6px; }
-  .oc-header-stats:has(.oc-chat-tools-target) .oc-header-engine-state { display: inline; }
+  .oc-header-stats:has(.oc-chat-tools-target) .oc-header-engine-state { display: inline-flex; }
 }
 @container workspace (max-width: 360px) {
   .oc-header-stats:has(.oc-chat-tools-target) .oc-header-decode > span:first-child { display: none; }
@@ -287,11 +288,19 @@
   .oc-chat-page .oc-chat-toolbar {
     grid-row: 1 / 3;
     gap: 4px;
-    padding: 8px 0 0 4px;
+    padding: 8px 0 0 6px;
   }
-  .oc-chat-toolbar .oc-chat-new { width: 44px; }
-  .oc-chat-toolbar .oc-chat-title-slot { width: 20px; }
-  .oc-chat-title { font-size: 16px; }
+  .oc-chat-toolbar .oc-chat-new {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    gap: 0;
+  }
+  .oc-chat-toolbar .oc-chat-new span {
+    display: none;
+  }
+  .oc-chat-toolbar .oc-chat-title-slot { width: 22px; }
+  .oc-chat-title { font-size: 15px; }
   .oc-chat-page > .oc-composer-area { grid-column: 1 / -1; }
 }
 

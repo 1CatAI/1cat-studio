@@ -54,6 +54,7 @@ SAFE_SETTINGS_KEYS = (
     "idle_unload_minutes",
     "restore_model_on_boot",
     "autostart_profile",
+    "telemetry_crash_reports",
     "host",
     "port",
     "locale",
@@ -404,7 +405,7 @@ def _collect_gpu_info() -> dict[str, Any]:
 
     return {
         "available": bool(snap.get("available", bool(devices))),
-        "driver_version": driver_version or snap.get("driver_version"),
+        "driver_version": driver_version or snap.get("driver") or snap.get("driver_version"),
         "error": redact_text(error or snap.get("error"), max_len=500) if (error or snap.get("error")) else None,
         "gpu_helper_ready": helper_ready,
         "devices": devices,
@@ -1173,7 +1174,7 @@ def disable(*, purge_remote: bool = False) -> dict[str, Any]:
         _pending_events.clear()
     _append_audit(
         "diagnostic_mode_disabled",
-        f"Disabled diagnostic mode" + (" and purged cloud data" if purge_remote else ""),
+        "Disabled diagnostic mode" + (" and purged cloud data" if purge_remote else ""),
         ok=True,
     )
     _signal_worker()
@@ -1391,11 +1392,20 @@ async def monitor() -> None:
 
     while True:
         try:
+            from . import crash_reporter, ssh_assist
+
+            ssh_assist.check_expiry()
+            if crash_reporter.has_pending():
+                await asyncio.to_thread(crash_reporter.flush_pending)
             sess = _load_session()
             now = time.time()
             if not sess.get("enabled"):
                 _wake_event.clear()
-                await _wake_event.wait()
+                wait_sec = 15.0 if ssh_assist.is_active() else 30.0
+                try:
+                    await asyncio.wait_for(_wake_event.wait(), timeout=wait_sec)
+                except asyncio.TimeoutError:
+                    continue
                 # Seed already-failed jobs when newly enabled so we don't replay ancient history as new
                 seen_failed_jobs = {
                     str(j.get("id")) for j in _collect_jobs() if j.get("status") == "failed" and j.get("id")
