@@ -215,6 +215,8 @@ def build_argv(
     output_dir: Path,
     port: int,
     gpu_count: int,
+    *,
+    force_low_vram: bool = False,
 ) -> list[str]:
     binary = str(runtime.get("binary_path") or runtime.get("python_path") or "")
     checkpoint = record["checkpoint"]
@@ -235,7 +237,7 @@ def build_argv(
     ]
     if gpu_count == 2:
         argv.append("--compact")
-    elif record.get("low_vram"):
+    elif record.get("low_vram") or force_low_vram:
         argv.append("--low-vram")
     if variant["nvfp4"]:
         argv += ["--nvfp4-dit", "--nvfp4-text"]

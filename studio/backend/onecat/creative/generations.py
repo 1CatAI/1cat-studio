@@ -373,7 +373,9 @@ def validation_status(model, runtime, installed):
 
 def catalog():
     installed = {c["id"]: c for c in components.listed()}
-    devices = presets.candidates()[1]
+    devices_32g = presets.candidates()[1]
+    v100_all = presets.v100_devices()
+    native_h3_hw_ok = presets.native_h3_hardware_available(v100_all)
     result = []
     for model in [*MODELS, *configured_models()]:
         kind = "h3-local" if model["kind"] == "video" else "image-local"
@@ -504,7 +506,9 @@ def catalog():
                 **model,
                 "native": True,
                 "runtime_available": bool(runtime),
-                "hardware_available": len(devices) >= model["gpu_count"],
+                "hardware_available": native_h3_hw_ok
+                if (is_h3_img or is_h3_vid)
+                else len(devices_32g) >= model["gpu_count"],
                 "missing_components": missing,
                 "download_bytes": sum(
                     installed[i].get("download_bytes", installed[i]["bytes"]) for i in missing
@@ -622,7 +626,8 @@ def selection(intent):
         raise ValueError(
             "未找到支持该模型的运行环境，请在设置中安装或更新 1CatRT / Update 1CatRT runtime in Setup"
         )
-    devices = presets.candidates()[1]
+    devices = presets.v100_devices() if (is_h3_img or is_h3_vid) else presets.candidates()[1]
+    devices_by_uuid = {d["uuid"]: d for d in devices}
     needed = 2 if (is_h3_img or is_h3_vid) else (4 if kind == "h3-local" else 1)
     matching = []
     paths = {c["id"]: c["installed"]["path"] for c in components.listed() if c.get("installed")}
@@ -670,17 +675,18 @@ def selection(intent):
                 and service.get("transformer_path") == paths.get(f"h3-{partition}-int8")
                 and adapter_matches
             )
-        valid_gpu_count = (
-            len(service.get("gpu_uuids", [])) in {2, 4}
-            if (is_h3_img or is_h3_vid)
-            else len(service.get("gpu_uuids", [])) == needed
-        )
-        if (
-            match
-            and valid_gpu_count
-            and set(service["gpu_uuids"]) <= {d["uuid"] for d in devices}
-        ):
-            matching.append(service)
+        if not match or not set(service.get("gpu_uuids", [])) <= set(devices_by_uuid):
+            continue
+        if is_h3_img or is_h3_vid:
+            try:
+                presets.validate_native_h3_gpus(
+                    [devices_by_uuid[u] for u in service["gpu_uuids"]]
+                )
+            except ValueError:
+                continue
+        elif len(service.get("gpu_uuids", [])) != needed:
+            continue
+        matching.append(service)
     matching.sort(key=lambda s: services.instance(s["id"]).get("state") != "ready")
     if matching:
         record = matching[0]
@@ -689,24 +695,24 @@ def selection(intent):
             "runtime_id": record["runtime_id"],
             "gpu_uuids": record["gpu_uuids"],
             "recipe_id": identity,
+            "low_vram": bool(record.get("low_vram")),
             "configuration_sha256": configuration_digest(record),
         }
-    if len(devices) < needed:
-        raise ValueError(f"This recipe needs at least {needed} V100 32 GB GPUs")
+    desired_low_vram = False
     if is_h3_img or is_h3_vid:
-        # Prefer 4 free cards for full speed; if an LLM occupies 2 cards, use the 2 free cards
-        # in --compact mode without interrupting the LLM; otherwise use 4 cards (or 2 on 2-GPU hosts).
-        free_devs = [d for d in devices if not d.get("processes")]
-        if len(free_devs) >= 4:
-            chosen_devs = free_devs[:4]
-        elif len(free_devs) >= 2:
-            chosen_devs = free_devs[:2]
-        elif len(devices) >= 4:
-            chosen_devs = devices[:4]
-        else:
-            chosen_devs = devices[:2]
+        # Prefer 4 free 32GB cards for full speed, 2 free 32GB cards in --compact mode
+        # without interrupting an LLM, or 4×16GB cards with --low-vram auto-enabled.
+        chosen_devs = presets.select_default_native_h3_gpus(devices)
+        if not chosen_devs:
+            raise ValueError(
+                "MiniMax-H3 需要 4×32GB、2×32GB（紧凑模式）或 4×16GB（低显存模式）V100 显卡 / "
+                "MiniMax-H3 requires 4×32GB, 2×32GB (compact), or 4×16GB (low-VRAM) V100 GPUs"
+            )
+        desired_low_vram = presets.validate_native_h3_gpus(chosen_devs)
         uuids = [d["uuid"] for d in chosen_devs]
     else:
+        if len(devices) < needed:
+            raise ValueError(f"This recipe needs at least {needed} V100 32 GB GPUs")
         # Prefer a free single card. Never select the display GPU or change selection while queued.
         if needed == 1:
             devices.sort(key=lambda d: bool(d.get("processes")))
@@ -723,6 +729,7 @@ def selection(intent):
         "runtime_id": runtime["id"],
         "gpu_uuids": uuids,
         "recipe_id": identity,
+        "low_vram": desired_low_vram,
     }
 
 
@@ -1083,13 +1090,20 @@ def execute(job):
                         for c in components.listed()
                         if c.get("installed")
                     }
+                    chosen_low_vram = bool(chosen.get("low_vram"))
+                    mode_label = (
+                        "2卡紧凑"
+                        if len(chosen["gpu_uuids"]) == 2
+                        else ("4卡低显存" if chosen_low_vram else "4卡全速")
+                    )
                     services.save(
                         Service(
                             id=chosen["service_id"],
-                            name=next(m["name"] for m in MODELS if m["id"] == intent.model),
+                            name=f"{next(m['name'] for m in MODELS if m['id'] == intent.model)} · {mode_label}",
                             kind="image-local",
                             model=h3_image.model_root(comp_paths, intent.model),
                             checkpoint=intent.model,
+                            low_vram=chosen_low_vram,
                             runtime_id=chosen["runtime_id"],
                             gpu_uuids=chosen["gpu_uuids"],
                         )
@@ -1100,14 +1114,21 @@ def execute(job):
                         for c in components.listed()
                         if c.get("installed")
                     }
+                    chosen_low_vram = bool(chosen.get("low_vram"))
+                    mode_label = (
+                        "2卡紧凑"
+                        if len(chosen["gpu_uuids"]) == 2
+                        else ("4卡低显存" if chosen_low_vram else "4卡全速")
+                    )
                     services.save(
                         Service(
                             id=chosen["service_id"],
-                            name=next(m["name"] for m in MODELS if m["id"] == intent.model),
+                            name=f"{next(m['name'] for m in MODELS if m['id'] == intent.model)} · {mode_label}",
                             kind="h3-local",
                             partition="ref2va",
                             model=h3_video.model_root(comp_paths, intent.model),
                             checkpoint=intent.model,
+                            low_vram=chosen_low_vram,
                             runtime_id=chosen["runtime_id"],
                             gpu_uuids=chosen["gpu_uuids"],
                         )

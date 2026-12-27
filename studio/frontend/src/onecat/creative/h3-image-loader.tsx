@@ -97,6 +97,7 @@ export type H3ImageStatusResponse = {
   video_models?: H3VideoModelInfo[];
   runtimes: { id: string; name: string; version: string }[];
   video_runtimes?: { id: string; name: string; version: string }[];
+  hardware_available?: boolean;
   gpus: H3ImageGpuInfo[];
   active_service: H3ActiveServiceInfo | null;
   active_video_service?: H3ActiveServiceInfo | null;
@@ -191,15 +192,21 @@ export function CreativeModelPicker() {
       gpuInitializedRef.current = true;
       if (active?.gpu_uuids?.length) {
         setGpuUuids(active.gpu_uuids);
+        if (typeof active.low_vram === "boolean") setLowVram(active.low_vram);
       } else {
-        const free = data.gpus.filter((g) => !g.llm_owner && !g.busy_external);
-        if (free.length >= 4) setGpuUuids(free.slice(0, 4).map((g) => g.uuid));
-        else if (free.length >= 2) setGpuUuids(free.slice(0, 2).map((g) => g.uuid));
+        const is32 = (g: H3ImageGpuInfo) => (g.memory_total_mib || 0) >= 31000;
+        const gpus32 = data.gpus.filter(is32);
+        const free32 = gpus32.filter((g) => !g.llm_owner && !g.busy_external);
+        const freeAll = data.gpus.filter((g) => !g.llm_owner && !g.busy_external);
+        if (free32.length >= 4) setGpuUuids(free32.slice(0, 4).map((g) => g.uuid));
+        else if (free32.length >= 2) setGpuUuids(free32.slice(0, 2).map((g) => g.uuid));
+        else if (freeAll.length >= 4) setGpuUuids(freeAll.slice(0, 4).map((g) => g.uuid));
+        else if (gpus32.length >= 4) setGpuUuids(gpus32.slice(0, 4).map((g) => g.uuid));
+        else if (gpus32.length >= 2) setGpuUuids(gpus32.slice(0, 2).map((g) => g.uuid));
         else if (data.gpus.length >= 4) setGpuUuids(data.gpus.slice(0, 4).map((g) => g.uuid));
-        else setGpuUuids(data.gpus.slice(0, 2).map((g) => g.uuid));
       }
     }
-  }, [data, availableRuntimes, runtimeId, gpuUuids.length, active?.gpu_uuids]);
+  }, [data, availableRuntimes, runtimeId, gpuUuids.length, active?.gpu_uuids, active?.low_vram]);
 
   const videoModels = data?.video_models || [];
   const imageModels = data?.models || [];
@@ -207,6 +214,18 @@ export function CreativeModelPicker() {
     ? videoModels.find((m) => m.id === modelId)
     : imageModels.find((m) => m.id === modelId);
   const gpus = data?.gpus || [];
+  const is32gGpu = (g: H3ImageGpuInfo) => (g.memory_total_mib || 0) >= 31000;
+  const gpus32 = gpus.filter(is32gGpu);
+  const selectedGpus = gpuUuids
+    .map((u) => gpus.find((g) => g.uuid === u))
+    .filter((g): g is H3ImageGpuInfo => Boolean(g));
+  const selectedHas16g = selectedGpus.some((g) => (g.memory_total_mib || 0) < 28000);
+  const requiresLowVram = gpuUuids.length === 4 && selectedHas16g;
+  const invalid2x16g = gpuUuids.length === 2 && selectedGpus.some((g) => !is32gGpu(g));
+  const hasSupportedHardware = gpus32.length >= 2 || gpus.length >= 4;
+  const validGpuSelection =
+    (gpuUuids.length === 4 || gpuUuids.length === 2) && !invalid2x16g;
+  const effectiveLowVram = gpuUuids.length === 4 ? requiresLowVram || lowVram : false;
   const chosenRuntime =
     availableRuntimes.find((r) => r.id === runtimeId)?.id ||
     availableRuntimes[0]?.id ||
@@ -246,7 +265,7 @@ export function CreativeModelPicker() {
           model: modelId,
           runtime_id: chosenRuntime,
           gpu_uuids: gpuUuids,
-          low_vram: gpuUuids.length === 4 ? lowVram : false,
+          low_vram: effectiveLowVram,
           confirm_switch: confirmSwitch,
         }),
       });
@@ -314,7 +333,9 @@ export function CreativeModelPicker() {
   const activeTag =
     activeState === "ready"
       ? activeGpuCount === 4
-        ? t("4卡全速", "4×V100 Full")
+        ? active?.low_vram
+          ? t("4卡低显存", "4×V100 Low-VRAM")
+          : t("4卡全速", "4×V100 Full")
         : activeGpuCount === 2
           ? t("2卡紧凑", "2×V100 Compact")
           : t("生图就绪", "Ready")
@@ -620,41 +641,59 @@ export function CreativeModelPicker() {
             <span className="oc-h3img-label">
               <Cpu size={13} />{" "}
               {t(
-                `运行显卡（已选 ${gpuUuids.length} / ${gpus.length} 张 · ${gpuUuids.length === 4 ? (isSelectedVideo ? "4卡全速" : "4卡全速 ~3.6s") : gpuUuids.length === 2 ? (isSelectedVideo ? "2卡紧凑" : "2卡紧凑 ~8.9s") : "请选择 2 张或 4 张"}）`,
+                `运行显卡（已选 ${gpuUuids.length} / ${gpus.length} 张 · ${
+                  gpuUuids.length === 4
+                    ? requiresLowVram
+                      ? "4×16GB 低显存"
+                      : effectiveLowVram
+                        ? "4卡低显存"
+                        : isSelectedVideo
+                          ? "4卡全速"
+                          : "4卡全速 ~3.6s"
+                    : gpuUuids.length === 2
+                      ? invalid2x16g
+                        ? "2卡需 32GB 显存"
+                        : isSelectedVideo
+                          ? "2卡紧凑"
+                          : "2卡紧凑 ~8.9s"
+                      : gpus32.length >= 2
+                        ? "请选择 2 张（32GB）或 4 张"
+                        : "请选择 4 张（16GB 低显存）"
+                }）`,
                 `GPUs (${gpuUuids.length}/${gpus.length} selected)`,
               )}
             </span>
             <div className="oc-h3img-gpu-presets">
-              {gpus.length >= 2 && (
+              {gpus32.length >= 2 && (
                 <button
                   type="button"
                   className={
                     gpuUuids.length === 2 &&
-                    gpuUuids.includes(gpus[0].uuid) &&
-                    gpuUuids.includes(gpus[1].uuid)
+                    gpuUuids.includes(gpus32[0].uuid) &&
+                    gpuUuids.includes(gpus32[1].uuid)
                       ? "active"
                       : ""
                   }
                   onClick={() => {
-                    setGpuUuids([gpus[0].uuid, gpus[1].uuid]);
+                    setGpuUuids([gpus32[0].uuid, gpus32[1].uuid]);
                     setImpacts(null);
                   }}
                 >
-                  {t("前 2 卡（紧凑）", "First 2 GPUs")}
+                  {t("前 2 卡（32GB 紧凑）", "First 2 GPUs (32GB Compact)")}
                 </button>
               )}
-              {gpus.length >= 4 && (
+              {gpus32.length >= 4 && (
                 <button
                   type="button"
                   className={
                     gpuUuids.length === 2 &&
-                    gpuUuids.includes(gpus[2].uuid) &&
-                    gpuUuids.includes(gpus[3].uuid)
+                    gpuUuids.includes(gpus32[2].uuid) &&
+                    gpuUuids.includes(gpus32[3].uuid)
                       ? "active"
                       : ""
                   }
                   onClick={() => {
-                    setGpuUuids([gpus[2].uuid, gpus[3].uuid]);
+                    setGpuUuids([gpus32[2].uuid, gpus32[3].uuid]);
                     setImpacts(null);
                   }}
                 >
@@ -670,13 +709,35 @@ export function CreativeModelPicker() {
                     setImpacts(null);
                   }}
                 >
-                  {t(isSelectedVideo ? "全部 4 卡（全速）" : "全部 4 卡（全速 ~3.6s）", "All 4 GPUs (Full)")}
+                  {gpus.slice(0, 4).some((g) => (g.memory_total_mib || 0) < 28000)
+                    ? t("全部 4 卡（16GB 低显存）", "All 4 GPUs (16GB Low-VRAM)")
+                    : t(
+                        isSelectedVideo ? "全部 4 卡（全速）" : "全部 4 卡（全速 ~3.6s）",
+                        "All 4 GPUs (Full)",
+                      )}
                 </button>
               )}
             </div>
+            {!hasSupportedHardware && (
+              <p className="oc-h3img-warn">
+                {t(
+                  "当前未检测到满足条件的 V100 显卡（支持 4×32GB、2×32GB 紧凑或 4×16GB 低显存）。",
+                  "Requires 4×32GB, 2×32GB (compact), or 4×16GB (low-VRAM) Tesla V100 GPUs.",
+                )}
+              </p>
+            )}
+            {invalid2x16g && (
+              <p className="oc-h3img-warn">
+                {t(
+                  "2 卡紧凑模式需要 2 张 V100 32GB 显卡；16GB 显卡请选满 4 张（将自动开启 --low-vram）。",
+                  "2-GPU compact mode requires 2× V100 32GB GPUs; select 4× 16GB GPUs instead.",
+                )}
+              </p>
+            )}
             <div className="oc-h3img-gpu-list">
               {gpus.map((g) => {
                 const checked = gpuUuids.includes(g.uuid);
+                const vramGb = Math.round((g.memory_total_mib || 0) / 1024);
                 return (
                   <button
                     key={g.uuid}
@@ -691,7 +752,10 @@ export function CreativeModelPicker() {
                       setImpacts(null);
                     }}
                   >
-                    <span>GPU {g.index}</span>
+                    <span>
+                      GPU {g.index}
+                      {vramGb > 0 ? ` · ${vramGb}GB` : ""}
+                    </span>
                     <small>
                       {g.llm_owner
                         ? `LLM: ${g.llm_owner.slice(0, 14)}`
@@ -709,16 +773,30 @@ export function CreativeModelPicker() {
             <div className="oc-h3img-toggle-row">
               <div>
                 <strong>
-                  {t("4 卡低显存打包模式（--low-vram）", "4-GPU packed low-VRAM")}
+                  {requiresLowVram
+                    ? t(
+                        "4 卡 16GB 低显存打包模式（--low-vram · 已自动开启）",
+                        "4×16GB packed low-VRAM (auto-enabled)",
+                      )
+                    : t("4 卡低显存打包模式（--low-vram）", "4-GPU packed low-VRAM")}
                 </strong>
                 <small>
-                  {t(
-                    "保持量化权重常驻，显存更宽裕（单图约 +0.2 秒）。",
-                    "Keep quantized weights packed for extra headroom (~+0.2s).",
-                  )}
+                  {requiresLowVram
+                    ? t(
+                        "检测到 16GB 显存显卡，保持量化权重打包常驻以稳态运行。",
+                        "16 GB V100 detected; quantized weights stay packed automatically.",
+                      )
+                    : t(
+                        "保持量化权重常驻，显存更宽裕（单图约 +0.2 秒）。",
+                        "Keep quantized weights packed for extra headroom (~+0.2s).",
+                      )}
                 </small>
               </div>
-              <Switch checked={lowVram} onCheckedChange={setLowVram} />
+              <Switch
+                checked={requiresLowVram ? true : lowVram}
+                disabled={requiresLowVram}
+                onCheckedChange={setLowVram}
+              />
             </div>
           )}
 
@@ -788,7 +866,7 @@ export function CreativeModelPicker() {
                 busy ||
                 !chosenModel?.downloaded ||
                 !chosenRuntime ||
-                ![2, 4].includes(gpuUuids.length)
+                !validGpuSelection
               }
               onClick={() => void handleLoad(Boolean(impacts?.length))}
             >

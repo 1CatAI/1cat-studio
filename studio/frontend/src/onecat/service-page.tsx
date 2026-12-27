@@ -280,7 +280,9 @@ export function ServicePage() {
             <span className="oc-spec-chip oc-spec-chip-accent">
               <Zap size={12} aria-hidden="true" />
               {creativeGpuCount === 4
-                ? t("4卡全速", "4×V100 Full")
+                ? creativeService.low_vram
+                  ? t("4卡低显存", "4×V100 Low-VRAM")
+                  : t("4卡全速", "4×V100 Full")
                 : creativeGpuCount === 2
                   ? t("2卡紧凑", "2×V100 Compact")
                   : `${creativeGpuCount} GPU`}

@@ -994,10 +994,20 @@ export default function CreativePage() {
         )}
         {model && !model.hardware_available && (
           <p className="oc-creative-hw-warn" role="status">
-            {t(
-              "当前可用硬件不足以运行这个模型（需更高显存 GPU）。",
-              "This model needs more compatible GPU memory.",
-            )}
+            {isNativeVideo || draft.model.startsWith("h3-image-")
+              ? t(
+                  "当前可用硬件不足以运行此模型（支持 4×32GB、2×32GB 紧凑或 4×16GB 低显存 V100）。",
+                  "Requires 4×32GB, 2×32GB (compact), or 4×16GB (low-VRAM) Tesla V100 GPUs.",
+                )
+              : ["h3", "h3-turbo8", "h3-int8-20step", "h3-fasth3"].includes(draft.model)
+                ? t(
+                    "此旧版 Python vLLM 方案需 4×V100 32GB；安装或更新 1CatRT 2.1.0 后可切换原生 MiniMax-H3-Video（支持 4×32GB / 2×32GB / 4×16GB）。",
+                    "This legacy Python vLLM recipe requires 4×V100 32GB. Update to 1CatRT 2.1.0 and switch to native MiniMax-H3-Video for 4×32GB, 2×32GB, or 4×16GB support.",
+                  )
+                : t(
+                    "当前可用硬件不足以运行这个模型（需更高显存 GPU）。",
+                    "This model needs more compatible GPU memory.",
+                  )}
           </p>
         )}
         {model && model.validation !== "verified" && (

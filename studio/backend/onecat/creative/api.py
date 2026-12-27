@@ -145,10 +145,7 @@ def _ordered_creative_runtimes(predicate) -> list[dict]:
 @router.get("/h3-image/status")
 def h3_image_status():
     installed = {c["id"]: c for c in components.listed()}
-    all_gpus = sorted(gpu.snapshot()["gpus"], key=lambda d: d["index"])
-    v100_32g = [
-        d for d in all_gpus if "V100" in d.get("name", "") and (d.get("memory_total_mib") or 0) >= 31000
-    ]
+    v100_gpus = presets.v100_devices()
     llm_by_gpu: dict[str, str] = {}
     for inst in engine.running_instances():
         prof = inst.get("profile") or {}
@@ -244,6 +241,7 @@ def h3_image_status():
         "video_models": _native_video_models_info(installed),
         "runtimes": runtimes_list,
         "video_runtimes": h3_video_runtimes,
+        "hardware_available": presets.native_h3_hardware_available(v100_gpus),
         "gpus": [
             {
                 "index": d["index"],
@@ -260,7 +258,7 @@ def h3_image_status():
                     ]
                 ),
             }
-            for d in v100_32g
+            for d in v100_gpus
         ],
         "active_service": active_service,
         "active_video_service": active_video_service,
@@ -313,27 +311,32 @@ def h3_image_load(payload: H3ImageLoadRequest):
             400,
             "未检测到支持 MiniMax-H3-Image 常驻服务的 1CatRT 运行环境，请先安装或更新 1CatRT / No compatible 1CatRT image-serve runtime found",
         )
-    devices = presets.candidates()[1]
+    devices = presets.v100_devices()
+    by_uuid = {d["uuid"]: d for d in devices}
     if payload.gpu_uuids:
         uuids = list(payload.gpu_uuids)
+        if len(uuids) != len(set(uuids)) or not set(uuids) <= set(by_uuid):
+            raise HTTPException(
+                400,
+                "所选显卡不可用或包含非 V100 16GB/32GB 显卡 / Selected GPUs are unavailable or unsupported",
+            )
+        selected_devs = [by_uuid[u] for u in uuids]
     else:
-        free_devs = [d for d in devices if not d.get("processes")]
-        if len(free_devs) >= 4:
-            uuids = [d["uuid"] for d in free_devs[:4]]
-        elif len(free_devs) >= 2:
-            uuids = [d["uuid"] for d in free_devs[:2]]
-        elif len(devices) >= 4:
-            uuids = [d["uuid"] for d in devices[:4]]
-        else:
-            uuids = [d["uuid"] for d in devices[:2]]
-    if len(uuids) not in {2, 4}:
-        raise HTTPException(400, "MiniMax-H3-Image 需要选择 2 张（紧凑模式）或 4 张（全速模式）V100 32GB 显卡")
+        selected_devs = presets.select_default_native_h3_gpus(devices)
+        uuids = [d["uuid"] for d in selected_devs]
+    try:
+        requires_low_vram = presets.validate_native_h3_gpus(
+            selected_devs, label="MiniMax-H3-Image"
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
+    desired_low_vram = (payload.low_vram or requires_low_vram) if len(uuids) == 4 else False
     comp_paths = {cid: installed[cid]["installed"]["path"] for cid in req_ids}
     root_path = h3_image.model_root(comp_paths, payload.model)
     sid = hashlib.sha256(
         (
-            f"{payload.model}:{runtime['id']}:{','.join(sorted(uuids))}:{int(payload.low_vram)}"
+            f"{payload.model}:{runtime['id']}:{','.join(sorted(uuids))}:{int(desired_low_vram)}"
         ).encode()
     ).hexdigest()[:32]
 
@@ -352,7 +355,6 @@ def h3_image_load(payload: H3ImageLoadRequest):
     if existing and services.instance(sid).get("state") == "ready":
         return {"service": services.public(existing), "already_ready": True}
 
-    desired_low_vram = payload.low_vram if len(uuids) == 4 else False
     if (
         existing
         and existing.get("model") == root_path
@@ -365,7 +367,9 @@ def h3_image_load(payload: H3ImageLoadRequest):
         job = scheduled("creative_load", {"service_id": sid})
         return {"service": services.public(existing), "job": job, "impacts": impacts_list}
 
-    mode_label = "4卡全速" if len(uuids) == 4 else "2卡紧凑"
+    mode_label = (
+        "2卡紧凑" if len(uuids) == 2 else ("4卡低显存" if desired_low_vram else "4卡全速")
+    )
     svc = services.save(
         Service(
             id=sid,
@@ -398,6 +402,7 @@ def h3_video_status():
     return {
         "models": base["video_models"],
         "runtimes": base["video_runtimes"],
+        "hardware_available": base["hardware_available"],
         "gpus": base["gpus"],
         "active_service": base["active_video_service"],
         "services": base["video_services"],
@@ -443,31 +448,34 @@ def h3_video_load(payload: H3VideoLoadRequest):
             400,
             "未检测到支持 MiniMax-H3-Video 常驻服务的 1CatRT 运行环境，请先安装或更新 1CatRT / No compatible 1CatRT video-serve runtime found",
         )
-    devices = presets.candidates()[1]
+    devices = presets.v100_devices()
+    by_uuid = {d["uuid"]: d for d in devices}
     if payload.gpu_uuids:
         uuids = list(payload.gpu_uuids)
+        if len(uuids) != len(set(uuids)) or not set(uuids) <= set(by_uuid):
+            raise HTTPException(
+                400,
+                "所选显卡不可用或包含非 V100 16GB/32GB 显卡 / Selected GPUs are unavailable or unsupported",
+            )
+        selected_devs = [by_uuid[u] for u in uuids]
     else:
-        free_devs = [d for d in devices if not d.get("processes")]
-        if len(free_devs) >= 4:
-            uuids = [d["uuid"] for d in free_devs[:4]]
-        elif len(free_devs) >= 2:
-            uuids = [d["uuid"] for d in free_devs[:2]]
-        elif len(devices) >= 4:
-            uuids = [d["uuid"] for d in devices[:4]]
-        else:
-            uuids = [d["uuid"] for d in devices[:2]]
-    if len(uuids) not in {2, 4}:
-        raise HTTPException(
-            400, "MiniMax-H3-Video 需要选择 2 张（紧凑模式）或 4 张（全速模式）V100 32GB 显卡"
+        selected_devs = presets.select_default_native_h3_gpus(devices)
+        uuids = [d["uuid"] for d in selected_devs]
+    try:
+        requires_low_vram = presets.validate_native_h3_gpus(
+            selected_devs, label="MiniMax-H3-Video"
         )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
+    desired_low_vram = (payload.low_vram or requires_low_vram) if len(uuids) == 4 else False
     comp_paths = {
         cid: c["installed"]["path"] for cid, c in installed.items() if c.get("installed")
     }
     root_path = h3_video.model_root(comp_paths, payload.model)
     sid = hashlib.sha256(
         (
-            f"{payload.model}:{runtime['id']}:{','.join(sorted(uuids))}:{int(payload.low_vram)}"
+            f"{payload.model}:{runtime['id']}:{','.join(sorted(uuids))}:{int(desired_low_vram)}"
         ).encode()
     ).hexdigest()[:32]
 
@@ -486,7 +494,6 @@ def h3_video_load(payload: H3VideoLoadRequest):
     if existing and services.instance(sid).get("state") == "ready":
         return {"service": services.public(existing), "already_ready": True}
 
-    desired_low_vram = payload.low_vram if len(uuids) == 4 else False
     if (
         existing
         and existing.get("model") == root_path
@@ -499,7 +506,9 @@ def h3_video_load(payload: H3VideoLoadRequest):
         job = scheduled("creative_load", {"service_id": sid})
         return {"service": services.public(existing), "job": job, "impacts": impacts_list}
 
-    mode_label = "4卡全速" if len(uuids) == 4 else "2卡紧凑"
+    mode_label = (
+        "2卡紧凑" if len(uuids) == 2 else ("4卡低显存" if desired_low_vram else "4卡全速")
+    )
     svc = services.save(
         Service(
             id=sid,

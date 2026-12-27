@@ -121,16 +121,84 @@ def required(recipe: dict) -> list[str]:
     return ids
 
 
-def candidates() -> tuple[list[dict], list[dict]]:
-    runtimes = [r for r in db.all_records("runtimes") if services.runtime_support(r)]
-    devices = sorted(
+V100_16G_MIN_MIB = 15000
+V100_32G_MIN_MIB = 31000
+LOW_VRAM_AUTO_THRESHOLD_MIB = 28000
+
+
+def v100_devices(min_mib: int = V100_16G_MIN_MIB) -> list[dict]:
+    """Return sorted V100 GPUs meeting the minimum VRAM threshold (16 GB or 32 GB)."""
+    return sorted(
         [
             d
             for d in gpu.snapshot()["gpus"]
-            if "V100" in d.get("name", "") and (d.get("memory_total_mib") or 0) >= 31000
+            if "V100" in d.get("name", "") and (d.get("memory_total_mib") or 0) >= min_mib
         ],
         key=lambda d: d["index"],
     )
+
+
+def native_h3_hardware_available(devices: list[dict] | None = None) -> bool:
+    """Native 1CatRT H3 supports 4×32GB, 2×32GB (--compact), or 4×16GB (--low-vram)."""
+    devs = v100_devices() if devices is None else devices
+    v32 = [d for d in devs if (d.get("memory_total_mib") or 0) >= V100_32G_MIN_MIB]
+    return len(v32) >= 2 or len(devs) >= 4
+
+
+def validate_native_h3_gpus(selected: list[dict], label: str = "MiniMax-H3") -> bool:
+    """Validate selected GPUs for native 1CatRT H3; returns True when --low-vram is required.
+
+    Supported topologies:
+      - 4 × V100 (>= 15 GiB each): full speed on 4×32GB, or --low-vram on 4×16GB
+      - 2 × V100 (>= 31 GiB each): --compact mode on 2×32GB
+    """
+    if len(selected) not in {2, 4}:
+        raise ValueError(
+            f"{label} 支持 4×32GB、2×32GB（紧凑模式）或 4×16GB（低显存模式）V100 显卡 / "
+            f"{label} requires 4×32GB, 2×32GB (compact), or 4×16GB (low-VRAM) V100 GPUs"
+        )
+    if any(
+        "V100" not in d.get("name", "") or (d.get("memory_total_mib") or 0) < V100_16G_MIN_MIB
+        for d in selected
+    ):
+        raise ValueError(
+            f"{label} 仅支持 Tesla V100 16GB / 32GB 显卡 / "
+            f"{label} requires Tesla V100 16GB or 32GB GPUs"
+        )
+    if len(selected) == 2:
+        if any((d.get("memory_total_mib") or 0) < V100_32G_MIN_MIB for d in selected):
+            raise ValueError(
+                f"{label} 2 卡紧凑模式需要 2 张 V100 32GB 显卡；16GB 显卡请选择 4 张（将自动启用 --low-vram） / "
+                f"{label} 2-GPU compact mode requires 2× V100 32GB GPUs; select 4× 16GB GPUs instead"
+            )
+        return False
+    return any((d.get("memory_total_mib") or 0) < LOW_VRAM_AUTO_THRESHOLD_MIB for d in selected)
+
+
+def select_default_native_h3_gpus(devices: list[dict] | None = None) -> list[dict]:
+    """Pick the best default GPU set for native 1CatRT H3 (4×32GB, 2×32GB free, or 4×16GB)."""
+    devs = v100_devices() if devices is None else devices
+    v32 = [d for d in devs if (d.get("memory_total_mib") or 0) >= V100_32G_MIN_MIB]
+    free_32 = [d for d in v32 if not d.get("processes")]
+    free_all = [d for d in devs if not d.get("processes")]
+    if len(free_32) >= 4:
+        return free_32[:4]
+    if len(free_32) >= 2:
+        return free_32[:2]
+    if len(free_all) >= 4:
+        return free_all[:4]
+    if len(v32) >= 4:
+        return v32[:4]
+    if len(v32) >= 2:
+        return v32[:2]
+    if len(devs) >= 4:
+        return devs[:4]
+    return []
+
+
+def candidates() -> tuple[list[dict], list[dict]]:
+    runtimes = [r for r in db.all_records("runtimes") if services.runtime_support(r)]
+    devices = v100_devices(V100_32G_MIN_MIB)
     return runtimes, devices
 
 

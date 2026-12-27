@@ -177,24 +177,26 @@ def save(value: Service) -> dict:
             raise ValueError(
                 "Import a runtime with the required native media API in Setup."
             )
-        if value.kind == "image-local":
-            if h3_image.is_checkpoint(value.checkpoint):
-                if len(value.gpu_uuids) not in {2, 4}:
-                    raise ValueError(
-                        "MiniMax-H3-Image requires 2 GPUs (compact mode) or 4 GPUs (full speed)"
-                    )
-            elif len(value.gpu_uuids) != 1:
-                raise ValueError("Native Z-Image requires exactly one GPU")
-        elif value.kind == "h3-local" and h3_video.is_checkpoint(value.checkpoint):
-            if len(value.gpu_uuids) not in {2, 4}:
-                raise ValueError(
-                    "MiniMax-H3-Video requires 2 GPUs (compact mode) or 4 GPUs (full speed)"
-                )
         if not value.gpu_uuids or len(value.gpu_uuids) != len(set(value.gpu_uuids)):
             raise ValueError("Select an explicit set of GPUs")
-        known = {g["uuid"] for g in gpu.snapshot()["gpus"]}
-        if not set(value.gpu_uuids) <= known:
+        gpu_by_uuid = {g["uuid"]: g for g in gpu.snapshot()["gpus"]}
+        if not set(value.gpu_uuids) <= set(gpu_by_uuid):
             raise ValueError("A selected GPU is unavailable")
+        is_native_h3_img = value.kind == "image-local" and h3_image.is_checkpoint(value.checkpoint)
+        is_native_h3_vid = value.kind == "h3-local" and h3_video.is_checkpoint(value.checkpoint)
+        if is_native_h3_img or is_native_h3_vid:
+            from . import presets
+
+            label = "MiniMax-H3-Image" if is_native_h3_img else "MiniMax-H3-Video"
+            requires_low_vram = presets.validate_native_h3_gpus(
+                [gpu_by_uuid[u] for u in value.gpu_uuids], label=label
+            )
+            if len(value.gpu_uuids) == 2:
+                record["low_vram"] = False
+            elif requires_low_vram:
+                record["low_vram"] = True
+        elif value.kind == "image-local" and len(value.gpu_uuids) != 1:
+            raise ValueError("Native Z-Image requires exactly one GPU")
         local_paths(record)
         from .fasth3 import is_service, supported
 
@@ -715,10 +717,21 @@ def _lifecycle(job: Job):
         output = state_root() / "jobs" / "creative-output" / record["id"]
         output.mkdir(parents=True, exist_ok=True)
         fast_options: list[str] = []
-        if is_h3_image:
-            argv = h3_image.build_argv(runtime, record, output, port, len(devices))
-        elif is_h3_video:
-            argv = h3_video.build_argv(runtime, record, output, port, len(devices))
+        if is_h3_image or is_h3_video:
+            from . import presets
+
+            force_low_vram = len(devices) == 4 and any(
+                (d.get("memory_total_mib") or 0) < presets.LOW_VRAM_AUTO_THRESHOLD_MIB
+                for d in devices
+            )
+            if is_h3_image:
+                argv = h3_image.build_argv(
+                    runtime, record, output, port, len(devices), force_low_vram=force_low_vram
+                )
+            else:
+                argv = h3_video.build_argv(
+                    runtime, record, output, port, len(devices), force_low_vram=force_low_vram
+                )
         elif record["kind"] == "image-local":
             argv = [
                 runtime["python_path"],

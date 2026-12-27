@@ -174,3 +174,90 @@ def test_h3_video_intent_accepts_text_only_and_multi_ref(client, tmp_path, monke
             height=480,
             num_frames=99,
         )
+
+
+def test_h3_video_supports_4x16gb_and_2x32gb_and_rejects_2x16gb(client, tmp_path, monkeypatch):
+    from onecat.creative import api as creative_api
+
+    rt = _make_native_runtime(tmp_path)
+    _install_video_components(tmp_path / "weights", reuse_image_te=True)
+    monkeypatch.setattr(
+        creative_api,
+        "scheduled",
+        lambda kind, payload: {"id": "job-vid", "kind": kind, "payload": payload},
+    )
+
+    # 1) 4 × V100 16GB: native video allowed with auto --low-vram; legacy 4×32GB stays disabled
+    gpus_4x16 = [
+        {"index": i, "uuid": f"GPU-16-{i}", "name": "Tesla V100-PCIE-16GB", "memory_total_mib": 16384, "processes": []}
+        for i in range(4)
+    ]
+    monkeypatch.setattr("onecat.gpu.snapshot", lambda: {"gpus": gpus_4x16})
+
+    cat_4x16 = {m["id"]: m for m in generations.catalog()}
+    assert cat_4x16[h3_video.INT8_MODEL_ID]["hardware_available"] is True
+    assert cat_4x16["h3-int8-20step"]["hardware_available"] is False
+
+    prep_4x16 = generations.prepare(
+        generations.Intent(
+            model=h3_video.INT8_MODEL_ID,
+            prompt="Ocean waves crashing at sunrise with stereo sound",
+            width=864,
+            height=480,
+            num_frames=73,
+            seed=42,
+        )
+    )
+    assert len(prep_4x16["selection"]["gpu_uuids"]) == 4
+    assert prep_4x16["selection"]["low_vram"] is True
+
+    # Load endpoint rejects 2 × 16GB, accepts 4 × 16GB with auto low_vram
+    bad_2x16 = client.post(
+        "/api/creative/h3-video/load",
+        json={"model": h3_video.INT8_MODEL_ID, "gpu_uuids": ["GPU-16-0", "GPU-16-1"], "low_vram": False},
+    )
+    assert bad_2x16.status_code == 400
+
+    ok_4x16 = client.post(
+        "/api/creative/h3-video/load",
+        json={"model": h3_video.INT8_MODEL_ID, "gpu_uuids": [], "low_vram": False},
+    )
+    assert ok_4x16.status_code == 200
+    svc_4x16 = ok_4x16.json()["service"]
+    assert svc_4x16["low_vram"] is True
+    assert "4卡低显存" in svc_4x16["name"]
+    argv_4x16 = h3_video.build_argv(rt, svc_4x16, tmp_path / "out", 18003, 4)
+    assert "--low-vram" in argv_4x16 and "--compact" not in argv_4x16
+    # Even if an old saved service had low_vram=False, force_low_vram enforces --low-vram
+    argv_forced = h3_video.build_argv(
+        rt, {**svc_4x16, "low_vram": False}, tmp_path / "out", 18003, 4, force_low_vram=True
+    )
+    assert "--low-vram" in argv_forced
+
+    # 2) 2 × V100 32GB: native video allowed in --compact mode
+    gpus_2x32 = [
+        {"index": i, "uuid": f"GPU-32-{i}", "name": "Tesla V100-SXM2-32GB", "memory_total_mib": 32768, "processes": []}
+        for i in range(2)
+    ]
+    monkeypatch.setattr("onecat.gpu.snapshot", lambda: {"gpus": gpus_2x32})
+
+    cat_2x32 = {m["id"]: m for m in generations.catalog()}
+    assert cat_2x32[h3_video.INT8_MODEL_ID]["hardware_available"] is True
+    assert cat_2x32["h3-int8-20step"]["hardware_available"] is False
+
+    ok_2x32 = client.post(
+        "/api/creative/h3-video/load",
+        json={"model": h3_video.INT8_MODEL_ID, "gpu_uuids": [], "low_vram": False},
+    )
+    assert ok_2x32.status_code == 200
+    svc_2x32 = ok_2x32.json()["service"]
+    assert svc_2x32["gpu_uuids"] == ["GPU-32-0", "GPU-32-1"]
+    assert svc_2x32["low_vram"] is False
+    assert "2卡紧凑" in svc_2x32["name"]
+    argv_2x32 = h3_video.build_argv(rt, svc_2x32, tmp_path / "out", 18003, 2)
+    assert "--compact" in argv_2x32 and "--low-vram" not in argv_2x32
+
+    # 3) 2 × V100 16GB: rejected
+    monkeypatch.setattr("onecat.gpu.snapshot", lambda: {"gpus": gpus_4x16[:2]})
+    assert {m["id"]: m for m in generations.catalog()}[h3_video.INT8_MODEL_ID]["hardware_available"] is False
+    assert client.get("/api/creative/h3-video/status").json()["hardware_available"] is False
