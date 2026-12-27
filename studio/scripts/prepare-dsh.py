@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-DSH_VERSION = "0.2.2-rc.5"
+DSH_VERSION = "0.3.0-rc.5"
 NODE_VERSION = "v24.23.0"
 NODE_SHA256 = "2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369"
 NODE_URLS = (
@@ -116,7 +116,7 @@ def main() -> None:
         if bun:
             cmd = [bun, "install", "--production", "--no-save"]
         elif npm:
-            cmd = [npm, "install", "--omit=dev", "--no-audit", "--no-fund", "--prefer-offline"]
+            cmd = [npm, "install", "--omit=dev", "--no-audit", "--no-fund"]
         else:
             raise SystemExit("bun or npm is required to install @deepseek-ai/dsh")
         env = {**os.environ}
@@ -161,6 +161,10 @@ def main() -> None:
         if TARGET.exists():
             shutil.rmtree(TARGET)
         shutil.move(str(stage), TARGET)
+    # Remove stale sibling versions so offline bundles never ship multiple copies of Node + dsh.
+    for sibling in TARGET.parent.iterdir():
+        if sibling != TARGET and sibling.is_dir() and not sibling.name.startswith("."):
+            shutil.rmtree(sibling, ignore_errors=True)
     print(TARGET)
 
 

@@ -14,7 +14,7 @@ from pathlib import Path
 from .. import db
 from ..config import state_root
 
-VERSION = "0.2.2-rc.5"
+VERSION = "0.3.0-rc.5"
 PROTOCOL = "acp-v1-stdio"
 SOURCE = "https://github.com/deepseek-ai/deepseek-harness"
 TOKEN_IDLE_S = 3600
