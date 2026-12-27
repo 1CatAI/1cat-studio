@@ -108,6 +108,13 @@ function shortVersion(raw?: string | null): string {
   return raw.split("-", 1)[0];
 }
 
+function localizeMirrorHost(host?: string | null, zh = true): string {
+  if (!host) return "";
+  if (host === "香港主节点") return zh ? "香港主节点" : "Hong Kong Primary";
+  if (host === "德国备节点") return zh ? "德国备节点" : "Germany Backup";
+  return host;
+}
+
 function formatEta(seconds?: number | null, zh = true): string {
   if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return "";
   if (seconds < 60) return zh ? `约 ${Math.ceil(seconds)} 秒` : `~${Math.ceil(seconds)}s`;
@@ -1103,7 +1110,7 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                     {release?.size
                       ? ` · ${bytes(release.size + (release.runtime_update?.needs_upgrade && release.runtime_update.size ? release.runtime_update.size : 0))}`
                       : ""}
-                    {release?.source_host ? ` · ${release.source_host}` : ""}
+                    {release?.source_host ? ` · ${localizeMirrorHost(release.source_host, isZh)}` : ""}
                   </p>
                 </div>
                 <span className="oc-ota-new-tag">{t("新版本", "New")}</span>
@@ -1242,7 +1249,7 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                         {status?.eta_seconds
                           ? ` · ${formatEta(status.eta_seconds, isZh)}`
                           : ""}
-                        {status?.source_host ? ` · ${status.source_host}` : ""}
+                        {status?.source_host ? ` · ${localizeMirrorHost(status.source_host, isZh)}` : ""}
                       </>
                     ) : status?.detail && (stage === "installing_runtime" || stage === "verifying") ? (
                       status.detail

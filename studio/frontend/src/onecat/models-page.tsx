@@ -119,6 +119,52 @@ export function newProfile(model: Model, runtimeId: string, isV2 = false): Profi
   };
 }
 
+function canonicalSpeculative(
+  raw: Record<string, unknown> | null | undefined,
+  includeDynamic: boolean,
+): string {
+  if (!raw || typeof raw !== "object") return "null";
+  const entries = Object.entries(raw)
+    .filter(([k, v]) => v !== undefined && v !== null && (includeDynamic || k !== "dynamic"))
+    .map(([k, v]): [string, unknown] => {
+      if (k === "method" && (v === "dflash" || v === "dflash2")) return [k, "dflash2"];
+      return [k, v];
+    })
+    .sort(([a], [b]) => a.localeCompare(b));
+  return entries.length ? JSON.stringify(Object.fromEntries(entries)) : "null";
+}
+
+function profileHasPendingChanges(
+  saved: Profile,
+  inst?: { profile?: Profile; launched_profile?: Profile },
+): boolean {
+  const baseline = inst?.launched_profile || inst?.profile;
+  if (!baseline) return false;
+  const usingRuntimeResolved = !inst?.launched_profile;
+  if (saved.max_model_len !== baseline.max_model_len) return true;
+  if (saved.tensor_parallel_size !== baseline.tensor_parallel_size) return true;
+  if ((saved.runtime_id || "") !== (baseline.runtime_id || "")) return true;
+  if (Boolean(saved.tool_calling) !== Boolean(baseline.tool_calling)) return true;
+  if (Boolean(saved.vision_enabled) !== Boolean(baseline.vision_enabled)) return true;
+  if ((saved.ple_offload || "auto") !== (baseline.ple_offload || "auto")) return true;
+  if (JSON.stringify(saved.gpu_uuids || []) !== JSON.stringify(baseline.gpu_uuids || [])) return true;
+  if (JSON.stringify(saved.extra_args || []) !== JSON.stringify(baseline.extra_args || [])) return true;
+  const savedDtype = (saved.dtype || "auto").toLowerCase();
+  const baseDtype = (baseline.dtype || "auto").toLowerCase();
+  if (savedDtype !== baseDtype && !(usingRuntimeResolved && savedDtype === "auto")) return true;
+  const savedKv = (saved.kv_cache_dtype || "auto").toLowerCase();
+  const baseKv = (baseline.kv_cache_dtype || "auto").toLowerCase();
+  if (savedKv !== baseKv && !(usingRuntimeResolved && savedKv === "auto")) return true;
+  const savedHasDynamic = !!(saved.speculative_config && "dynamic" in saved.speculative_config);
+  if (
+    canonicalSpeculative(saved.speculative_config, savedHasDynamic) !==
+    canonicalSpeculative(baseline.speculative_config, savedHasDynamic)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function AdvancedSettings({ needsGpu, children }: { needsGpu: boolean; children: ReactNode }) {
   const t = useText();
   const id = useId();
@@ -887,12 +933,12 @@ export function ProfileEditor({
                 <p className="oc-muted" style={{ margin: "6px 0 0", fontSize: 12 }}>
                   {!runtimes?.items.length || !p.runtime_id
                     ? t(
-                        "尚未安装推理运行环境，请先在「设置 → 运行环境」安装 1Cat-vLLM 后即可使用。",
-                        "No inference runtime is installed yet; install 1Cat-vLLM in Settings → Runtime first.",
+                        "尚未安装推理运行环境，请先在「设置 → 运行环境」安装 1CatRT 后即可使用。",
+                        "No inference runtime is installed yet; install 1CatRT in Settings → Runtime first.",
                       )
                     : t(
-                        "当前运行环境版本较旧，暂不支持 --ple-offload 切换；升级 1Cat-vLLM 至 1.6.1+ 后自动生效。",
-                        "The selected runtime does not support --ple-offload yet; upgrade 1Cat-vLLM to 1.6.1+ to apply.",
+                        "当前运行环境版本较旧，暂不支持 --ple-offload 切换；升级 1CatRT / 1Cat-vLLM 至 1.6.1+ 后自动生效。",
+                        "The selected runtime does not support --ple-offload yet; upgrade 1CatRT / 1Cat-vLLM to 1.6.1+ to apply.",
                       )}
                 </p>
               )}
@@ -1783,10 +1829,7 @@ export function ModelsPage() {
                   const liveList = engine?.instances?.length ? engine.instances : engine ? [engine] : [];
                   const matched = liveList.find((inst) => inst.profile_id === p.id);
                   return (
-                    matched?.profile &&
-                    ["max_model_len", "dtype", "kv_cache_dtype", "tensor_parallel_size", "gpu_uuids", "runtime_id", "ple_offload", "speculative_config", "tool_calling", "vision_enabled", "extra_args"].some(
-                      (key) => JSON.stringify(p[key as keyof Profile]) !== JSON.stringify(matched.profile?.[key as keyof Profile]),
-                    ) && (
+                    profileHasPendingChanges(p, matched) && (
                       <p className="oc-profile-change">
                         {t("重启模型后应用已保存的设置。", "Restart the model to apply the saved settings.")}
                       </p>

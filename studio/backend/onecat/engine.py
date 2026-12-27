@@ -2256,6 +2256,7 @@ def start(job: Job, profile_id: str):
             "api_key": key,
             "profile_id": profile_id,
             "profile": profile,
+            "launched_profile": dict(profile),
             "identity": prof_identity,
             "started_at": time.time(),
             "last_request_at": time.time(),

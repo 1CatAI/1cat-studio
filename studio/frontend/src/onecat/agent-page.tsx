@@ -2142,8 +2142,8 @@ export function AgentPage() {
             </Field>
             <p className="oc-agent-note">
               {t(
-                "DeepSeek Harness 默认使用完全权限并自动放行工具调用，自动接入当前 1Cat-vLLM 模型。权限更改在下一轮任务生效。",
-                "DeepSeek Harness defaults to full access with automatic tool approval and wires directly to the active 1Cat-vLLM model. Permission changes apply on the next turn.",
+                "DeepSeek Harness 默认使用完全权限并自动放行工具调用，自动接入当前本地推理模型。权限更改在下一轮任务生效。",
+                "DeepSeek Harness defaults to full access with automatic tool approval and wires directly to the active local model. Permission changes apply on the next turn.",
               )}
             </p>
             <Button onClick={() => setInfoPanel(null)}>{t("完成", "Done")}</Button>

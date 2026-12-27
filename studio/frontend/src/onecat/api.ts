@@ -643,6 +643,7 @@ export type EngineInstance = {
   phase_progress?: { done: number; total: number; percent: number } | null;
   profile_id?: string;
   profile?: Profile;
+  launched_profile?: Profile;
   model?: { name: string; repo_id?: string | null; source?: string | null } | null;
   port?: number;
   log_name?: string;
@@ -680,6 +681,7 @@ export type Engine = {
   lan_api_urls?: string[];
   profile_id?: string;
   profile?: Profile;
+  launched_profile?: Profile;
   port?: number;
   error?: string;
   crashed_at?: number;

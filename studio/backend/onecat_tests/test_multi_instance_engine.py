@@ -318,6 +318,36 @@ def test_vram_flash_next_nvfp4_layer_count_and_8gpu_dual_split():
     assert len(engine.overlapping_instances([g["uuid"] for g in gpus_8x32[:4]])) == 1
 
 
+def test_public_instance_view_preserves_launched_profile_for_diff():
+    """Runtime-resolved profile telemetry (e.g. dflash -> dflash2 + dynamic) must keep launched_profile visible."""
+    saved = {
+        "id": "p-qwen4",
+        "name": "Qwen4-35B-A3B",
+        "speculative_config": {"method": "dflash", "model": "/models/draft"},
+    }
+    resolved = {
+        **saved,
+        "speculative_config": {"method": "dflash2", "dynamic": True, "model": "/models/draft"},
+    }
+    raw = {
+        "instance_id": "inst-q4",
+        "state": "ready",
+        "pid": 1234,
+        "api_key": "secret-should-hide",
+        "profile_id": "p-qwen4",
+        "profile": resolved,
+        "launched_profile": saved,
+        "started_at": 100.0,
+        "ready_at": 120.0,
+    }
+    view = engine._public_instance_view(raw, None, {"completed", "failed", "cancelled"})
+    assert "api_key" not in view
+    assert view["profile"]["speculative_config"]["method"] == "dflash2"
+    assert view["launched_profile"]["speculative_config"]["method"] == "dflash"
+    assert "dynamic" not in view["launched_profile"]["speculative_config"]
+
+
+
 def test_agent_pasted_image_attachment_upload(client):
     """Pasting an image in Agent uploads to .onecat-attachments/ inside the project workspace."""
     created = client.post("/api/agent/projects", json={"name": "Paste Test"})

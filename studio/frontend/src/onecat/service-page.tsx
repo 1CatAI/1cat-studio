@@ -273,7 +273,7 @@ export function ServicePage() {
             </span>
             <span className="oc-spec-chip">
               {creativeService.checkpoint === "h3-video-int8"
-                ? "INT8 剪枝 · Turbo 8 步 · Sol-VAE"
+                ? t("INT8 剪枝 · Turbo 8 步 · Sol-VAE", "Pruned INT8 · Turbo 8-step · Sol-VAE")
                 : creativeService.checkpoint === "h3-image-nvfp4"
                   ? "NVFP4"
                   : "ConvRot INT8"}

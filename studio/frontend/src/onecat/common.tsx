@@ -34,19 +34,31 @@ export function useText() {
   const locale = useLocale();
   return (zh: string, en: string) => (locale === "zh-CN" ? zh : en);
 }
+export function localizeBilingual(text: string, t: ReturnType<typeof useText>): string {
+  const sep = text.indexOf(" / ");
+  if (sep <= 0) return text;
+  const zh = text.slice(0, sep).trim();
+  const en = text.slice(sep + 3).trim();
+  // Only split genuine "中文 / English" dual-language backend messages, never URLs or file paths.
+  if (!/[\u4e00-\u9fff]/.test(zh) || !/^[A-Za-z0-9(\[]/.test(en) || /^https?:\/\//.test(zh)) {
+    return text;
+  }
+  return t(zh, en);
+}
 export function ErrorNotice({ error }: { error?: string }) {
   const t = useText();
-  const detailed = !!error && (error.length > 220 || /Traceback|\n.*File "/.test(error));
+  const display = error ? localizeBilingual(error, t) : undefined;
+  const detailed = !!display && (display.length > 220 || /Traceback|\n.*File "/.test(display));
   const { enabled } = useInterfaceMotion();
-  return <AnimatePresence initial={false}>{error ? (
+  return <AnimatePresence initial={false}>{display ? (
     <motion.div key="error" role="alert" className="oc-error" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: enabled ? MOTION.state : 0 }}>
       <AlertCircle size={16} />
       {detailed ? <div>
-        <strong>{/out of memory|CUDA error: out of memory/i.test(error)
+        <strong>{/out of memory|CUDA error: out of memory/i.test(display)
           ? t("显存不足，请检查模型和上下文配置。", "Insufficient GPU memory. Check the model and context settings.")
           : t("操作未完成。", "The operation could not finish.")}</strong>
-        <details><summary>{t("查看错误详情", "Error details")}</summary><pre className="oc-log">{error}</pre></details>
-      </div> : error}
+        <details><summary>{t("查看错误详情", "Error details")}</summary><pre className="oc-log">{display}</pre></details>
+      </div> : display}
     </motion.div>
   ) : null}</AnimatePresence>;
 }
@@ -175,7 +187,7 @@ export function Field({
     <div className="oc-field">
       <div className="oc-field-label">
         <Label id={id + "-label"} htmlFor={id}>{label}</Label>
-        {hint && <TooltipIconButton type="button" tooltip={hint} aria-label={label + " · ?"}><Info size={14} /></TooltipIconButton>}
+        {hint && <TooltipIconButton type="button" data-field-hint="true" tooltip={hint} aria-label={label + " · ?"}><Info size={14} /></TooltipIconButton>}
       </div>
       {Children.map(children, bind)}
     </div>
@@ -349,7 +361,22 @@ export function Modal({
       <DialogContent
         className={"oc-dialog" + (footer ? " oc-dialog-fixed" : "")}
         {...(description ? {} : { "aria-describedby": undefined })}
-        onOpenAutoFocus={() => { origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
+        onOpenAutoFocus={(event) => {
+          origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          const dialog = event.currentTarget as HTMLElement | null;
+          if (!dialog) return;
+          // Prefer focusing the first enabled form control rather than a Field's (i) hint
+          // button, which would immediately pop open a tooltip over the dialog title and eat Escape.
+          const preferred = dialog.querySelector<HTMLElement>(
+            'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled]), [contenteditable="true"]',
+          ) || dialog.querySelector<HTMLElement>(
+            'button:not([disabled]):not([data-field-hint]):not([data-slot="dialog-close"])',
+          );
+          if (preferred) {
+            event.preventDefault();
+            preferred.focus({ preventScroll: true });
+          }
+        }}
         onCloseAutoFocus={(event) => {
         const target = returnFocusRef?.current || origin.current;
         if (target?.isConnected && !target.matches(":disabled")) {

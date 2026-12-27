@@ -97,6 +97,8 @@
   border: 1px solid var(--border);
   border-radius: 18px;
   background: var(--popover);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
   color: var(--popover-foreground);
   box-shadow: 0 12px 32px -10px #0004, 0 2px 6px #0001;
   transform-origin: var(--radix-popover-content-transform-origin);

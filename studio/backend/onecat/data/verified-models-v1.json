@@ -14280,7 +14280,7 @@
         "基础推理 / Base inference",
         "DFlash2",
         "MTP",
-        "N-gram 卸载",
+        "N-gram 卸载 / N-gram Offload",
         "多模态 / Vision"
       ],
       "note": "千问四 35B-A3B NVFP4 稀疏混合注意力 MoE（30层 GDN + 10层 QSA + 19.1 GB FP8 N-gram PLE），支持 DFlash2-7 / 原生 MTP4 双投机加速与 N-gram 内存/硬盘卸载，4×V100 16GB/32GB 均流畅运行。"
@@ -14303,7 +14303,7 @@
         "基础推理 / Base inference",
         "DFlash2",
         "MTP",
-        "N-gram 卸载",
+        "N-gram 卸载 / N-gram Offload",
         "多模态 / Vision"
       ],
       "note": "通义千问官方 Qwen4-35B-A3B FP8 稀疏混合注意力 MoE（19.1 GB FP8 N-gram PLE 驻内存/硬盘不占显存），支持 DFlash2-7 与原生 MTP4 双投机加速。"

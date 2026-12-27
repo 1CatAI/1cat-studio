@@ -5,7 +5,7 @@
   --foreground: #111114;
   --card: #ffffff;
   --card-foreground: #111114;
-  --popover: rgb(255 255 255 / 0.84);
+  --popover: rgb(255 255 255 / 0.96);
   --popover-foreground: #111114;
   --primary: #ff5b2e;
   --primary-foreground: #ffffff;
@@ -65,7 +65,7 @@
   --foreground: #f5f5f7;
   --card: #151519;
   --card-foreground: #f5f5f7;
-  --popover: rgb(26 26 31 / 0.82);
+  --popover: rgb(24 24 29 / 0.96);
   --popover-foreground: #f5f5f7;
   --primary: #ff6b42;
   --primary-foreground: #ffffff;

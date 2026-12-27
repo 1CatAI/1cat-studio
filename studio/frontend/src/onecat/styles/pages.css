@@ -2342,6 +2342,8 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   display: flex;
   flex-direction: column;
   position: relative;
+  container-type: inline-size;
+  container-name: agent-main;
 }
 .oc-agent-toolbar {
   display: flex;
@@ -2578,6 +2580,8 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   border: 0; background: transparent; color: var(--muted-foreground);
   font-size: 12px; padding: 6px; border-radius: 10px;
 }
+.oc-agent-permission { flex: 0 0 auto; white-space: nowrap; }
+.oc-agent-permission span { white-space: nowrap; }
 .oc-agent-model { justify-content: flex-end; flex: 0 1 auto; margin-left: auto; min-width: 50px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oc-agent-model span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oc-agent-model svg, .oc-agent-permission svg { flex-shrink: 0; }
@@ -2586,7 +2590,7 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 .oc-agent-stats:hover { background: var(--secondary); color: var(--foreground); }
 .oc-agent-stats span { white-space: nowrap; }
 .oc-agent-stat-row { display: contents; }
-.oc-agent-commands { position: absolute; bottom: calc(100% + 8px); left: 0; right: 0; max-height: min(300px, 40dvh); overflow-y: auto; overscroll-behavior: contain; z-index: 20; background: var(--popover); border: 1px solid var(--border); box-shadow: var(--oc-shadow-float); border-radius: 16px; padding: 6px; }
+.oc-agent-commands { position: absolute; bottom: calc(100% + 8px); left: 0; right: 0; max-height: min(300px, 40dvh); overflow-y: auto; overscroll-behavior: contain; z-index: 20; background: var(--popover); backdrop-filter: blur(20px) saturate(160%); -webkit-backdrop-filter: blur(20px) saturate(160%); border: 1px solid var(--border); box-shadow: var(--oc-shadow-float); border-radius: 16px; padding: 6px; }
 .oc-agent-commands button, .oc-agent-command-help button { display: flex; align-items: baseline; gap: 12px; width: 100%; padding: 9px 12px; border-radius: 10px; font-size: 13px; text-align: left; }
 .oc-agent-commands button[aria-selected="true"], .oc-agent-commands button:hover, .oc-agent-command-help button:hover { background: var(--secondary); }
 .oc-agent-commands strong, .oc-agent-command-help code { min-width: 105px; }
@@ -2989,7 +2993,19 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 .oc-agent-subagents { display: grid; gap: 0.6rem; margin-top: 0.7rem; list-style: none; padding-left: 0.6rem; border-left: 1px solid var(--border); }
 .oc-agent-subagents > li { font-size: 0.85rem; overflow-wrap: anywhere; }
 .oc-agent-subagents p { margin: 0.3rem 0; white-space: pre-wrap; }
-.oc-agent-toolbar-actions { flex-wrap: wrap; }
+.oc-agent-toolbar-actions { flex-wrap: nowrap; flex-shrink: 0; }
+@container agent-main (max-width: 680px) {
+  .oc-agent-toolbar { padding: 10px 14px; gap: 8px; }
+  .oc-agent-engine-badge { padding: 0.28rem 0.56rem; font-size: 0.74rem; }
+  .oc-agent-engine-badge small { display: none; }
+  .oc-agent-model .oc-model-publisher-tag { display: none; }
+}
+@container agent-main (max-width: 480px) {
+  .oc-agent-bottom { padding: 10px 14px 12px; }
+  .oc-agent-compose-actions { gap: 4px; }
+  .oc-agent-compose-actions .oc-agent-model { display: none; }
+  .oc-agent-compose-actions > button:last-child { margin-left: auto; }
+}
 .oc-agent-subagents small { color: var(--muted-foreground); }
 .oc-concurrency-presets { display: grid; gap: 0.4rem; align-content: start; }
 
