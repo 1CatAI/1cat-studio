@@ -165,6 +165,32 @@ def model_state(model: str | None = None, instance_id: str | None = None):
     return state
 
 
+def _format_attachment_prompt(
+    prompt: str, attachments: list[str] | None
+) -> tuple[str, list[str], str]:
+    """Keep user-facing text clean while injecting workspace image paths only into the model prompt."""
+    clean_attachments: list[str] = []
+    for raw in attachments or []:
+        rel = str(raw or "").strip()
+        if not rel:
+            continue
+        # Validate relative workspace path via projects.parts (rejects traversal/absolute paths).
+        normalized = "/".join(projects.parts(rel))
+        if normalized not in clean_attachments:
+            clean_attachments.append(normalized)
+    display_prompt = prompt.strip()
+    if not clean_attachments:
+        return display_prompt, [], prompt
+    base = display_prompt or "请查看并分析已粘贴的图片。"
+    listing = "\n".join(f"- {path}" for path in clean_attachments)
+    model_prompt = (
+        f"{base}\n\n"
+        "Attached image files saved in workspace (use read_image to inspect them):\n"
+        f"{listing}"
+    )
+    return display_prompt, clean_attachments, model_prompt
+
+
 @model_switch.admission()
 def start(
     project_id,
@@ -181,6 +207,7 @@ def start(
     thinking_effort=None,
     model=None,
     instance_id=None,
+    attachments=None,
 ):
     if operation not in {"turn", "review", "compact", "skills"}:
         raise ValueError("Unsupported Agent operation")
@@ -214,6 +241,7 @@ def start(
             "(SELECT 1 FROM json_each(records.data,'$.request_ids') WHERE value=?) LIMIT 1",
             (project_id, request_id),
         ).fetchone()
+    display_prompt, clean_attachments, model_prompt = _format_attachment_prompt(prompt, attachments)
     signature_parts = [task_id, prompt, operation, permission, mode, thinking, source_thread]
     # Keep retries accepted before the strength control was introduced compatible.
     if thinking_effort is not None:
@@ -221,6 +249,8 @@ def start(
     # Preserve pre-dual-engine idempotency signatures for legacy requests.
     if engine != "codex" or collaboration != "single":
         signature_parts += [engine, collaboration]
+    if clean_attachments:
+        signature_parts.append(clean_attachments)
     signature = hashlib.sha256(
         json.dumps(
             signature_parts,
@@ -277,7 +307,7 @@ def start(
         record = {
             "id": ("desktop-" if desktop.private_id(project_id) else "") + db.uid(),
             "project_id": project_id,
-            "title": prompt[:80],
+            "title": (display_prompt or "图片任务")[:80],
             "created_at": now,
             "items": [],
             "request_ids": [],
@@ -381,17 +411,18 @@ def start(
         else "workspace-write"
     )
     record["request_ids"].append(request_id)
-    record["items"].append(
-        {
-            "id": db.uid(),
-            "type": "userMessage" if operation == "turn" else "commandMessage",
-            "text": prompt,
-        }
-    )
+    user_item: dict = {
+        "id": db.uid(),
+        "type": "userMessage" if operation == "turn" else "commandMessage",
+        "text": display_prompt if clean_attachments else prompt,
+    }
+    if clean_attachments:
+        user_item["attachments"] = clean_attachments
+    record["items"].append(user_item)
     if operation == "turn":
         record["turn_count"] = record.get("turn_count", 0) + 1
     db.put("agent_tasks", record["id"], record)
-    run = selected.create_run(record, project, prompt)
+    run = selected.create_run(record, project, model_prompt)
     runs[record["id"]] = run
     worker = asyncio.create_task(run.execute())
     workers[record["id"]] = worker
@@ -399,9 +430,10 @@ def start(
     return get(record["id"])
 
 
-async def steer(task_id, prompt, request_id, turn_id):
+async def steer(task_id, prompt, request_id, turn_id, attachments=None):
     from .._vendor.omp_rpc.client import RpcCommandError
 
+    display_prompt, clean_attachments, model_prompt = _format_attachment_prompt(prompt, attachments)
     run = runs.get(task_id)
     if not run:
         raise HTTPException(
@@ -440,12 +472,12 @@ async def steer(task_id, prompt, request_id, turn_id):
                     "请等待本轮任务结束或先停止后再发送新指令 / Wait for this turn to finish or stop it before sending new instructions"
                 )
             elif isinstance(run, PiRun):
-                await asyncio.to_thread(run.client.steer, prompt)
+                await asyncio.to_thread(run.client.steer, model_prompt)
             else:
                 await run.rpc(
                     "turn/steer",
                     {"threadId": record["thread_id"], "expectedTurnId": turn_id,
-                     "input": [{"type": "text", "text": prompt}]},
+                     "input": [{"type": "text", "text": model_prompt}]},
                 )
         except (ValueError, RpcCommandError) as error:
             # An explicit rejection is safe to retry; a lost RPC response is not.
@@ -459,7 +491,14 @@ async def steer(task_id, prompt, request_id, turn_id):
                 409,
                 "补充要求接收结果未知，请检查进展后再操作 / Delivery is unconfirmed; check task progress before resending",
             ) from error
-        item = {"id": db.uid(), "type": "userMessage", "text": prompt, "steered": True}
+        item: dict = {
+            "id": db.uid(),
+            "type": "userMessage",
+            "text": display_prompt if clean_attachments else prompt,
+            "steered": True,
+        }
+        if clean_attachments:
+            item["attachments"] = clean_attachments
         record["items"].append(item)
         entries[request_id]["state"] = "accepted"
         run.emit({"type": "item", "item": item})

@@ -7,7 +7,7 @@ export type Subagent = {
   progress?: { lastIntent?: string; currentTool?: string; recentOutput?: string[]; requests?: number; durationMs?: number };
 };
 export type AgentItem = {
-  id: string; type: string; text?: string; status?: string; command?: string; finished?: boolean;
+  id: string; type: string; text?: string; attachments?: string[]; status?: string; command?: string; finished?: boolean;
   tool_name?: string; started_at?: number; duration_ms?: number;
   aggregatedOutput?: string; exitCode?: number | null; summary?: string[]; review?: string;
   changes?: { path: string; diff?: string; kind?: { type?: string } }[];

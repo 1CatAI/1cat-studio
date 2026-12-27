@@ -362,3 +362,33 @@ def test_agent_pasted_image_attachment_upload(client):
     assert upload.json()["path"] == ".onecat-attachments/paste-1.png"
     assert upload.json()["bytes"] == len(png_bytes)
 
+    raw = client.get(f"/api/agent/projects/{pid}/file/raw?path=.onecat-attachments/paste-1.png")
+    assert raw.status_code == 200
+    assert raw.headers["content-type"] == "image/png"
+    assert raw.headers["x-content-type-options"] == "nosniff"
+    assert raw.content == png_bytes
+
+    # SVG must never be served inline as image/svg+xml
+    svg_upload = client.post(
+        f"/api/agent/projects/{pid}/files?path=.onecat-attachments/test.svg",
+        files={"file": ("test.svg", b"<svg></svg>", "image/svg+xml")},
+    )
+    assert svg_upload.status_code == 200
+    svg_raw = client.get(f"/api/agent/projects/{pid}/file/raw?path=.onecat-attachments/test.svg")
+    assert svg_raw.status_code == 200
+    assert svg_raw.headers["content-type"] == "application/octet-stream"
+
+    # Prompt formatting keeps user display text clean while instructing model to read_image
+    from onecat.agent.tasks import _format_attachment_prompt
+
+    display, clean_att, model_prompt = _format_attachment_prompt(
+        "报错了啊", [".onecat-attachments/paste-1.png"]
+    )
+    assert display == "报错了啊"
+    assert clean_att == [".onecat-attachments/paste-1.png"]
+    assert "read_image" not in display
+    assert "read_image" in model_prompt
+    assert ".onecat-attachments/paste-1.png" in model_prompt
+    with pytest.raises(ValueError):
+        _format_attachment_prompt("bad", ["../escape.png"])
+
