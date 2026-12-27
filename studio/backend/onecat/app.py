@@ -96,7 +96,7 @@ def boot_restore_allowed():
     return os.environ.get("ONECAT_BOOT_MODEL_RESTORE", "1" if automatic_gpu_actions() else "0") == "1"
 
 
-def restore_model_on_boot():
+def restore_model_on_boot(previous: dict | None = None):
     if not boot_restore_allowed():
         return
     try:
@@ -105,7 +105,8 @@ def restore_model_on_boot():
         return
     if db.get("engine", "boot_restore", {}).get("boot_id") == boot:
         return
-    previous = engine.private_state()
+    if previous is None:
+        previous = engine.private_state()
     profile = previous.get("profile_id")
     was_loaded = previous.get("state") == "ready" or (
         previous.get("state") in {"failed", "unavailable"} and previous.get("ready_at")
@@ -122,6 +123,9 @@ def restore_model_on_boot():
 
 async def lifecycle_monitor():
     log = logging.getLogger("onecat.lifecycle_monitor")
+    # Reconciliation (or an early status poll) can mark the previous boot's PID
+    # as stopped. Preserve its readiness before yielding, but check live state later.
+    boot_state = engine.private_state()
     await asyncio.sleep(2)
     while updates.activating():
         await asyncio.sleep(2)
@@ -152,7 +156,8 @@ async def lifecycle_monitor():
         await _run_startup_step("gpu_control.reconcile_saved", reconcile_saved)
     elif os.environ.get("ONECAT_STUDIO_ATTACH_PORT"):
         await _run_startup_step("adopt.reconcile", reconcile)
-    await _run_startup_step("restore_model_on_boot", restore_model_on_boot)
+    await _run_startup_step("restore_model_on_boot", lambda: restore_model_on_boot(boot_state))
+    del boot_state
 
     auto_restart_timestamps: dict[str, list[float]] = {}
     last_handled_crash_at: dict[str, float] = {}

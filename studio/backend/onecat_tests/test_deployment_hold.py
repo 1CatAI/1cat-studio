@@ -79,3 +79,38 @@ def test_restore_once_per_boot(monkeypatch, prior, enabled, expected):
     app.restore_model_on_boot()
     app.restore_model_on_boot()
     assert queued == expected
+
+
+def test_boot_restore_survives_stale_pid_reconciliation(monkeypatch):
+    from pathlib import Path
+    from unittest.mock import AsyncMock
+
+    from onecat import portable_gpu
+
+    monkeypatch.setenv("ONECAT_AUTO_GPU_ACTIONS", "1")
+    monkeypatch.setenv("ONECAT_BOOT_MODEL_RESTORE", "1")
+    monkeypatch.delenv("ONECAT_STUDIO_ATTACH_PORT", raising=False)
+    read_text = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda p, *a, **kw:
+                        "new-boot" if p.name == "boot_id" else read_text(p, *a, **kw))
+    db.put("settings", "main", {"restore_model_on_boot": True})
+    db.put("profiles", "last", {"id": "last"})
+    previous = {"state": "ready", "profile_id": "last", "instance_id": "old",
+                "pid": 123, "process_created": 10, "ready_at": 20}
+    db.put("engine", "active", previous)
+    db.put("engine_instances", "old", previous)
+    monkeypatch.setattr(app.engine, "same_process", lambda *_: False)
+    monkeypatch.setattr(app.engine, "diagnose_unexpected_exit", lambda _: ("gone", {}))
+    monkeypatch.setattr(portable_gpu, "rebind", lambda: None)
+    monkeypatch.setattr(gpu_control, "reconcile_saved", lambda: None)
+    monkeypatch.setattr(catalog, "backfill_default_profiles", lambda: None)
+    monkeypatch.setattr(runtimes, "auto_register_native_v2_if_absent", lambda: None)
+    queued = []
+    monkeypatch.setattr(app, "scheduled_job", lambda kind, payload: queued.append((kind, payload)))
+
+    # Skip the startup delay and exit at the first periodic tick.
+    monkeypatch.setattr(app.asyncio, "sleep", AsyncMock(side_effect=[None, asyncio.CancelledError]))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(app.lifecycle_monitor())
+    assert app.engine.private_state()["state"] == "stopped"
+    assert queued == [("start_model", {"profile_id": "last"})]
