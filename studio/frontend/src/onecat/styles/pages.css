@@ -2476,6 +2476,18 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   height: auto;
   object-fit: contain;
 }
+.oc-agent-user-img-missing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--background) 70%, transparent);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.2;
+}
 .oc-agent-user-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

@@ -2387,6 +2387,38 @@ function ToolKindIcon({ kind }: { kind: ReturnType<typeof classifyTool>["kind"] 
   }
 }
 
+function AgentUserImage({
+  src,
+  alt,
+  onPreview,
+}: {
+  src: string;
+  alt: string;
+  onPreview: (src: string, alt: string) => void;
+}) {
+  const t = useText();
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <span className="oc-agent-user-img-missing" title={alt}>
+        <ImagePlus size={13} />
+        <span>{alt}</span>
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="oc-agent-user-img-btn"
+      onClick={() => onPreview(src, alt)}
+      title={t("点击查看大图", "Click to view full image")}
+      aria-label={alt}
+    >
+      <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />
+    </button>
+  );
+}
+
 const Activity = memo(function Activity({
   item,
   projectId,
@@ -2520,16 +2552,12 @@ const Activity = memo(function Activity({
               const src = `/api/agent/projects/${projectId}/file/raw?path=${encodeURIComponent(relPath)}`;
               const alt = formatAttachmentName(relPath, t);
               return (
-                <button
-                  type="button"
+                <AgentUserImage
                   key={relPath}
-                  className="oc-agent-user-img-btn"
-                  onClick={() => onImagePreview(src, alt)}
-                  title={t("点击查看大图", "Click to view full image")}
-                  aria-label={alt}
-                >
-                  <img src={src} alt={alt} loading="lazy" />
-                </button>
+                  src={src}
+                  alt={alt}
+                  onPreview={onImagePreview}
+                />
               );
             })}
           </div>

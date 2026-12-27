@@ -368,6 +368,16 @@ def test_agent_pasted_image_attachment_upload(client):
     assert raw.headers["x-content-type-options"] == "nosniff"
     assert raw.content == png_bytes
 
+    # Even if workspace .onecat-attachments/ is later cleared by the user or agent,
+    # the durable mirror still serves historical chat thumbnails cleanly.
+    from onecat.agent import projects as agent_projects
+
+    ws_file = agent_projects.root(pid) / ".onecat-attachments/paste-1.png"
+    ws_file.unlink()
+    raw_after_clean = client.get(f"/api/agent/projects/{pid}/file/raw?path=.onecat-attachments/paste-1.png")
+    assert raw_after_clean.status_code == 200
+    assert raw_after_clean.content == png_bytes
+
     # SVG must never be served inline as image/svg+xml
     svg_upload = client.post(
         f"/api/agent/projects/{pid}/files?path=.onecat-attachments/test.svg",

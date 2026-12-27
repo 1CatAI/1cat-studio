@@ -13,7 +13,7 @@ import time
 from contextlib import suppress
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
 from pydantic import Field
 from starlette.responses import StreamingResponse
 
@@ -297,6 +297,7 @@ def delete_project(project_id: str):
     # Never delete an externally mounted server directory; only remove Studio-managed workspaces.
     if not project.get("path"):
         shutil.rmtree(state_root() / "agent/projects" / project_id, ignore_errors=True)
+    shutil.rmtree(state_root() / "agent/attachments" / project_id, ignore_errors=True)
     for record in db.all_records("agent_tasks"):
         if record["project_id"] == project_id:
             shutil.rmtree(state_root() / "agent/tasks" / record["id"], ignore_errors=True)
@@ -324,7 +325,17 @@ def read_file(project_id: str, path: str):
 
 @router.get("/projects/{project_id}/file/raw")
 def read_file_raw(project_id: str, path: str):
-    content = projects.read(project_id, path)
+    try:
+        content = projects.read(project_id, path)
+    except HTTPException as exc:
+        parts = projects.parts(path)
+        if exc.status_code != 404 or len(parts) != 2 or parts[0] != ".onecat-attachments":
+            raise
+        cached = (state_root() / "agent/attachments" / project_id / parts[1]).resolve()
+        cache_root = (state_root() / "agent/attachments" / project_id).resolve()
+        if cache_root not in cached.parents or not cached.is_file():
+            raise
+        content = cached.read_bytes()
     mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
     # Serve raster images inline for pasted attachment previews; never render SVG inline.
     if not mime.startswith("image/") or mime == "image/svg+xml":
@@ -343,7 +354,7 @@ def read_file_raw(project_id: str, path: str):
 async def upload_file(project_id: str, file: UploadFile, path: str | None = None):
     tasks.require_idle(project_id)
     name = path or file.filename or "upload"
-    projects.parts(name)
+    parts = projects.parts(name)
     tasks.uploading.add(project_id)
     try:
         data = await file.read(projects.MAX_FILE + 1)
@@ -355,6 +366,11 @@ async def upload_file(project_id: str, file: UploadFile, path: str | None = None
         except asyncio.CancelledError:
             await write
             raise
+        # Keep a durable copy of pasted images so chat history thumbnails survive workspace cleanup.
+        if len(parts) == 2 and parts[0] == ".onecat-attachments" and len(data) <= projects.MAX_FILE:
+            cache_dir = state_root() / "agent/attachments" / project_id
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            (cache_dir / parts[1]).write_bytes(data)
         return {"path": name, "bytes": len(data)}
     finally:
         tasks.uploading.discard(project_id)
