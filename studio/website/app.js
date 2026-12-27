@@ -1,44 +1,53 @@
 (() => {
   const FALLBACK_RELEASE = {
-    version: "1.0.2-8cc5336a12",
-    deb_version: "1.0.2+1797843643.8cc5336a12",
-    display_name: "1Cat Studio 1.0.2",
-    headline: "修复 Qwen3.8-Flash-Next / 27B 旧预设参数校验冲突 · 自动迁移历史配置 · 配套 1CatRT 2.0.1",
-    url: "/releases/onecat-studio_1.0.2+1797843643.8cc5336a12_amd64.deb",
-    mirrors: ["http://156.226.174.161:8089/onecat/studio/onecat-studio_1.0.2+1797843643.8cc5336a12_amd64.deb"],
-    sha256: "9041e9bd53ac384836c04f8966bf8c8c3bc37abb8b030c1549be32d76ad2bf04",
-    size: 163670454,
-    release_date: "2026-12-21T09:05:00Z",
+    version: "1.1.0-d73454db83",
+    deb_version: "1.1.0+1798361187.d73454db83",
+    display_name: "1Cat Studio 1.1.0",
+    headline: "全面适配 1CatRT 2.1.0 · 原生 MiniMax-H3 图/视频 · NVLink 实时光纤看板 · 内置 DSH 0.3.0-rc.5",
+    url: "/releases/onecat-studio_1.1.0+1798361187.d73454db83_amd64.deb",
+    mirrors: ["http://156.226.174.161:8089/onecat/studio/onecat-studio_1.1.0+1798361187.d73454db83_amd64.deb"],
+    sha256: "dd71de1c02befc214642fbc375bb0185c831eb61ab4e95b72993eab4d0bbce66",
+    size: 163388244,
+    release_date: "2026-12-27T08:50:00Z",
     runtime: {
-      name: "1CatRT 2.0.1",
-      version: "2.0.1",
-      notes: "1CatRT 2.0.1 纯 Rust + SM70 原生推理引擎（通过香港/德国双源一键安装，含完整版与精简版）"
+      name: "1CatRT 2.1.0",
+      version: "2.1.0",
+      notes: "1CatRT 2.1.0 Studio 专版纯 Rust + SM70 原生推理引擎（集成原生 H3 图/视频与 /v1/nvlink 遥测，通过香港/德国双源一键安装，含完整版与精简版）"
     },
     highlights: [
       {
-        category: "1CatRT V2 原生引擎",
-        title: "全面升级 1CatRT 2.0.0 纯 Rust 推理引擎 · 启动提速 · 支持显存休眠",
+        category: "1CatRT 2.1.0 深度适配",
+        title: "原生兼容 1CatRT 2.1.0 引擎新能力 · Host KV 三态与 Mini-PD 预填通道",
         items: [
-          "原生兼容 1CatRT 2.0.0（纯 Rust + SM70 AOT 原生算子），告别繁琐 Python / PyTorch 依赖，与既有 1Cat-vLLM V1 环境无缝并存、按模型一键切换",
-          "支持 .1cw 持久化分片自动预打包与字节级实时进度展示，首次打包后二次冷启动秒级就绪",
-          "开放 FP16 / INT8 / FP8 / TQ4-NC 4-bit KV Cache、主机内存 HiCache 卸载、MTP / DSpark7 投机解码与显存一键休眠 / 秒级唤醒"
+          "支持 Host KV 卸载三态配置（自动 / 手动容量 / 关闭）并解锁 DeepSeek-V4.1 Host KV，结合 onecat plan --json 实时估算真实主机 KV 显存占用",
+          "开放 Mini-PD Prefill 通道（--prefill-lane / --compact-prefill-lane）、QSA 稀疏索引、外挂 --mmproj、L3 NVMe 卸载与 --force-include-usage 透传，并兼容多架构 lib1cat_sm*.so 与 /ready 503 stalled 探测",
+          "配套国内双源 1CatRT 2.1.0 Studio 专版（含完整版与精简版），集成原生文生图 / 视频生成与 /v1/nvlink 硬件遥测接口"
         ]
       },
       {
-        category: "旗舰模型与多协议 API",
-        title: "新增旗舰模型库 · Anthropic / OpenAI / Responses 三协议 API 网关",
+        category: "原生多模态创作与模型库",
+        title: "接入 MiniMax-H3 原生图/视频引擎 · 统一顶栏模型切换与渐进式灯箱",
         items: [
-          "模型库原生内置 NemoChonk-Nano-95B-A7B-Preview（256K + MTP-3）与 Muse-Glimmer-1.5-30B-NVFP4（含 4×V100 32GB 双卡并行 / 双开预设）",
-          "内建 OpenAI Chat Completions、Anthropic Messages 与 OpenAI Responses 三协议兼容层，Claude Code / Codex CLI / Cursor 开箱即用，支持实时吞吐与工具调用遥测"
+          "创作中心接入原生 1CatRT MiniMax-H3-Image（INT8 / NVFP4 双精度常驻加载，支持多比例/多分辨率直出）与 MiniMax-H3-Video（Ref2VA INT8），并将创作与对话模型统一纳入顶栏快速切换",
+          "全面启用 Muse-Glimmer-1.5-30B-NVFP4 多模态视觉输入，新增 RedHatAI/Qwen3.8-27B-NVFP4 模型预设与 MiniMax / Meta 官方图标，并新增创作画廊渐进式高清灯箱"
         ]
       },
       {
-        category: "运维与稳定性全面增强",
-        title: "模型与缓存统一磁盘管理 · 浏览器内远程 GPU 授权 · 下载熔断与稳定性修复",
+        category: "Agent 与测速体验升级",
+        title: "内置升级 DeepSeek Harness 0.3.0-rc.5 · 修复工具调用测速与图片气泡展示",
         items: [
-          "设置页新增「存储与磁盘」面板：自动扫描本机全部可用挂载盘，一键统一切换模型与 .1cw 打包缓存目录（如外接大容量 NVMe 盘）",
-          "无桌面远程服务器支持在浏览器内弹窗一次性输入 sudo 密码完成 GPU 功耗控制授权（全程内存管道传递，不落盘、不记日志）",
-          "修复运行环境下载卡死、取消无响应与慢速镜像不自动切换问题（64 KB 分块 + 25s 停滞熔断自动切换香港/德国备用源 + SIGKILL 强杀兜底），并修复 V2 长时打包误报停滞与多项 UI/配置边界 Bug"
+          "随 Studio 打包同步升级内置 DeepSeek Harness 至 0.3.0-rc.5 并自动清理旧版本依赖",
+          "修复 1CatRT 2.1.0 增量工具调用流导致生成速度时有时无及底栏/顶栏跳变的问题，优先采纳服务端精确 usage.timings 与 onecat_* 指标，锁定速度胶囊宽度消除抖动",
+          "Agent 粘贴图片改为气泡内直接渲染圆角缩略图与点击大图灯箱，支持防清理持久化镜像，并将 read_image 工具卡片优化为「查看图片」"
+        ]
+      },
+      {
+        category: "硬件可观测性与运维稳定性",
+        title: "全新 NVLink 实时光纤看板 · 内嵌一键 SSH 远程排查 · 稳定性与能耗优化",
+        items: [
+          "性能与能效页新增 NVLink 实时光纤拓扑与示波器看板，融合 1CatRT /v1/nvlink 真实集合通信流量统计（PCIe 卡自动显示不可用）",
+          "设置页内嵌一键临时 SSH 远程排查（唯一日期+随机节点名防冲突），将 .1cw 本地预打包缓存迁至「模型 → 已下载」并支持自动清理，弹窗居中对齐工作区",
+          "消除空闲期 NVML / SQLite 轮询风暴，合入重启后自动恢复上次模型修复（PR #41），并内置静默零 PII 崩溃与安装失败诊断上报"
         ]
       }
     ]
@@ -70,8 +79,8 @@
       url: "1cat-studio.local:8888/models",
       imgLight: "/assets/model-config.png",
       title: "按架构与真实权重自动解锁推测解码",
-      desc: "统一管理 48 款实测验证模型（43 款主模型 + 5 款草稿）与多卡张量并行，原生适配 1CatRT 2.0.0、DFlash2 / MTP / DSpark 加速及 32K–256K 上下文配置。",
-      badge: "1CatRT 2.0 · NVFP4 / MXFP4"
+      desc: "统一管理 49 款实测验证模型（44 款主模型 + 5 款草稿）与多卡张量并行，原生适配 1CatRT 2.1.0、DFlash2 / MTP / DSpark 加速及 32K–256K 上下文配置。",
+      badge: "1CatRT 2.1 · NVFP4 / MXFP4"
     },
     {
       id: "gpu",
@@ -173,7 +182,7 @@
   };
 
   let activeRelease = FALLBACK_RELEASE;
-  let activeDebFilename = "onecat-studio_1.0.2+1797843643.8cc5336a12_amd64.deb";
+  let activeDebFilename = "onecat-studio_1.1.0+1798361187.d73454db83_amd64.deb";
   let activeDebHref = "/releases/" + activeDebFilename;
   let activeShowcase = SHOWCASE_ITEMS[0];
   let showcaseDark = true;
@@ -202,7 +211,7 @@
   }
 
   function shortVersion(ver) {
-    if (!ver) return "v1.0.2";
+    if (!ver) return "v1.1.0";
     const core = String(ver).split("-")[0].split("+")[0];
     return core.startsWith("v") ? core : "v" + core;
   }
@@ -719,7 +728,7 @@
     }
 
     if (clRuntime && activeRelease.runtime) {
-      clRuntime.innerHTML = `<div><strong>推荐运行时：${escapeHtml(activeRelease.runtime.name || "1CatRT 2.0.0")}</strong> · ${escapeHtml(activeRelease.runtime.notes || "")}</div><span class="tag green">在线 OTA 零中断升级</span>`;
+      clRuntime.innerHTML = `<div><strong>推荐运行时：${escapeHtml(activeRelease.runtime.name || "1CatRT 2.1.0")}</strong> · ${escapeHtml(activeRelease.runtime.notes || "")}</div><span class="tag green">在线 OTA 零中断升级</span>`;
     }
 
     renderTerminal();
