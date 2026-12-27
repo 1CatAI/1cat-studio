@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 from onecat import db, engine, power_modes, proxy, telemetry
-from onecat.request_metrics import TokenTiming, isolated_metrics
+from onecat.request_metrics import TokenTiming, isolated_metrics, usage_timings
 
 
 def token_event(ids):
@@ -265,3 +265,51 @@ def test_cancel_during_metric_probe_releases_request(monkeypatch):
         await asyncio.gather(*tasks, return_exceptions=True)
 
     asyncio.run(run())
+
+
+def test_token_timing_ignores_synthetic_tool_call_frames_and_uses_usage_timings():
+    timing = TokenTiming(10.0)
+    timing.observe(token_event([1, 2]), 10.4)
+    timing.observe(
+        {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{"}}]},
+                    "token_ids": None,
+                }
+            ]
+        },
+        10.5,
+    )
+    timing.observe(token_event([3, 4, 5, 6]), 10.6)
+    live = timing.live(10.6)
+    assert live["output_tokens"] == 6
+    assert live["decode_tokens_s"] == pytest.approx(20.0)
+    assert live["reason"] is None
+
+    usage_with_timings = {
+        "prompt_tokens": 665,
+        "completion_tokens": 235,
+        "prompt_tokens_details": {"cached_tokens": 600},
+        "timings": {
+            "queue_s": 0.0005,
+            "prefill_s": 0.13,
+            "decode_s": 0.78,
+            "ttft_s": 0.131,
+        },
+    }
+    extracted = usage_timings(usage_with_timings)
+    assert extracted["decode_source"] == "engine_usage_timings"
+    assert extracted["decode_tokens_s"] == pytest.approx(234 / 0.78)
+    assert extracted["prefill_tokens_s"] == pytest.approx(65 / 0.13)
+    assert extracted["ttft_s"] == pytest.approx(0.131)
+    assert extracted["queue_s"] == pytest.approx(0.0005)
+
+    # Even if local stream had a single batch or token count mismatch,
+    # exact server-side `usage.timings` from 1CatRT 2.1.0 is authoritative.
+    single_batch = TokenTiming(0.0)
+    single_batch.observe(token_event([1, 2, 3]), 0.1)
+    summary = single_batch.summary(usage_with_timings)
+    assert summary["decode_source"] == "engine_usage_timings"
+    assert summary["decode_tokens_s"] == pytest.approx(234 / 0.78)

@@ -1925,6 +1925,7 @@ export function AgentPage() {
                 task={task}
                 activeToolStartedAt={activeToolStartedAt}
                 liveDecodeRate={currentAggregate?.decode_tokens_s}
+                activeRequests={currentAggregate?.active_requests}
                 onDetails={() => setInfoPanel("status")}
               />
             </div>
@@ -2199,7 +2200,16 @@ export function AgentPage() {
               <dt>{t("速度来源", "Speed source")}</dt>
               <dd>{t("本机 token 流观测", "Local token stream observation")}</dd>
             </dl>
-            {task && <AgentStats task={task} activeToolStartedAt={activeToolStartedAt} onDetails={() => {}} details />}
+            {task && (
+              <AgentStats
+                task={task}
+                activeToolStartedAt={activeToolStartedAt}
+                liveDecodeRate={currentAggregate?.decode_tokens_s}
+                activeRequests={currentAggregate?.active_requests}
+                onDetails={() => {}}
+                details
+              />
+            )}
             <p className="oc-agent-note">
               {t(
                 "LLM 耗时包括等待和生成。工具耗时来自执行记录。TTFT 是成功请求的平均首 token 等待时间。生成速率按首批后的 token 到达时间计算，缺测显示 —。用量按任务累计，上下文预算已扣除预留空间。",

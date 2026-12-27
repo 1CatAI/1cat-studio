@@ -2,8 +2,7 @@
 import asyncio
 
 import pytest
-
-from onecat.decode_metrics import DecodeAggregator
+from onecat.decode_metrics import DecodeAggregator, EngineMetricsRateTracker
 
 
 def event(ids):
@@ -18,7 +17,7 @@ def test_first_batch_buckets_scope_idle_decay_and_restart():
         aggregate.observe(bucket, event([3, 4, 5, 6]), now=0.5)
     result = aggregate.snapshot(2, now=0.6)
     assert result["decode_tokens_s"] == 8
-    assert result["buckets"] == {"total": 8, "pi": 2, "codex": 2, "chat": 2, "api": 2}
+    assert result["buckets"] == {"total": 8, "dsh": 0, "pi": 2, "codex": 2, "chat": 2, "api": 2}
     assert aggregate.snapshot(2, "pi", now=0.6)["decode_tokens_s"] == 2
     assert result["decode_tokens"] == 16
     assert result["observed_tokens"] == 24
@@ -145,3 +144,74 @@ async def test_finishing_a_queued_request_wakes_its_capacity_waiter():
     assert waiter.cancelled()
     assert aggregate.snapshot(2, now=.3)["active_requests"] == 1
     assert aggregate.snapshot(2, now=.3)["waiting_requests"] == 0
+
+
+def test_synthetic_tool_call_frames_without_token_ids_do_not_poison_decode():
+    aggregate = DecodeAggregator()
+    aggregate.begin("dsh-1", source="agent", bucket="dsh", task_id="task-1", capacity=4, now=0.0)
+    aggregate.observe("dsh-1", event([10, 11]), now=0.2)
+    aggregate.observe("dsh-1", event([12, 13, 14, 15]), now=0.5)
+    # 1CatRT 2.1.0 incremental typewriter tool-call parser emits structural frames
+    # with `token_ids: None` (and no content/reasoning text).
+    aggregate.observe(
+        "dsh-1",
+        {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{"}}]},
+                    "token_ids": None,
+                }
+            ]
+        },
+        now=0.6,
+    )
+    aggregate.observe(
+        "dsh-1",
+        {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"tool_calls": [{"index": 0, "function": {"arguments": '"cmd":"ls"}'}}]},
+                    "token_ids": [16, 17],
+                }
+            ]
+        },
+        now=0.7,
+    )
+    mid = aggregate.snapshot(2, "task-1", now=0.8)
+    assert mid["quality"] == "complete"
+    assert mid["decode_tokens"] == 6
+    assert mid["decode_tokens_s"] == pytest.approx(3.0)
+    aggregate.finish("dsh-1", usage={"completion_tokens": 8}, now=0.9)
+    done = aggregate.snapshot(2, "task-1", now=1.0)
+    assert done["quality"] == "complete"
+    assert done["decode_tokens_s"] == pytest.approx(3.0)
+
+
+def test_engine_metrics_rate_tracker_parses_1catrt_210_and_vllm_metrics():
+    onecat_payload = """
+# HELP onecat_generation_tokens_total Total generation tokens
+onecat_generation_tokens_total 12500
+onecat_decode_tokens_per_second 285.4
+onecat_requests_running 2
+onecat_requests_waiting 1
+vllm:num_requests_running 2
+vllm:num_requests_waiting 1
+"""
+    parsed = EngineMetricsRateTracker._parse_prometheus_metrics(onecat_payload)
+    assert parsed["gen_total"] == pytest.approx(12500.0)
+    assert parsed["gauge_tps"] == pytest.approx(285.4)
+    assert parsed["running"] == 2
+    assert parsed["waiting"] == 1
+
+    legacy_vllm = """
+vllm:generation_tokens_total{model_name="demo"} 4096
+vllm:num_requests_running{model_name="demo"} 1
+vllm:num_requests_waiting{model_name="demo"} 0
+"""
+    parsed_vllm = EngineMetricsRateTracker._parse_prometheus_metrics(legacy_vllm)
+    assert parsed_vllm["gen_total"] == pytest.approx(4096.0)
+    assert parsed_vllm["gauge_tps"] is None
+    assert parsed_vllm["running"] == 1
+    assert parsed_vllm["waiting"] == 0

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
+import { useEffect, useState } from "react";
 import { Popover } from "radix-ui";
 import { motion } from "motion/react";
 import { useQuery, type DecodeAggregate, type Engine } from "./api";
@@ -6,6 +7,7 @@ import { format, useText } from "./common";
 import { SPRING, SpringNumber, useInterfaceMotion } from "./motion";
 
 const DECODE_RATE_FORMAT = { minimumFractionDigits: 1, maximumFractionDigits: 1 } as const;
+const RATE_HOLD_MS = 3500;
 
 export function DecodeStatus() {
   const t = useText();
@@ -17,12 +19,31 @@ export function DecodeStatus() {
   const data = error || !engineReady ? undefined : aggregate;
   const activeCount = data?.active_requests ?? 0;
   const rate = data?.decode_tokens_s ?? null;
-  const live = activeCount > 0 || (rate != null && rate > 0);
+  const [heldRate, setHeldRate] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!engineReady || (activeCount === 0 && (rate == null || rate <= 0))) {
+      setHeldRate(null);
+      return;
+    }
+    if (rate != null && rate > 0) {
+      setHeldRate(rate);
+      return;
+    }
+    // While requests are still active, hold the last measured speed briefly across
+    // prefill / tool-call transitions instead of flashing to "生成中" on every gap.
+    const timer = window.setTimeout(() => setHeldRate(null), RATE_HOLD_MS);
+    return () => window.clearTimeout(timer);
+  }, [engineReady, activeCount, rate]);
+
+  const displayRate =
+    rate != null && rate > 0 ? rate : activeCount > 0 && heldRate != null ? heldRate : rate;
+  const live = activeCount > 0 || (displayRate != null && displayRate > 0);
   // Tighten polling to 1s only while requests are actively generating;
   // shared query store coalesces this with the base subscription.
   useQuery<DecodeAggregate>(live ? aggregatePath : null, 1000);
   const label = t("实时聚合 Decode", "Live aggregate Decode");
-  const hasRate = rate != null && rate > 0;
+  const hasRate = displayRate != null && displayRate > 0;
   const buckets = [
     ["dsh", "DeepSeek Harness"],
     ["chat", t("聊天", "Chat")],
@@ -52,14 +73,14 @@ export function DecodeStatus() {
           <span className="oc-fluid-value">
             {live && !hasRate ? (
               t("生成中", "Streaming")
-            ) : rate != null ? (
+            ) : displayRate != null ? (
               <SpringNumber
-                value={Number(rate.toFixed(1))}
+                value={Number(displayRate.toFixed(1))}
                 format={DECODE_RATE_FORMAT}
                 suffix=" tok/s"
               />
             ) : (
-              `${format(rate, 1)} tok/s`
+              `${format(displayRate, 1)} tok/s`
             )}
           </span>
           {activeCount > 0 && (
@@ -86,9 +107,9 @@ export function DecodeStatus() {
             <div>
               <dt>{t("总速率", "Total")}</dt>
               <dd>
-                {rate != null ? (
+                {displayRate != null ? (
                   <SpringNumber
-                    value={Number(rate.toFixed(1))}
+                    value={Number(displayRate.toFixed(1))}
                     format={DECODE_RATE_FORMAT}
                     suffix=" tok/s"
                   />
@@ -108,7 +129,7 @@ export function DecodeStatus() {
             {data?.active_requests ?? "—"} {t("运行", "running")} ·{" "}
             {data?.waiting_requests ?? "—"} {t("排队", "queued")}
           </p>
-          {(error || data?.decode_tokens_s == null) && (
+          {(error || displayRate == null) && (
             <small className="oc-muted">
               {error
                 ? t("暂时无法获取实时数据", "Live data is temporarily unavailable")

@@ -1868,22 +1868,56 @@ def create_app() -> FastAPI:
         from .decode_metrics import aggregator, engine_rate_tracker
 
         snap = aggregator.snapshot(window_s, agent_task_id)
-        if agent_task_id is None and (not snap.get("decode_tokens_s")):
-            state = engine.private_state()
-            if state.get("state") == "ready" and state.get("port"):
-                fallback = engine_rate_tracker.sample(int(state["port"]), state.get("api_key"), window_s)
-                if fallback and (fallback["decode_tokens_s"] > 0 or fallback["active_requests"] > 0):
-                    rate = fallback["decode_tokens_s"]
-                    snap["active_requests"] = max(int(snap.get("active_requests") or 0), fallback["active_requests"])
-                    snap["waiting_requests"] = max(int(snap.get("waiting_requests") or 0), fallback["waiting_requests"])
-                    if rate > 0:
-                        snap["decode_tokens_s"] = rate
-                        snap["buckets"]["total"] = rate
-                        if not snap["buckets"].get("api"):
-                            snap["buckets"]["api"] = rate
-                        snap["source"] = "engine_metrics"
-                        snap["quality"] = "complete"
-                        snap["reason"] = None
+        needs_fallback = snap.get("decode_tokens_s") is None or (
+            snap.get("decode_tokens_s", 0) <= 0
+            and (agent_task_id is None or (snap.get("active_requests") or 0) > 0)
+        )
+        if needs_fallback:
+            ready_insts = [
+                inst
+                for inst in (engine.list_instances() or [engine.private_state()])
+                if inst and inst.get("state") == "ready" and inst.get("port")
+            ]
+            seen_ports: set[int] = set()
+            total_rate = 0.0
+            total_running = 0
+            total_waiting = 0
+            for inst in ready_insts:
+                port = int(inst["port"])
+                if port in seen_ports:
+                    continue
+                seen_ports.add(port)
+                fb = engine_rate_tracker.sample(port, inst.get("api_key"), window_s)
+                if fb:
+                    total_rate += float(fb.get("decode_tokens_s") or 0.0)
+                    total_running += int(fb.get("active_requests") or 0)
+                    total_waiting += int(fb.get("waiting_requests") or 0)
+            # For task-scoped views, only adopt engine-wide metrics when this task accounts for
+            # the active engine load (avoid attributing unrelated traffic to a single task).
+            can_apply = agent_task_id is None or (
+                (snap.get("active_requests") or 0) > 0
+                and total_running <= int(snap.get("active_requests") or 0)
+            )
+            if can_apply and (total_rate > 0 or total_running > 0):
+                if agent_task_id is None:
+                    snap["active_requests"] = max(int(snap.get("active_requests") or 0), total_running)
+                    snap["waiting_requests"] = max(int(snap.get("waiting_requests") or 0), total_waiting)
+                if total_rate > 0:
+                    snap["decode_tokens_s"] = total_rate
+                    snap["buckets"]["total"] = total_rate
+                    if agent_task_id is None and not snap["buckets"].get("api"):
+                        active_buckets = [
+                            k
+                            for k, d in (snap.get("bucket_details") or {}).items()
+                            if (d.get("active_requests") or 0) > 0
+                        ]
+                        if len(active_buckets) == 1:
+                            snap["buckets"][active_buckets[0]] = total_rate
+                        else:
+                            snap["buckets"]["api"] = total_rate
+                    snap["source"] = "engine_metrics"
+                    snap["quality"] = "complete"
+                    snap["reason"] = None
         return snap
 
     @admin.get("/requests/usage")

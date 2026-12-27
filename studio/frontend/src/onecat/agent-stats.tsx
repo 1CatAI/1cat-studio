@@ -20,18 +20,21 @@ export const AgentStats = memo(function AgentStats({
   details = false,
   activeToolStartedAt,
   liveDecodeRate,
+  activeRequests,
 }: {
   task: AgentTask;
   onDetails: () => void;
   details?: boolean;
   activeToolStartedAt?: number | null;
   liveDecodeRate?: number | null;
+  activeRequests?: number | null;
 }) {
   const t = useText();
   const m = task.metrics;
   const live = task.live_metrics;
   const isRunning = activeAgent(task.state);
   const [nowSec, setNowSec] = useState(() => Date.now() / 1000);
+  const [lastRateState, setLastRateState] = useState<{ taskId: string; rate: number } | null>(null);
 
   useEffect(() => {
     if (!activeToolStartedAt) return;
@@ -45,11 +48,44 @@ export const AgentStats = memo(function AgentStats({
   const totalToolCalls = (m?.tool_calls ?? 0) + (activeToolStartedAt ? 1 : 0);
 
   const stopped = ["cancelled", "failed", "interrupted"].includes(task.state);
-  const rate = stopped
-    ? null
-    : live?.decode_tokens_s ??
-      (isRunning ? liveDecodeRate ?? null : null) ??
-      (m && m.decode_s > 0 ? m.decode_tokens / m.decode_s : null);
+  const cumulativeRate =
+    m && m.decode_s > 0 && m.decode_tokens > 0 ? m.decode_tokens / m.decode_s : null;
+  const activeCount = activeRequests ?? 0;
+  const liveStreamRate =
+    live?.decode_tokens_s != null && live.decode_tokens_s > 0 ? live.decode_tokens_s : null;
+  const aggregateRate =
+    liveDecodeRate != null && liveDecodeRate > 0 ? liveDecodeRate : null;
+
+  let measuredRate: number | null = null;
+  if (!stopped) {
+    if (isRunning && activeCount > 1 && aggregateRate != null && aggregateRate > (liveStreamRate ?? 0)) {
+      measuredRate = aggregateRate;
+    } else if (liveStreamRate != null) {
+      measuredRate = liveStreamRate;
+    } else if (isRunning && activeCount > 0 && aggregateRate != null) {
+      measuredRate = aggregateRate;
+    } else {
+      measuredRate = cumulativeRate;
+    }
+  }
+
+  useEffect(() => {
+    if (stopped) {
+      setLastRateState(null);
+      return;
+    }
+    if (measuredRate != null && measuredRate > 0) {
+      setLastRateState((prev) =>
+        prev && prev.taskId === task.id && prev.rate === measuredRate
+          ? prev
+          : { taskId: task.id, rate: measuredRate },
+      );
+    }
+  }, [stopped, task.id, measuredRate]);
+
+  const heldTaskRate =
+    !stopped && isRunning && lastRateState?.taskId === task.id ? lastRateState.rate : null;
+  const rate = measuredRate ?? heldTaskRate;
 
   const ttft =
     live?.ttft_s ?? (m && m.ttft_count > 0 ? m.ttft_s / m.ttft_count : null);

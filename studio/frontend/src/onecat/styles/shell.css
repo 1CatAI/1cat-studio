@@ -693,6 +693,13 @@ textarea {
   from { transform: scaleY(0.32); }
   to { transform: scaleY(1); }
 }
+.oc-fluid-value {
+  display: inline-block;
+  min-width: 72px;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 .oc-fluid-badge {
   padding: 1px 6px;
   border-radius: 999px;

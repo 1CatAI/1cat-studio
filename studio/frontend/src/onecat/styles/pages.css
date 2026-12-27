@@ -5692,6 +5692,11 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   font-size: 10.5px;
   color: var(--muted-foreground);
 }
+.oc-agent-hud-chip.is-speed {
+  min-width: 96px;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
 .oc-agent-hud-chip.is-speed svg {
   color: var(--oc-success, #10b981);
 }
