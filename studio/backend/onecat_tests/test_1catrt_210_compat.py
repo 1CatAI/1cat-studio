@@ -361,3 +361,41 @@ def test_catalog_capabilities_210_flags_gguf_mmproj_and_muse_vision(tmp_path: Pa
     caps_muse = catalog.capabilities(str(muse_dir), rt21["id"])
     assert caps_muse["vision"] is True
     assert caps_muse["max_images"] == 4
+
+
+def test_creative_runtime_ordering_prefers_default_and_newest():
+    from onecat.creative.api import _ordered_creative_runtimes
+
+    db.put(
+        "runtimes",
+        "aaa-older-201",
+        {
+            "id": "aaa-older-201",
+            "name": "1CatRT 2.0.1",
+            "kind": "native_v2",
+            "validated": True,
+            "capabilities": {"engine_version": "2.0.1", "h3_image_serve": True},
+        },
+    )
+    db.put(
+        "runtimes",
+        "zzz-newer-210",
+        {
+            "id": "zzz-newer-210",
+            "name": "1CatRT 2.1.0",
+            "kind": "native_v2",
+            "validated": True,
+            "capabilities": {"engine_version": "2.1.0", "h3_image_serve": True},
+        },
+    )
+    ordered = _ordered_creative_runtimes(lambda r: (r.get("capabilities") or {}).get("h3_image_serve"))
+    assert [r["id"] for r in ordered] == ["zzz-newer-210", "aaa-older-201"]
+
+    settings = db.settings()
+    settings["default_runtime_id"] = "aaa-older-201"
+    db.put("settings", "main", settings)
+    ordered_default = _ordered_creative_runtimes(
+        lambda r: (r.get("capabilities") or {}).get("h3_image_serve")
+    )
+    assert ordered_default[0]["id"] == "aaa-older-201"
+

@@ -120,6 +120,28 @@ def _native_video_models_info(installed: dict[str, dict]) -> list[dict]:
     return models_out
 
 
+def _ordered_creative_runtimes(predicate) -> list[dict]:
+    """Order compatible creative runtimes: default_runtime_id first, then newest version."""
+    from packaging.version import InvalidVersion, Version
+
+    default_id = str((db.settings() or {}).get("default_runtime_id") or "")
+
+    def _sort_key(rt: dict) -> tuple[int, Version, str]:
+        caps = rt.get("capabilities") or {}
+        raw_ver = str(caps.get("engine_version") or caps.get("distribution_version") or "0").strip()
+        try:
+            ver = Version(raw_ver.split("-", 1)[0])
+        except InvalidVersion:
+            ver = Version("0")
+        return (1 if rt.get("id") == default_id else 0, ver, str(rt.get("id") or ""))
+
+    return sorted(
+        (r for r in db.all_records("runtimes") if predicate(r)),
+        key=_sort_key,
+        reverse=True,
+    )
+
+
 @router.get("/h3-image/status")
 def h3_image_status():
     installed = {c["id"]: c for c in components.listed()}
@@ -145,8 +167,7 @@ def h3_image_status():
             "name": r.get("name", r["id"]),
             "version": (r.get("capabilities") or {}).get("engine_version") or "",
         }
-        for r in db.all_records("runtimes")
-        if h3_image.supported(r)
+        for r in _ordered_creative_runtimes(h3_image.supported)
     ]
     h3_services = [
         services.public(s)
@@ -202,8 +223,7 @@ def h3_image_status():
             "name": r.get("name", r["id"]),
             "version": (r.get("capabilities") or {}).get("engine_version") or "",
         }
-        for r in db.all_records("runtimes")
-        if h3_video.supported(r)
+        for r in _ordered_creative_runtimes(h3_video.supported)
     ]
     h3_video_services = [
         services.public(s)
@@ -282,7 +302,7 @@ def h3_image_load(payload: H3ImageLoadRequest):
             f"请先下载模型权重组件（缺少 {len(missing)} 项）/ Download required weights first: "
             + ", ".join(missing),
         )
-    runtimes_ok = [r for r in db.all_records("runtimes") if h3_image.supported(r)]
+    runtimes_ok = _ordered_creative_runtimes(h3_image.supported)
     runtime = (
         next((r for r in runtimes_ok if r["id"] == payload.runtime_id), None)
         if payload.runtime_id
@@ -412,7 +432,7 @@ def h3_video_load(payload: H3VideoLoadRequest):
             f"请先下载视频模型权重组件（缺少 {len(missing)} 项）/ Download required video weights first: "
             + ", ".join(missing),
         )
-    runtimes_ok = [r for r in db.all_records("runtimes") if h3_video.supported(r)]
+    runtimes_ok = _ordered_creative_runtimes(h3_video.supported)
     runtime = (
         next((r for r in runtimes_ok if r["id"] == payload.runtime_id), None)
         if payload.runtime_id
