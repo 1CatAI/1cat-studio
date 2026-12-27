@@ -130,9 +130,13 @@ def log_progress(text: str, previous: dict | None = None) -> dict:
     return {"phase": phase, "detail": detail, "phase_progress": progress}
 
 
-def healthy(data: dict, client=None) -> bool:
+_LAST_HEALTH_REASON: dict[str, str | None] = {}
+
+
+def probe_health(data: dict, client=None) -> tuple[bool, str | None]:
+    """Check runtime readiness; returns `(is_healthy, diagnostic_reason)`."""
     if not data.get("port") or not data.get("profile", {}).get("served_model_name"):
-        return False
+        return False, None
     owned = client is None
     client = client or httpx.Client(timeout=4, trust_env=False)
     base = f"http://127.0.0.1:{int(data['port'])}"
@@ -140,19 +144,42 @@ def healthy(data: dict, client=None) -> bool:
     try:
         ready = client.get(base + "/ready", headers=headers)
         if not ready.is_success:
+            if ready.status_code == 503:
+                try:
+                    payload = ready.json()
+                    if isinstance(payload, dict) and payload.get("status") == "stalled":
+                        return False, "stalled"
+                except ValueError:
+                    pass
             health = client.get(base + "/health", headers=headers)
             if not health.is_success:
-                return False
+                if health.status_code == 503:
+                    try:
+                        payload = health.json()
+                        if isinstance(payload, dict) and payload.get("status") == "stalled":
+                            return False, "stalled"
+                    except ValueError:
+                        pass
+                return False, None
         response = client.get(base + "/v1/models", headers=headers)
-        return response.is_success and any(
+        ok = response.is_success and any(
             m.get("id") == data["profile"]["served_model_name"]
             for m in response.json().get("data", [])
         )
+        return ok, None
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
-        return False
+        return False, None
     finally:
         if owned:
             client.close()
+
+
+def healthy(data: dict, client=None) -> bool:
+    ok, reason = probe_health(data, client=client)
+    iid = str(data.get("instance_id") or data.get("launch_id") or data.get("job_id") or "")
+    if iid:
+        _LAST_HEALTH_REASON[iid] = reason
+    return ok
 
 
 def patch_instance(data: dict, patch: dict) -> dict | None:
@@ -233,6 +260,9 @@ def _reconcile_one(data: dict) -> bool:
             except Exception:
                 pass
         return True
+    iid_key = str(data.get("instance_id") or data.get("launch_id") or data.get("job_id") or "")
+    if iid_key:
+        _LAST_HEALTH_REASON.pop(iid_key, None)
     if healthy(data):
         now = time.time()
         job_needs_settle = bool(
@@ -295,12 +325,23 @@ def _reconcile_one(data: dict) -> bool:
             if data.get("state") == "ready" and engine.active_requests(model=alias) > 0
             else 3
         )
+        health_reason = _LAST_HEALTH_REASON.get(iid_key) if iid_key else None
+        stalled_patch = (
+            {
+                "error": (
+                    "推理引擎协调器停滞（status=stalled），请查看引擎日志或重启模型 / "
+                    "Inference engine coordinator stalled (status=stalled); inspect logs or restart"
+                )
+            }
+            if health_reason == "stalled"
+            else {}
+        )
         patch_instance(
             data,
             {
                 "health_failures": failures,
                 **(
-                    {"state": "unavailable", "phase": "checking_service"}
+                    {"state": "unavailable", "phase": "checking_service", **stalled_patch}
                     if failures >= threshold
                     else {}
                 ),

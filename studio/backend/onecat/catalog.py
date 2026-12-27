@@ -1251,6 +1251,8 @@ def _native_v2_family_hint(path: str | Path) -> str:
                 return "gemma4"
             if "qwen4" in mt or "qwen4" in archs:
                 return "qwen4_moe"
+            if "glm_loop" in mt or "glmloop" in archs or "glm_loop" in archs:
+                return "glm_loop"
         except (OSError, ValueError):
             pass
     return "generic"
@@ -1486,7 +1488,9 @@ def capabilities(path, runtime_id, catalog_id: str | None = None):
         else 0
     )
     has_ple_ngram = ple_bytes > 0
-    host_ram_total_gb, host_ram_avail_gb = _host_ram_gb() if has_ple_ngram else (0.0, 0.0)
+    host_ram_total_gb, host_ram_avail_gb = (
+        _host_ram_gb() if (has_ple_ngram or is_v2) else (0.0, 0.0)
+    )
     ple_offload_supported = (
         False
         if is_v2
@@ -1500,6 +1504,18 @@ def capabilities(path, runtime_id, catalog_id: str | None = None):
     v2_extra = {}
     if is_v2:
         family_hint = _native_v2_family_hint(path) if has_path else "generic"
+        serve_flags = set((runtime.get("capabilities") or {}).get("serve_flags") or [])
+        is_v2_1_plus = bool({"--prefill-lane", "--qsa-index", "--l3-nvme-gb"} & serve_flags)
+        detected_mmproj: list[str] = []
+        if target_path and target_path.is_file() and "--mmproj" in serve_flags:
+            try:
+                detected_mmproj = [
+                    str(p.resolve())
+                    for p in sorted(target_path.parent.glob("*mmproj*.gguf"))
+                    if p.is_file()
+                ][:8]
+            except OSError:
+                detected_mmproj = []
         v2_extra = {
             "native_v2": True,
             "kv_codecs": (
@@ -1507,9 +1523,17 @@ def capabilities(path, runtime_id, catalog_id: str | None = None):
                 if family_hint == "deepseek_v41"
                 else ["fp16", "int8", "fp8_e4m3", "tq4_nc", "nvfp4"]
             ),
-            "supports_hicache": family_hint != "deepseek_v41",
-            "supports_compact_prefill_lane": "--compact-prefill-lane"
-            in ((runtime.get("capabilities") or {}).get("serve_flags") or []),
+            "supports_hicache": is_v2_1_plus or family_hint != "deepseek_v41",
+            "supports_hicache_auto": is_v2_1_plus,
+            "supports_compact_prefill_lane": "--compact-prefill-lane" in serve_flags,
+            "supports_prefill_lane_opt_in": "--prefill-lane" in serve_flags,
+            "supports_qsa_index": (
+                "--qsa-index" in serve_flags and family_hint == "qwen4_moe"
+            ),
+            "supports_mmproj": (
+                "--mmproj" in serve_flags and bool(target_path and target_path.is_file())
+            ),
+            "detected_mmproj_files": detected_mmproj,
         }
     return {
         **details,
@@ -1535,6 +1559,7 @@ def _model_capabilities(path, runtime_id, runtime, catalog_id: str | None = None
         muse = muse_pack_metadata(target)
         if muse:
             draft = muse.get("has_dflash2") is True
+            has_vision = bool(muse.get("has_vision") or muse.get("vision"))
             return {
                 "verified": True,
                 "runtime_compatible": is_v2,
@@ -1543,9 +1568,13 @@ def _model_capabilities(path, runtime_id, runtime, catalog_id: str | None = None
                     if is_v2
                     else "需要运行环境 / Requires runtime: 1CatRT (onecat)"
                 ),
-                "vision": False,
-                "max_images": 0,
-                "vision_reason": "当前 Muse 推理包仅支持文本 / Text-only Muse runtime",
+                "vision": has_vision,
+                "max_images": 4 if has_vision else 0,
+                "vision_reason": (
+                    ""
+                    if has_vision
+                    else "当前 Muse 推理包未包含视觉编码器 / This Muse pack does not include vision weights"
+                ),
                 "tool_parser": "muse_glimmer",
                 "tool_reason": "",
                 "accelerators": ["dflash", "dflash2"] if draft else [],
@@ -1634,7 +1663,11 @@ def _model_capabilities(path, runtime_id, runtime, catalog_id: str | None = None
         runtime_mismatch_reason = ""
         if target.is_file():
             inferred_parser = "auto"
-            inferred_vision, inferred_max_images = False, 0
+            serve_flags = set((runtime.get("capabilities") or {}).get("serve_flags") or [])
+            has_mmproj = "--mmproj" in serve_flags and any(
+                p.is_file() for p in target.parent.glob("*mmproj*.gguf")
+            )
+            inferred_vision, inferred_max_images = (True, 4) if has_mmproj else (False, 0)
             local_accels: list[str] = ["dflash", "dflash2"]
             local_mtp: list[int] = []
         else:

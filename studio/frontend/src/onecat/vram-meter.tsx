@@ -45,6 +45,23 @@ export type VramEstimate = {
   spec_source: string;
   advice_zh: string;
   advice_en: string;
+  v2_gpu_kv_capacity_tokens?: number | null;
+  v2_host_kv?: {
+    mode?: string;
+    total_host_ram_bytes?: number;
+    active_host_bytes_per_rank?: number;
+    prefix_hicache_bytes_per_rank?: number;
+    total_capacity_tokens?: number;
+    l1_hot_capacity_tokens?: number;
+    kv_replica_group_size?: number;
+  } | null;
+  v2_prefix_state?: {
+    kind?: string;
+    l1_gpu_slots?: number;
+    l2_host_slots?: number;
+    l2_host_bytes_per_rank?: number;
+    l2_auto_enabled?: boolean;
+  } | null;
 };
 
 function clampPct(value: number): number {
@@ -329,6 +346,34 @@ export function VramMeter({
             <b>{safeEst.offloaded_weights_gb!.toFixed(1)}G</b>
           </span>
         )}
+        {safeEst.v2_host_kv?.mode === "unified_active_sparse" &&
+          (safeEst.v2_host_kv.l1_hot_capacity_tokens ?? 0) > 0 && (
+            <span>
+              {t("GPU 热区", "GPU L1")}{" "}
+              <b>
+                {safeEst.v2_host_kv.l1_hot_capacity_tokens! >= 1_000_000
+                  ? `${(safeEst.v2_host_kv.l1_hot_capacity_tokens! / 1_000_000).toFixed(1)}M`
+                  : `${Math.round(safeEst.v2_host_kv.l1_hot_capacity_tokens! / 1024)}K`}
+              </b>
+              {" · "}
+              {t("Host KV 扩容", "Host KV")}{" "}
+              <b>
+                {safeEst.v2_host_kv.total_host_ram_bytes
+                  ? `${(safeEst.v2_host_kv.total_host_ram_bytes / 1024 ** 3).toFixed(0)}G`
+                  : "ON"}
+              </b>
+            </span>
+          )}
+        {safeEst.v2_prefix_state &&
+          (safeEst.v2_prefix_state.l2_host_slots ?? 0) > 0 && (
+            <span>
+              {t("L2 状态池", "L2 State")}{" "}
+              <b>
+                L1 {safeEst.v2_prefix_state.l1_gpu_slots ?? 0} / L2{" "}
+                {safeEst.v2_prefix_state.l2_host_slots}
+              </b>
+            </span>
+          )}
       </div>
 
       {(safeEst.status !== "ok" || safeEst.ple_ram_tight) && (

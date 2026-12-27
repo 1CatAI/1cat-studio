@@ -157,6 +157,7 @@ class Profile(StrictModel):
     enable_prefix_caching: bool = True
     ple_offload: Literal["auto", "ram", "disk"] = "auto"
     hicache_gb: float = Field(default=0.0, ge=0.0, le=1024.0)
+    hicache_mode: Literal["auto", "off", "manual"] | None = None
     default_greedy: bool = False
     default_chat_template_kwargs: dict | None = None
     default_max_tokens: int | None = Field(default=None, ge=1, le=2097152)
@@ -165,8 +166,13 @@ class Profile(StrictModel):
     max_body_mb: int | None = Field(default=None, ge=1, le=1024)
     pack_dir: str | None = None
     embed_from: str | None = None
+    mmproj_path: str | None = None
     lora_adapters: list[str] = Field(default_factory=list)
     compact_prefill_lane: bool = False
+    prefill_lane: bool = False
+    qsa_index: Literal["replicated-fp16", "sharded-fp16", "sharded-int8"] | None = None
+    l3_nvme_gb: float | None = Field(default=None, ge=0.0, le=16384.0)
+    force_include_usage: bool = False
     schedule_policy: Literal["lpm", "fcfs"] | None = None
     radix_eviction_policy: Literal["state_cost", "lru"] | None = None
     hybrid_checkpoints_level: Literal["minimal", "fork_endpoint", "chunked"] | None = None
@@ -275,9 +281,15 @@ class Profile(StrictModel):
             "--no-spec-dynamic",
             "--no-cudagraph",
             "--hicache-gb",
+            "--l3-nvme-gb",
             "--pack-dir",
             "--cache-dir",
+            "--mmproj",
             "--default-greedy",
+            "--force-include-usage",
+            "--prefill-lane",
+            "--no-prefill-lane",
+            "--qsa-index",
             "--default-chat-template-kwargs",
             "--default-max-tokens",
             "--request-timeout-s",

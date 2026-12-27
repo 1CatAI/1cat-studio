@@ -29,7 +29,7 @@ from packaging.version import Version
 from . import db, native_rt
 from .config import state_root
 from .jobs import Job
-from .runtime_environment import runtime_environment
+from .runtime_environment import find_native_v2_backend_libs, runtime_environment
 
 RELEASE = {
     "id": "1cat-vllm-1.3.0",
@@ -190,7 +190,7 @@ NATIVE_V2_SEARCH_PATHS: tuple[str, ...] = (
 
 
 def _find_native_v2_lib_dir(binary: Path) -> str | None:
-    """Locate lib1cat_sm70.so beside `onecat` or in sibling `../lib` (including symlink targets)."""
+    """Locate lib1cat_sm*.so beside `onecat` or in sibling `../lib` (including symlink targets)."""
     resolved = binary.resolve()
     candidates = (
         resolved.parent,
@@ -200,7 +200,7 @@ def _find_native_v2_lib_dir(binary: Path) -> str | None:
         binary.parent.parent / "lib" / "1catrt" / "lib",
     )
     for candidate in candidates:
-        if (candidate / "lib1cat_sm70.so").is_file():
+        if find_native_v2_backend_libs(candidate):
             return str(candidate.resolve())
     return None
 
@@ -381,29 +381,26 @@ def _inspect_native_v2_runtime(record: dict, binary: Path) -> dict:
     except (OSError, subprocess.TimeoutExpired, ValueError):
         pass
 
+    backend_info = doctor_info.get("backend") if isinstance(doctor_info.get("backend"), dict) else {}
+    native_backend_libs = find_native_v2_backend_libs(Path(lib_dir)) if lib_dir else []
     capabilities = {
         **cli_caps,
         "runtime_kind": "native_v2",
         "engine_version": engine_version,
         "distribution_version": engine_version,
         "vllm_version": f"1CatRT {engine_version}",
-        "abi_version": doctor_info.get("abi_version"),
+        "abi_version": doctor_info.get("abi_version") or backend_info.get("abi_version"),
+        "backend_arch": backend_info.get("arch_name"),
         "doctor_healthy": doctor_info.get("healthy"),
         "prompt_token_details": True,
         "ple_offload": True,
         "source_fingerprints": {},
         "native_files": {
             binary.name: [binary.stat().st_size, binary.stat().st_mtime_ns],
-            **(
-                {
-                    "lib1cat_sm70.so": [
-                        (Path(lib_dir) / "lib1cat_sm70.so").stat().st_size,
-                        (Path(lib_dir) / "lib1cat_sm70.so").stat().st_mtime_ns,
-                    ]
-                }
-                if lib_dir and (Path(lib_dir) / "lib1cat_sm70.so").is_file()
-                else {}
-            ),
+            **{
+                lib_path.name: [lib_path.stat().st_size, lib_path.stat().st_mtime_ns]
+                for lib_path in native_backend_libs
+            },
         },
         "sm70_profiles": {},
     }

@@ -1273,6 +1273,36 @@ def read_onecat_status(data: dict, client) -> dict | None:
         return None
 
 
+def _runtime_is_v2_1_plus(runtime: dict | None, flags: set[str] | None = None) -> bool:
+    flag_set = flags if flags is not None else set(((runtime or {}).get("capabilities") or {}).get("serve_flags") or [])
+    if {"--prefill-lane", "--qsa-index", "--l3-nvme-gb"} & flag_set:
+        return True
+    caps = (runtime or {}).get("capabilities") or {}
+    ver_raw = str(caps.get("engine_version") or caps.get("distribution_version") or "").strip()
+    m = re.match(r"(\d+)\.(\d+)", ver_raw)
+    return bool(m and (int(m.group(1)), int(m.group(2))) >= (2, 1))
+
+
+def _resolve_hicache_args(
+    hicache_mode: str | None,
+    hicache_gb: float | None,
+    *,
+    model_type: str,
+    is_v2_1_plus: bool,
+) -> list[str]:
+    if model_type == "deepseek_v41" and not is_v2_1_plus:
+        return []
+    gb = float(hicache_gb or 0.0)
+    mode = hicache_mode
+    if mode is None:
+        mode = "manual" if gb > 0 else "auto"
+    if mode == "manual" and gb > 0:
+        return ["--hicache-gb", str(gb)]
+    if mode == "off" and is_v2_1_plus:
+        return ["--hicache-gb", "0"]
+    return []
+
+
 def _preflight_native_v2(
     model_path: str,
     runtime: dict,
@@ -1287,11 +1317,16 @@ def _preflight_native_v2(
     gpu_memory_utilization: float | None = None,
     prefill_chunk: int | None = None,
     hicache_gb: float = 0.0,
+    hicache_mode: str | None = None,
     speculative_config: dict | None = None,
     auto_profile: bool = False,
     pack_dir: str | None = None,
     catalog_id: str | None = None,
     compact_prefill_lane: bool = False,
+    prefill_lane: bool = False,
+    qsa_index: str | None = None,
+    mmproj_path: str | None = None,
+    l3_nvme_gb: float | None = None,
     schedule_policy: str | None = None,
     radix_eviction_policy: str | None = None,
     hybrid_checkpoints_level: str | None = None,
@@ -1351,10 +1386,20 @@ def _preflight_native_v2(
         argv += ["--max-context", str(int(max_model_len))]
     if not auto_profile and max_num_seqs:
         argv += ["--max-concurrency", str(int(max_num_seqs))]
-    if hicache_gb and float(hicache_gb) > 0 and model_type != "deepseek_v41":
-        argv += ["--hicache-gb", str(float(hicache_gb))]
+    is_v2_1_plus = _runtime_is_v2_1_plus(runtime, flags)
+    argv += _resolve_hicache_args(
+        hicache_mode, hicache_gb, model_type=model_type, is_v2_1_plus=is_v2_1_plus
+    )
     if compact_prefill_lane and supports("--compact-prefill-lane"):
         argv.append("--compact-prefill-lane")
+    elif prefill_lane and supports("--prefill-lane"):
+        argv.append("--prefill-lane")
+    if qsa_index and qsa_index != "replicated-fp16" and supports("--qsa-index"):
+        argv += ["--qsa-index", str(qsa_index)]
+    if mmproj_path and supports("--mmproj"):
+        argv += ["--mmproj", str(mmproj_path)]
+    if l3_nvme_gb and float(l3_nvme_gb) > 0 and supports("--l3-nvme-gb"):
+        argv += ["--l3-nvme-gb", str(float(l3_nvme_gb))]
     if schedule_policy and supports("--schedule-policy"):
         argv += ["--schedule-policy", str(schedule_policy)]
     if radix_eviction_policy and supports("--radix-eviction-policy"):
@@ -1406,6 +1451,19 @@ def _preflight_native_v2(
     except ValueError:
         return {"supported": False, "reason": "preflight_malformed"}
     vram_plan = plan.get("vram") if isinstance(plan.get("vram"), dict) else {}
+    host_kv_plan = plan.get("host_kv") if isinstance(plan.get("host_kv"), dict) else None
+    prefix_state_plan = (
+        plan.get("prefix_state") if isinstance(plan.get("prefix_state"), dict) else None
+    )
+    gpu_kv_tokens = vram_plan.get("kv_capacity_tokens")
+    effective_kv_tokens = gpu_kv_tokens
+    if (
+        isinstance(host_kv_plan, dict)
+        and host_kv_plan.get("mode") == "unified_active_sparse"
+        and isinstance(host_kv_plan.get("total_capacity_tokens"), int)
+        and host_kv_plan["total_capacity_tokens"] > 0
+    ):
+        effective_kv_tokens = host_kv_plan["total_capacity_tokens"]
     return {
         "supported": True,
         "runtime_kind": "native_v2",
@@ -1413,7 +1471,10 @@ def _preflight_native_v2(
         "max_model_len": plan.get("max_context"),
         "max_concurrency": plan.get("max_concurrency"),
         "kv_cache_dtype": plan.get("kv_codec"),
-        "kv_capacity_tokens": vram_plan.get("kv_capacity_tokens"),
+        "kv_capacity_tokens": effective_kv_tokens,
+        "gpu_kv_capacity_tokens": gpu_kv_tokens,
+        "host_kv": host_kv_plan,
+        "prefix_state": prefix_state_plan,
         "dcp_size": plan.get("dcp_size"),
         "vram": vram_plan,
         "accel": plan.get("accel"),
@@ -1437,11 +1498,16 @@ def preflight_profile(
     gpu_memory_utilization: float | None = None,
     prefill_chunk: int | None = None,
     hicache_gb: float = 0.0,
+    hicache_mode: str | None = None,
     speculative_config: dict | None = None,
     auto_profile: bool = False,
     pack_dir: str | None = None,
     catalog_id: str | None = None,
     compact_prefill_lane: bool = False,
+    prefill_lane: bool = False,
+    qsa_index: str | None = None,
+    mmproj_path: str | None = None,
+    l3_nvme_gb: float | None = None,
     schedule_policy: str | None = None,
     radix_eviction_policy: str | None = None,
     hybrid_checkpoints_level: str | None = None,
@@ -1465,11 +1531,16 @@ def preflight_profile(
             gpu_memory_utilization=gpu_memory_utilization,
             prefill_chunk=prefill_chunk,
             hicache_gb=hicache_gb,
+            hicache_mode=hicache_mode,
             speculative_config=speculative_config,
             auto_profile=auto_profile,
             pack_dir=pack_dir,
             catalog_id=catalog_id,
             compact_prefill_lane=compact_prefill_lane,
+            prefill_lane=prefill_lane,
+            qsa_index=qsa_index,
+            mmproj_path=mmproj_path,
+            l3_nvme_gb=l3_nvme_gb,
             schedule_policy=schedule_policy,
             radix_eviction_policy=radix_eviction_policy,
             hybrid_checkpoints_level=hybrid_checkpoints_level,
@@ -1754,10 +1825,18 @@ def _build_native_v2_argv(p: Profile, runtime: dict, port: int, api_key: str | N
         command += ["--max-concurrency", str(p.max_num_seqs)]
     if not p.auto_profile and p.max_model_len:
         command += ["--max-context", str(p.max_model_len)]
-    if p.hicache_gb and p.hicache_gb > 0 and model_type != "deepseek_v41":
-        command += ["--hicache-gb", str(p.hicache_gb)]
+    is_v2_1_plus = _runtime_is_v2_1_plus(runtime, flags)
+    command += _resolve_hicache_args(
+        p.hicache_mode, p.hicache_gb, model_type=model_type, is_v2_1_plus=is_v2_1_plus
+    )
+    if p.mmproj_path and supports("--mmproj"):
+        command += ["--mmproj", p.mmproj_path]
+    if p.l3_nvme_gb and p.l3_nvme_gb > 0 and supports("--l3-nvme-gb"):
+        command += ["--l3-nvme-gb", str(p.l3_nvme_gb)]
     if p.default_greedy:
         command.append("--default-greedy")
+    if p.force_include_usage and supports("--force-include-usage"):
+        command.append("--force-include-usage")
     if p.default_chat_template_kwargs and supports("--default-chat-template-kwargs"):
         command += [
             "--default-chat-template-kwargs",
@@ -1773,6 +1852,10 @@ def _build_native_v2_argv(p: Profile, runtime: dict, port: int, api_key: str | N
         command += ["--max-body-mb", str(p.max_body_mb)]
     if p.compact_prefill_lane and supports("--compact-prefill-lane"):
         command.append("--compact-prefill-lane")
+    elif p.prefill_lane and supports("--prefill-lane"):
+        command.append("--prefill-lane")
+    if p.qsa_index and p.qsa_index != "replicated-fp16" and supports("--qsa-index"):
+        command += ["--qsa-index", p.qsa_index]
     if p.schedule_policy and supports("--schedule-policy"):
         command += ["--schedule-policy", p.schedule_policy]
     if p.radix_eviction_policy and supports("--radix-eviction-policy"):

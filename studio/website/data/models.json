@@ -1,6 +1,6 @@
 {
-  "total_verified": 48,
-  "runnable_count": 43,
+  "total_verified": 49,
+  "runnable_count": 44,
   "families": [
     "Qwen4",
     "Qwen3.8",
@@ -638,6 +638,22 @@
       "recommended": true,
       "min_gpus": 2,
       "vram_gb": 15
+    },
+    {
+      "name": "Qwen3.8-27B · NVFP4",
+      "family": "Qwen3.8",
+      "publisher": "RedHatAI",
+      "repo_id": "RedHatAI/Qwen3.8-27B-NVFP4",
+      "quant": "NVFP4 / FP8",
+      "accelerators": [
+        "DFlash2",
+        "MTP"
+      ],
+      "vision": true,
+      "tools": true,
+      "recommended": false,
+      "min_gpus": 4,
+      "vram_gb": 22
     }
   ]
 }

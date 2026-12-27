@@ -188,7 +188,21 @@ export function ServicePage() {
         configured_max_concurrency?: number;
         prefix_gdn_slots?: number;
         hicache_l2_blocks?: number;
+        hicache_l2_bytes?: number;
       };
+      prefix_cache?: {
+        hit_rate?: number;
+        l2_state?: {
+          capacity?: number;
+          resident?: number;
+          demotes?: number;
+          zero_copy_demotes?: number;
+          promotes?: number;
+          hits?: number;
+          evictions?: number;
+        } | null;
+      };
+      sm_version?: string;
       startup?: {
         total_ready_s?: number;
         ple_warmup_pending?: boolean;
@@ -403,6 +417,33 @@ export function ServicePage() {
                             : ""}
                         </span>
                       ) : null}
+                      {((v2Status.kv?.hicache_l2_bytes ?? 0) > 0 ||
+                        (v2Status.kv?.hicache_l2_blocks ?? 0) > 0) && (
+                        <span className="oc-spec-chip">
+                          Host KV{" "}
+                          {v2Status.kv?.hicache_l2_bytes
+                            ? `${(v2Status.kv.hicache_l2_bytes / 1024 ** 3).toFixed(1)} GiB`
+                            : `${v2Status.kv?.hicache_l2_blocks} blk`}
+                        </span>
+                      )}
+                      {v2Status.prefix_cache?.l2_state &&
+                        (v2Status.prefix_cache.l2_state.capacity ?? 0) > 0 && (
+                          <span className="oc-spec-chip">
+                            {t("L2 状态", "L2 State")}{" "}
+                            {v2Status.prefix_cache.l2_state.resident ?? 0}/
+                            {v2Status.prefix_cache.l2_state.capacity}
+                            {(v2Status.prefix_cache.l2_state.hits ?? 0) > 0
+                              ? ` · ${t("命中", "hits")} ${v2Status.prefix_cache.l2_state.hits}`
+                              : ""}
+                          </span>
+                        )}
+                      {typeof v2Status.prefix_cache?.hit_rate === "number" &&
+                        v2Status.prefix_cache.hit_rate > 0 && (
+                          <span className="oc-spec-chip">
+                            {t("前缀命中", "Prefix hit")}{" "}
+                            {(v2Status.prefix_cache.hit_rate * 100).toFixed(0)}%
+                          </span>
+                        )}
                       {typeof v2Status.model?.speculative?.draft_accept_rate === "number" && (
                         <span className="oc-spec-chip">
                           {t("草稿接受率", "Accept")}{" "}
@@ -599,7 +640,18 @@ export function ServicePage() {
                 {engine.acceleration?.compile_cache && (
                   <span className="oc-launch-drawer-tag">
                     {engine.acceleration.compile_cache.reason === "native_aot_sm70_binary" || v2Status
-                      ? t("AOT SM70 原生算子已就绪", "AOT SM70 native kernels ready")
+                      ? (() => {
+                          const rawSm = String(v2Status?.sm_version || "").trim().toUpperCase();
+                          const smTag = rawSm
+                            ? rawSm.startsWith("SM")
+                              ? rawSm
+                              : `SM${rawSm.replace(/[^0-9]/g, "")}`
+                            : "SM70";
+                          return t(
+                            `AOT ${smTag} 原生算子已就绪`,
+                            `AOT ${smTag} native kernels ready`,
+                          );
+                        })()
                       : engine.acceleration.compile_cache.enabled
                         ? t("编译缓存已启用", "Compile cache on")
                         : t("编译缓存未启用", "Compile cache off")}

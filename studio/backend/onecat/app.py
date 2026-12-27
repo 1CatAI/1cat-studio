@@ -1217,11 +1217,20 @@ def create_app() -> FastAPI:
                             gpu_memory_utilization=float(payload.get("gpu_memory_utilization") or 0.90),
                             prefill_chunk=int(payload["max_num_batched_tokens"]) if payload.get("max_num_batched_tokens") else None,
                             hicache_gb=float(payload.get("hicache_gb") or 0.0),
+                            hicache_mode=payload.get("hicache_mode"),
                             speculative_config=spec if isinstance(spec, dict) else None,
                             auto_profile=bool(payload.get("auto_profile")),
                             pack_dir=payload.get("pack_dir"),
                             catalog_id=catalog_id_str,
                             compact_prefill_lane=bool(payload.get("compact_prefill_lane")),
+                            prefill_lane=bool(payload.get("prefill_lane")),
+                            qsa_index=payload.get("qsa_index"),
+                            mmproj_path=payload.get("mmproj_path"),
+                            l3_nvme_gb=(
+                                float(payload["l3_nvme_gb"])
+                                if payload.get("l3_nvme_gb") is not None
+                                else None
+                            ),
                             schedule_policy=payload.get("schedule_policy"),
                             radix_eviction_policy=payload.get("radix_eviction_policy"),
                             hybrid_checkpoints_level=payload.get("hybrid_checkpoints_level"),
@@ -1234,8 +1243,15 @@ def create_app() -> FastAPI:
                         )
                         if pf.get("supported"):
                             result["v2_plan"] = pf
+                            if pf.get("host_kv") is not None:
+                                result["v2_host_kv"] = pf["host_kv"]
+                            if pf.get("prefix_state") is not None:
+                                result["v2_prefix_state"] = pf["prefix_state"]
+                            if isinstance(pf.get("gpu_kv_capacity_tokens"), int):
+                                result["v2_gpu_kv_capacity_tokens"] = pf["gpu_kv_capacity_tokens"]
                             if isinstance(pf.get("kv_capacity_tokens"), int) and pf["kv_capacity_tokens"] > 0:
                                 result["max_kv_tokens_total"] = pf["kv_capacity_tokens"]
+                                result["estimated_max_kv_tokens"] = pf["kv_capacity_tokens"]
                                 result["v2_max_context"] = pf.get("max_model_len")
                                 result["v2_max_concurrency"] = pf.get("max_concurrency")
                                 result["v2_dcp_size"] = pf.get("dcp_size")
@@ -1482,7 +1498,18 @@ def create_app() -> FastAPI:
                 json={"level": int(body.get("level") or 1)},
             )
         if not resp.is_success:
-            raise HTTPException(resp.status_code, resp.text[-500:])
+            detail_msg = resp.text[-500:]
+            if resp.status_code == 409 and "lora" in detail_msg.lower():
+                detail_msg = (
+                    "当前加载了 LoRA 适配器，暂不支持显存休眠，请先卸载 LoRA / "
+                    "Cannot enter GPU sleep while LoRA adapters are loaded"
+                )
+            elif resp.status_code == 501:
+                detail_msg = (
+                    "当前流水线并行（PP > 1）模式暂不支持显存休眠 / "
+                    "GPU sleep is not supported for pipeline-parallel (PP > 1) deployments"
+                )
+            raise HTTPException(resp.status_code, detail_msg)
         return resp.json() if resp.content else {"ok": True}
 
     @admin.post("/inference/wake")
@@ -1503,7 +1530,13 @@ def create_app() -> FastAPI:
                 json={},
             )
         if not resp.is_success:
-            raise HTTPException(resp.status_code, resp.text[-500:])
+            detail_msg = resp.text[-500:]
+            if resp.status_code == 501:
+                detail_msg = (
+                    "当前流水线并行（PP > 1）模式暂不支持显存唤醒 / "
+                    "GPU wake is not supported for pipeline-parallel (PP > 1) deployments"
+                )
+            raise HTTPException(resp.status_code, detail_msg)
         return resp.json() if resp.content else {"ok": True}
 
     @admin.get("/inference/sleep-status")

@@ -796,8 +796,14 @@ def availability(release: dict, devices: list[dict]) -> list[str]:
     glibc_problem = glibc_incompatibility(release)
     if glibc_problem:
         problems.append(glibc_problem)
-    if not any(d.get("compute_capability") == [7, 0] for d in devices):
-        problems.append("此安装流程适用于 V100/SM70 / This installation targets V100/SM70")
+    allowed_ccs = release.get("compute_capabilities") or [[7, 0]]
+    if not any(d.get("compute_capability") in allowed_ccs for d in devices):
+        labels = "/".join(
+            f"SM{cc[0]}{cc[1]}" for cc in allowed_ccs if isinstance(cc, list) and len(cc) == 2
+        ) or "SM70"
+        problems.append(
+            f"此安装流程适用于 {labels} / This installation targets {labels}"
+        )
     return problems
 
 

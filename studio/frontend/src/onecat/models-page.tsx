@@ -149,6 +149,12 @@ function profileHasPendingChanges(
   if (Boolean(saved.tool_calling) !== Boolean(baseline.tool_calling)) return true;
   if (Boolean(saved.vision_enabled) !== Boolean(baseline.vision_enabled)) return true;
   if ((saved.ple_offload || "auto") !== (baseline.ple_offload || "auto")) return true;
+  if ((saved.hicache_mode || null) !== (baseline.hicache_mode || null)) return true;
+  if (Number(saved.hicache_gb || 0) !== Number(baseline.hicache_gb || 0)) return true;
+  if (Boolean(saved.compact_prefill_lane) !== Boolean(baseline.compact_prefill_lane)) return true;
+  if (Boolean(saved.prefill_lane) !== Boolean(baseline.prefill_lane)) return true;
+  if ((saved.qsa_index || "replicated-fp16") !== (baseline.qsa_index || "replicated-fp16")) return true;
+  if ((saved.mmproj_path || "") !== (baseline.mmproj_path || "")) return true;
   if (JSON.stringify(saved.gpu_uuids || []) !== JSON.stringify(baseline.gpu_uuids || [])) return true;
   if (JSON.stringify(saved.extra_args || []) !== JSON.stringify(baseline.extra_args || [])) return true;
   const savedDtype = (saved.dtype || "auto").toLowerCase();
@@ -270,6 +276,13 @@ export function ProfileEditor({
     ple_offload_supported?: boolean;
     host_ram_total_gb?: number;
     host_ram_available_gb?: number;
+    supports_hicache?: boolean;
+    supports_hicache_auto?: boolean;
+    supports_compact_prefill_lane?: boolean;
+    supports_prefill_lane_opt_in?: boolean;
+    supports_qsa_index?: boolean;
+    supports_mmproj?: boolean;
+    detected_mmproj_files?: string[];
     reason?: string;
     tool_reason?: string;
     vision_reason?: string;
@@ -477,8 +490,13 @@ export function ProfileEditor({
         ple_offload: p.ple_offload || "auto",
         auto_profile: !!p.auto_profile,
         hicache_gb: p.hicache_gb || 0,
+        hicache_mode: p.hicache_mode ?? undefined,
         pack_dir: p.pack_dir || undefined,
         compact_prefill_lane: !!p.compact_prefill_lane,
+        prefill_lane: !!p.prefill_lane,
+        qsa_index: p.qsa_index || undefined,
+        mmproj_path: p.mmproj_path || undefined,
+        l3_nvme_gb: p.l3_nvme_gb || undefined,
       })
         .then((result) => {
           if (active) setVramEstimate(result);
@@ -505,8 +523,13 @@ export function ProfileEditor({
     p.ple_offload,
     p.auto_profile,
     p.hicache_gb,
+    p.hicache_mode,
     p.pack_dir,
     p.compact_prefill_lane,
+    p.prefill_lane,
+    p.qsa_index,
+    p.mmproj_path,
+    p.l3_nvme_gb,
     specMethodKey,
     caps?.default_kv_cache_dtype,
     caps?.draft_bytes,
@@ -1311,15 +1334,136 @@ export function ProfileEditor({
         </div>
         {isNativeV2 && (
           <div className="oc-form-grid">
-            <NumberField
-              label={t("L2 主机内存 HiCache (GiB)", "L2 CPU RAM HiCache (GiB)")}
-              hint={t("0 为关闭；>0 时将冷 KV 换出至锁页主机内存", "0 disables; >0 offloads cold KV blocks to pinned CPU RAM")}
-              value={p.hicache_gb ?? 0}
-              min={0}
-              max={512}
-              step={4}
-              onChange={(v) => set("hicache_gb", Math.max(0, v))}
-            />
+            {caps?.supports_hicache_auto ? (() => {
+              const effectiveHiMode: "auto" | "off" | "manual" =
+                p.hicache_mode ?? ((p.hicache_gb ?? 0) > 0 ? "manual" : "auto");
+              const safeRamCapGb =
+                hostAvailGb > 0
+                  ? Math.max(0, Math.floor(Math.min(hostAvailGb - 4, hostAvailGb * 0.75)))
+                  : 0;
+              return (
+                <Field
+                  label={t("主机内存扩容 (Host KV / L2)", "Host RAM Tiering (Host KV / L2)")}
+                  hint={
+                    effectiveHiMode === "auto"
+                      ? t(
+                          "自动模式（推荐）：0 字节启动锁页，按需启用 Premix L2 前缀状态池，多轮对话无损提速。",
+                          "Auto (recommended): zero startup pinning, lazily enables Premix L2 prefix state pool.",
+                        )
+                      : effectiveHiMode === "off"
+                        ? t(
+                            "显式传入 --hicache-gb 0，彻底关闭 L2 KV 与前缀状态卸载，仅驻留显存。",
+                            "Passes --hicache-gb 0 to disable all L2 KV and prefix-state offloading.",
+                          )
+                        : t(
+                            `统一锁页主机内存预算（GiB），用于 Active Sparse Host KV 扩容与 L2 HiCache${safeRamCapGb > 0 ? `；本机建议上限约 ${safeRamCapGb} GiB` : ""}。`,
+                            `Pinned CPU RAM budget (GiB) for Active Sparse Host KV + L2 HiCache${safeRamCapGb > 0 ? `; host safe cap ~${safeRamCapGb} GiB` : ""}.`,
+                          )
+                  }
+                >
+                  <Segments
+                    className="oc-segments"
+                    role="radiogroup"
+                    aria-label={t("主机内存扩容模式", "Host RAM tiering mode")}
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={effectiveHiMode === "auto"}
+                      onClick={() =>
+                        setP((prev) => ({ ...prev, hicache_mode: "auto", hicache_gb: 0 }))
+                      }
+                    >
+                      {t("自动状态池", "Auto L2")}
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={effectiveHiMode === "manual"}
+                      onClick={() =>
+                        setP((prev) => ({
+                          ...prev,
+                          hicache_mode: "manual",
+                          hicache_gb:
+                            (prev.hicache_gb ?? 0) > 0
+                              ? prev.hicache_gb
+                              : Math.min(32, safeRamCapGb > 0 ? Math.max(8, safeRamCapGb) : 32),
+                        }))
+                      }
+                    >
+                      {t("指定容量", "Manual GiB")}
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={effectiveHiMode === "off"}
+                      onClick={() =>
+                        setP((prev) => ({ ...prev, hicache_mode: "off", hicache_gb: 0 }))
+                      }
+                    >
+                      {t("关闭", "Off")}
+                    </button>
+                  </Segments>
+                  {effectiveHiMode === "manual" && (
+                    <div style={{ marginTop: 8, display: "grid", gap: 6 }}>
+                      <NumberField
+                        label={t("锁页主机内存预算 (GiB)", "Pinned CPU RAM budget (GiB)")}
+                        value={p.hicache_gb ?? 32}
+                        min={1}
+                        max={512}
+                        step={4}
+                        onChange={(v) =>
+                          setP((prev) => ({
+                            ...prev,
+                            hicache_mode: "manual",
+                            hicache_gb: Math.max(1, v),
+                          }))
+                        }
+                      />
+                      <div className="oc-ctx-pills" role="group" aria-label="Host KV presets">
+                        {[16, 32, 64, 128]
+                          .filter((g) => safeRamCapGb <= 0 || g <= Math.max(64, safeRamCapGb))
+                          .map((gb) => (
+                            <button
+                              key={gb}
+                              type="button"
+                              className="oc-ctx-pill"
+                              aria-pressed={Number(p.hicache_gb || 0) === gb}
+                              onClick={() =>
+                                setP((prev) => ({
+                                  ...prev,
+                                  hicache_mode: "manual",
+                                  hicache_gb: gb,
+                                }))
+                              }
+                            >
+                              {gb} GiB
+                            </button>
+                          ))}
+                      </div>
+                      {safeRamCapGb > 0 && (p.hicache_gb ?? 0) > safeRamCapGb && (
+                        <p className="oc-muted" style={{ margin: 0, fontSize: 12 }}>
+                          {t(
+                            `超出本机安全锁页上限（~${safeRamCapGb} GiB），启动时 1CatRT 将自动钳位以防止 OOM。`,
+                            `Exceeds host safe pinned RAM cap (~${safeRamCapGb} GiB); 1CatRT will clamp automatically on start.`,
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </Field>
+              );
+            })() : (
+              <NumberField
+                label={t("L2 主机内存 HiCache (GiB)", "L2 CPU RAM HiCache (GiB)")}
+                hint={t("0 为关闭；>0 时将冷 KV 换出至锁页主机内存", "0 disables; >0 offloads cold KV blocks to pinned CPU RAM")}
+                value={p.hicache_gb ?? 0}
+                min={0}
+                max={512}
+                step={4}
+                onChange={(v) => set("hicache_gb", Math.max(0, v))}
+              />
+            )}
             <Field
               label={t("默认贪婪采样 (--default-greedy)", "Default greedy (--default-greedy)")}
               hint={t("客户端未传采样参数时强制 temperature=0", "Force temperature=0 when clients omit sampling params")}
@@ -1343,29 +1487,84 @@ export function ProfileEditor({
                 </button>
               </Segments>
             </Field>
-            <Field
-              label={t("紧凑 Prefill 通道 (--compact-prefill-lane)", "Compact prefill lane (--compact-prefill-lane)")}
-              hint={t("降低 Mini-PD 私有暂存显存，适合 16GB 或高上下文场景", "Reduces Mini-PD scratchpad VRAM for tighter GPUs or long contexts")}
-            >
-              <Segments className="oc-segments" role="radiogroup" aria-label={t("紧凑 Prefill 通道", "Compact prefill lane")}>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={!p.compact_prefill_lane}
-                  onClick={() => set("compact_prefill_lane", false)}
-                >
-                  {t("标准", "Standard")}
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={!!p.compact_prefill_lane}
-                  onClick={() => set("compact_prefill_lane", true)}
-                >
-                  {t("紧凑省显存", "Compact")}
-                </button>
-              </Segments>
-            </Field>
+            {caps?.supports_prefill_lane_opt_in ? (
+              <Field
+                label={t("Mini-PD Prefill 通道", "Mini-PD Prefill Lane")}
+                hint={t(
+                  "2.1+ 默认关闭以最大化 KV 显存容量（推荐）；开启后在长 Prompt 期间使用独立 SM 通道保护低延迟 Decode。",
+                  "Off by default in 2.1+ for maximum KV capacity (recommended); opt in to isolate long prefills from decode latency.",
+                )}
+              >
+                <Segments className="oc-segments" role="radiogroup" aria-label={t("Mini-PD Prefill 通道", "Mini-PD Prefill Lane")}>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!p.compact_prefill_lane && !p.prefill_lane}
+                    onClick={() =>
+                      setP((prev) => ({
+                        ...prev,
+                        compact_prefill_lane: false,
+                        prefill_lane: false,
+                      }))
+                    }
+                  >
+                    {t("关闭（最大 KV）", "Off (Max KV)")}
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!!p.compact_prefill_lane}
+                    onClick={() =>
+                      setP((prev) => ({
+                        ...prev,
+                        compact_prefill_lane: true,
+                        prefill_lane: false,
+                      }))
+                    }
+                  >
+                    {t("紧凑开启", "Compact")}
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!p.compact_prefill_lane && !!p.prefill_lane}
+                    onClick={() =>
+                      setP((prev) => ({
+                        ...prev,
+                        compact_prefill_lane: false,
+                        prefill_lane: true,
+                      }))
+                    }
+                  >
+                    {t("标准开启", "Standard")}
+                  </button>
+                </Segments>
+              </Field>
+            ) : (
+              <Field
+                label={t("紧凑 Prefill 通道 (--compact-prefill-lane)", "Compact prefill lane (--compact-prefill-lane)")}
+                hint={t("降低 Mini-PD 私有暂存显存，适合 16GB 或高上下文场景", "Reduces Mini-PD scratchpad VRAM for tighter GPUs or long contexts")}
+              >
+                <Segments className="oc-segments" role="radiogroup" aria-label={t("紧凑 Prefill 通道", "Compact prefill lane")}>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!p.compact_prefill_lane}
+                    onClick={() => set("compact_prefill_lane", false)}
+                  >
+                    {t("标准", "Standard")}
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!!p.compact_prefill_lane}
+                    onClick={() => set("compact_prefill_lane", true)}
+                  >
+                    {t("紧凑省显存", "Compact")}
+                  </button>
+                </Segments>
+              </Field>
+            )}
             <NumberField
               label={t("单次请求超时（秒）", "Request timeout (s)")}
               hint={t("1CatRT 默认 3000 秒，上限 7200 秒", "1CatRT default is 3000s, max 7200s")}
@@ -1375,6 +1574,53 @@ export function ProfileEditor({
               step={60}
               onChange={(v) => set("request_timeout_s", Math.min(7200, Math.max(10, v)))}
             />
+            {caps?.supports_qsa_index && [2, 4].includes(p.gpu_uuids.length || p.tensor_parallel_size) && (
+              <Field
+                label={t("QSA 索引存储 (--qsa-index)", "QSA Index Storage (--qsa-index)")}
+                hint={t(
+                  "TP2/TP4 下分片存储 QSA 稀疏索引，可释放显存大幅扩容 KV（分片 FP16 无损推荐）。",
+                  "Shard QSA sparse index across TP2/TP4 GPUs to free VRAM for larger KV capacity.",
+                )}
+              >
+                <select
+                  value={p.qsa_index || "replicated-fp16"}
+                  onChange={(e) =>
+                    set(
+                      "qsa_index",
+                      e.target.value as "replicated-fp16" | "sharded-fp16" | "sharded-int8",
+                    )
+                  }
+                >
+                  <option value="replicated-fp16">{t("默认复制 FP16", "Replicated FP16 (Default)")}</option>
+                  <option value="sharded-fp16">{t("分片 FP16（推荐 · 无损扩 KV）", "Sharded FP16 (Lossless +KV)")}</option>
+                  <option value="sharded-int8">{t("分片 INT8（最大 KV 容量）", "Sharded INT8 (Max KV)")}</option>
+                </select>
+              </Field>
+            )}
+            {caps?.supports_mmproj && ((caps.detected_mmproj_files?.length || 0) > 0 || p.mmproj_path) && (
+              <Field
+                label={t("GGUF 视觉投影器 (--mmproj)", "GGUF Vision Projector (--mmproj)")}
+                hint={t(
+                  "为 GGUF 模型挂载 mmproj-*.gguf 以启用多模态图片输入。",
+                  "Attach a companion mmproj-*.gguf projector to enable multimodal image input.",
+                )}
+              >
+                <select
+                  value={p.mmproj_path || ""}
+                  onChange={(e) => set("mmproj_path", e.target.value || null)}
+                >
+                  <option value="">{t("不挂载（仅文本）", "None (Text only)")}</option>
+                  {p.mmproj_path && !(caps.detected_mmproj_files || []).includes(p.mmproj_path) && (
+                    <option value={p.mmproj_path}>{p.mmproj_path.split("/").pop()}</option>
+                  )}
+                  {(caps.detected_mmproj_files || []).map((file) => (
+                    <option key={file} value={file}>
+                      {file.split("/").pop()}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
           </div>
         )}
         <Field

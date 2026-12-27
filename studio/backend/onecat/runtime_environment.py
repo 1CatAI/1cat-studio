@@ -78,8 +78,27 @@ def _cuda_compat_lib_dirs(python_path: str | None) -> list[str]:
     return dirs
 
 
+NATIVE_V2_BACKEND_LIBS: tuple[str, ...] = (
+    "lib1cat_sm70.so",
+    "lib1cat_sm80.so",
+    "lib1cat_sm86.so",
+    "lib1cat_sm89.so",
+    "lib1cat_sm90.so",
+)
+
+
+def find_native_v2_backend_libs(folder: Path) -> list[Path]:
+    """Return all 1CatRT native backend `.so` plugins present in `folder`."""
+    if not folder.is_dir():
+        return []
+    found = [folder / name for name in NATIVE_V2_BACKEND_LIBS if (folder / name).is_file()]
+    if found:
+        return found
+    return sorted(p for p in folder.glob("lib1cat_sm*.so") if p.is_file())
+
+
 def _native_v2_lib_dirs(record: dict) -> list[str]:
-    """Resolve lib1cat_sm70.so and CUDA runtime directories for native Rust V2 runtimes."""
+    """Resolve lib1cat_sm*.so and CUDA runtime directories for native Rust V2 runtimes."""
     dirs: list[str] = []
     lib_dir = record.get("lib_dir")
     if lib_dir and Path(str(lib_dir)).is_dir():
@@ -89,7 +108,7 @@ def _native_v2_lib_dirs(record: dict) -> list[str]:
         try:
             parent = Path(str(binary_raw)).expanduser().resolve().parent
             for candidate in (parent, parent.parent / "lib"):
-                if (candidate / "lib1cat_sm70.so").is_file() and str(candidate) not in dirs:
+                if find_native_v2_backend_libs(candidate) and str(candidate) not in dirs:
                     dirs.append(str(candidate))
         except OSError:
             pass
