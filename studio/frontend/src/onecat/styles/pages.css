@@ -4233,7 +4233,8 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
 }
 .oc-ota-spotlight-hero {
   position: relative;
-  height: 220px;
+  min-height: 244px;
+  padding: 28px 24px 24px;
   flex: none;
   display: flex;
   align-items: center;
@@ -4241,6 +4242,35 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   overflow: hidden;
   background: linear-gradient(155deg, #100b24 0%, #1a113b 48%, #261438 100%);
   color: #ffffff;
+}
+.oc-ota-hero-pills {
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
+}
+.oc-ota-hero-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgb(10 10 18 / 0.48);
+  border: 1px solid rgb(255 255 255 / 0.16);
+  font-size: 11px;
+  font-weight: 560;
+  color: rgb(255 255 255 / 0.92);
+}
+.oc-ota-hero-pill b {
+  color: #5eead4;
+  font-weight: 700;
+}
+.oc-ota-hero-pill.is-warm b {
+  color: #ffb470;
+}
+.oc-ota-hero-pill.is-violet b {
+  color: #c4b5fd;
+}
+.oc-ota-hero-pill.is-sky b {
+  color: #7dd3fc;
 }
 .oc-ota-spotlight-hero-copy {
   position: relative;
@@ -4357,6 +4387,11 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   -webkit-background-clip: text;
   background-clip: text;
 }
+.oc-ota-chapter[data-accent="gold"] .oc-ota-chapter-cat {
+  background: linear-gradient(120deg, #fbbf24, #fb923c);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
 .oc-ota-chapter-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -4377,6 +4412,314 @@ details[data-expanding="false"] > summary .lucide-chevron-down {
   font-size: 16px;
   font-weight: 700;
   color: var(--foreground);
+}
+.oc-ota-chapter-stats strong[data-tone="coral"] {
+  color: #fb923c;
+}
+.oc-ota-chapter-stats strong[data-tone="mint"] {
+  color: #34d399;
+}
+.oc-ota-chapter-stats strong[data-tone="violet"] {
+  color: #c084fc;
+}
+.oc-ota-chapter-stats strong[data-tone="cyan"] {
+  color: #38bdf8;
+}
+.oc-ota-vs-board {
+  border-radius: 14px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.oc-ota-vs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  font-weight: 620;
+  color: var(--foreground);
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.oc-ota-vs-head small {
+  font-weight: 500;
+  color: var(--muted-foreground);
+  font-size: 10.8px;
+}
+.oc-ota-vs-row {
+  display: grid;
+  grid-template-columns: 1.55fr 0.85fr 0.85fr 0.95fr 0.72fr;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.8px;
+}
+.oc-ota-vs-row.is-hdr {
+  font-size: 10.6px;
+  color: var(--muted-foreground);
+  font-weight: 600;
+}
+.oc-ota-vs-row .is-num {
+  text-align: right;
+}
+.oc-ota-vs-row .is-spec {
+  color: var(--foreground);
+  font-weight: 560;
+}
+.oc-ota-vs-row .is-dim {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11.3px;
+  text-align: right;
+}
+.oc-ota-vs-row .is-val {
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 11.8px;
+  text-align: right;
+}
+.oc-ota-vs-badge {
+  justify-self: end;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(251 146 60 / 0.16);
+  color: #fb923c;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+.oc-ota-model-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.oc-ota-model-tile {
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.oc-ota-model-tile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.oc-ota-model-tile-head strong {
+  font-size: 13px;
+  font-weight: 680;
+  color: var(--foreground);
+}
+.oc-ota-model-pill {
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 10.4px;
+  font-weight: 660;
+  white-space: nowrap;
+}
+.oc-ota-model-pill.is-gold {
+  background: rgb(251 191 36 / 0.16);
+  color: #f59e0b;
+}
+.oc-ota-model-pill.is-coral {
+  background: rgb(251 146 60 / 0.16);
+  color: #fb923c;
+}
+.oc-ota-model-pill.is-cyan {
+  background: rgb(56 189 248 / 0.16);
+  color: #38bdf8;
+}
+.oc-ota-model-pill.is-mint {
+  background: rgb(52 211 153 / 0.16);
+  color: #34d399;
+}
+.oc-ota-model-tile p {
+  margin: 0;
+  font-size: 11.7px;
+  line-height: 1.55;
+  color: var(--muted-foreground);
+}
+.oc-ota-bench-card {
+  padding: 19px 19px 17px;
+  background: radial-gradient(circle at 88% 12%, rgb(52 211 153 / 0.08), transparent 45%),
+    radial-gradient(circle at 12% 90%, rgb(56 189 248 / 0.07), transparent 45%),
+    #0e1015;
+  color: #f5f5f7;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+.oc-ota-bench-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.08);
+}
+.oc-ota-bench-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 650;
+  color: #f5f5f7;
+}
+.oc-ota-bench-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 10px rgb(52 211 153 / 0.8);
+}
+.oc-ota-bench-env {
+  font-family: var(--font-mono);
+  font-size: 10.8px;
+  color: #8c90a0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.05);
+  border: 1px solid rgb(255 255 255 / 0.08);
+}
+.oc-ota-bench-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.oc-ota-bench-item {
+  padding: 11px 13px;
+  border-radius: 13px;
+  background: rgb(255 255 255 / 0.032);
+  border: 1px solid rgb(255 255 255 / 0.065);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.oc-ota-bench-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.oc-ota-bench-model {
+  font-size: 12.8px;
+  font-weight: 660;
+  color: #f5f5f7;
+}
+.oc-ota-bench-model small {
+  font-weight: 500;
+  color: #8c90a0;
+  margin-left: 6px;
+  font-size: 11px;
+}
+.oc-ota-bench-delta {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11.2px;
+  font-weight: 720;
+  white-space: nowrap;
+}
+.oc-ota-bench-delta.is-mint {
+  background: rgb(52 211 153 / 0.15);
+  color: #34d399;
+}
+.oc-ota-bench-delta.is-cyan {
+  background: rgb(56 189 248 / 0.16);
+  color: #38bdf8;
+}
+.oc-ota-bench-delta.is-violet {
+  background: rgb(168 85 247 / 0.17);
+  color: #c084fc;
+}
+.oc-ota-bench-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.oc-ota-bar-line {
+  display: grid;
+  grid-template-columns: 42px 1fr 194px;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+}
+.oc-ota-bar-ver {
+  font-family: var(--font-mono);
+  color: #808496;
+  font-weight: 600;
+}
+.oc-ota-bar-ver.is-v21 {
+  color: #e6f9f1;
+}
+.oc-ota-bar-track-sm {
+  height: 8px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.06);
+  overflow: hidden;
+}
+.oc-ota-bar-fill-sm {
+  height: 100%;
+  border-radius: 999px;
+}
+.oc-ota-bar-fill-sm.is-old {
+  background: rgb(148 163 184 / 0.42);
+}
+.oc-ota-bar-fill-sm.is-mint {
+  background: linear-gradient(90deg, #10b981, #5eead4);
+}
+.oc-ota-bar-fill-sm.is-cyan {
+  background: linear-gradient(90deg, #0ea5e9, #67e8f9);
+}
+.oc-ota-bar-fill-sm.is-violet {
+  background: linear-gradient(90deg, #8b5cf6, #e879f9);
+}
+.oc-ota-bar-fill-sm.is-amber {
+  background: linear-gradient(90deg, #f97316, #facc15);
+}
+.oc-ota-bar-num {
+  font-family: var(--font-mono);
+  text-align: right;
+  color: #9ca3af;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.oc-ota-bar-num.is-hi {
+  color: #ffffff;
+  font-weight: 700;
+}
+.oc-ota-bench-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding-top: 2px;
+}
+.oc-ota-bench-chip {
+  font-size: 10.8px;
+  color: #a9adbc;
+  background: rgb(255 255 255 / 0.045);
+  border: 1px solid rgb(255 255 255 / 0.07);
+  padding: 3px 9px;
+  border-radius: 8px;
+}
+.oc-ota-bench-chip b {
+  color: #e5e7eb;
+  font-weight: 650;
+}
+@media (max-width: 640px) {
+  .oc-ota-model-grid {
+    grid-template-columns: 1fr;
+  }
+  .oc-ota-bar-line {
+    grid-template-columns: 38px 1fr 132px;
+  }
 }
 .oc-ota-chapter-stats span {
   font-size: 11.5px;

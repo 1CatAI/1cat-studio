@@ -679,145 +679,162 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
     title: string;
     body: string;
     highlights?: string[];
-    stats?: { value: string; label: string }[];
-    image: string;
-    alt: string;
+    stats?: { value: string; label: string; tone?: "coral" | "mint" | "violet" | "cyan" }[];
+    image?: string;
+    alt?: string;
+    kind?: "h3-vs" | "new-models" | "rt210-bench";
   }[] = [
     {
-      id: "1catrt-v2",
-      accent: "mint",
-      category: t("1CatRT V2 原生引擎", "1CatRT V2 Native Engine"),
+      id: "minimax-h3-creative",
+      accent: "coral",
+      category: t("原生多模态创作 · MiniMax-H3 图 / 音视频", "Native Multimodal Creation · MiniMax-H3"),
       title: t(
-        "26.3 万行纯 Rust + 14.2 万行 SM70 CUDA，彻底重构本地推理底座",
-        "263K lines of Pure Rust + 142K lines of SM70 CUDA 12.8",
+        "零 PyTorch / 零 ComfyUI 直出 2K 原图与立体声视频，V100 全面反超 RTX 3090",
+        "Zero-PyTorch 2K Images & Stereo Video — V100 Outpaces RTX 3090",
       ),
       body: t(
-        "1Cat Studio 1.0.0 正式迈入纯 Rust 推理时代。1CatRT 2.0.0 彻底脱离 Python、PyTorch 与复杂虚拟环境，以单可执行文件 + lib1cat_sm70.so 交付，原生支持 Ubuntu 22.04 / 24.04。全部 SM70（Tesla V100）算子采用 AOT 预编译与 PTX 零寄存器溢出审计，免除漫长的 torch.compile 等待，显著降低 CPU 调度延迟与主机内存开销。",
-        "1Cat Studio 1.0.0 enters the pure-Rust era. 1CatRT 2.0.0 eliminates Python, PyTorch, and venv conflicts with a single native binary + lib1cat_sm70.so for Ubuntu 22.04 & 24.04. Hand-tuned AOT SM70 CUDA 12.8 kernels eliminate JIT compilation waits while slashing CPU overhead.",
+        "创作中心原生接入 1CatRT MiniMax-H3-Image（INT8 ConvRot / NVFP4 双精度常驻加载，多比例与 2K 内部精绘）及 MiniMax-H3-Video（Ref2VA 8 步 Turbo LoRA + 32kHz 立体声，支持多图/多视频参考）。依托自研 SM70 Register-P FA2-v100（74.4 TFLOPS, +30.8%）与 Sol-VAE 24L（PSNR 40.30 dB），4×V100 实测全面反超 RTX 3090。",
+        "Native 1CatRT MiniMax-H3-Image (INT8 ConvRot / NVFP4 resident loader, multi-aspect & 2K internal refine) and MiniMax-H3-Video (Ref2VA 8-step Turbo LoRA + 32kHz stereo with multi-image/video refs). Powered by SM70 Register-P FA2-v100 (74.4 TFLOPS) and Sol-VAE 24L (40.30 dB PSNR), 4×V100 outpaces RTX 3090 across all video benchmarks.",
       ),
       stats: [
-        { value: "26.3 万行", label: t("Pure Rust 2024", "Pure Rust 2024") },
-        { value: "14.2 万行", label: t("SM70 CUDA 12.8", "SM70 CUDA 12.8") },
-        { value: "0 依赖", label: t("无 Python / PyTorch", "No Python / PyTorch") },
-        { value: "AOT", label: t("免 JIT 原生算子", "Zero-JIT Kernels") },
+        { value: "1.32 s", label: t("4×V100 1K 6步直出", "4×V100 1K (6-step)"), tone: "coral" },
+        { value: "3.65 s", label: t("2048² 4MP DiT (60.7% MFU)", "2048² 4MP DiT (60.7% MFU)"), tone: "coral" },
+        { value: "2.05×", label: t("3s 480p 视频反超 3090", "3s 480p vs RTX 3090"), tone: "mint" },
+        { value: "1.75×", label: t("5s 768p 高清反超 3090", "5s 768p HD vs RTX 3090"), tone: "mint" },
       ],
-      image: "/release-notes/1.0.0/1catrt-hero.jpg",
-      alt: t("1CatRT 官方主视觉：26.3 万行 Pure Rust 2024 与 14.2 万行 SM70 CUDA 12.8", "1CatRT official banner"),
+      kind: "h3-vs",
+      highlights: [
+        t(
+          "文本与创作统一顶栏模型切换：同卡互斥一键切换，消除 3.2s 前端冗余开销，16GB 卡低显存模式仅占 9.55~13.76 GiB",
+          "Unified topbar model switcher across chat & creative models, cutting 3.2s UI overhead (9.55–13.76 GiB in 16GB low-VRAM mode)",
+        ),
+        t(
+          "画廊渐进式高清灯箱 & 工作流打通：支持一键发送画布、复用参数、用作视频参考图，去掉冗余随机种子并支持关闭失败卡片",
+          "Progressive HD gallery lightbox with one-click Send to Canvas, Reuse Params, Use as Video Ref, and dismissible failed cards",
+        ),
+      ],
+      image: "/release-notes/1.1.0/creative-h3.jpg",
+      alt: t("1Cat Studio 1.1.0 创作工作台 MiniMax-H3-Image 实机界面", "1Cat Studio 1.1.0 MiniMax-H3 creative workbench"),
     },
     {
-      id: "v2-runtime-ops",
-      accent: "orange",
-      category: t("极速冷启 · 显存休眠 · 智能调度", "Fast Reload · Sleep/Wake · LPM"),
+      id: "new-models-multimodal",
+      accent: "gold",
+      category: t("全新模型支持与多模态全面解锁", "New Models & Full Multimodal Unlock"),
       title: t(
-        ".1cw 持久化预打包秒级启动，显存一键休眠 3 秒唤醒",
-        "Persistent .1cw fast reload, instant GPU Sleep/Wake & LPM caching",
+        "49 款实机验证模型阵营再扩容：混合精度新权重、视觉识图与创作模型全齐活",
+        "49 Verified Models: Mixed NVFP4/FP8, Vision Unlock & Creative Suite",
       ),
       body: t(
-        "首次加载 Safetensors / GGUF 自动并行预打包为按卡切分的 .1cw 持久化分片（支持实时 GB 进度显示），二次加载直接 mmap 秒级就绪；内置显存休眠（Sleep / Wake）能力，临时腾卡后数秒即可原地唤醒；默认开启最长前缀匹配（LPM）与 FlashStates 混合状态检查点，多轮对话与 Agent 场景显著降低首字延迟。",
-        "First launch auto-packs raw checkpoints into persistent per-rank .1cw shards with live GB progress so subsequent starts mmap in seconds. One-click GPU Sleep/Wake frees VRAM on demand, while LPM + FlashStates prefix caching slashes TTFT in multi-turn and Agent workloads.",
+        "在原有旗舰基础上，1.1.0 × 1CatRT 2.1.0 同步拓展多模态创作与文本新模型生态：新增 RedHatAI 混合 NVFP4/FP8 权重与 MiniMax-H3 图/视频全家桶，正式解锁 Muse-Glimmer 1.5 30B 视觉输入与 1M 超长窗，补齐外挂 --mmproj 视觉塔、GLM-5 工具语法及 MiniMax / Meta 官方图标。",
+        "Expands to 49 verified models: adds RedHatAI mixed NVFP4/FP8 and the MiniMax-H3 image/video suite, unlocks Muse-Glimmer 1.5 30B vision & native 1M context, adds external --mmproj vision encoders, GLM-5 tool syntax, and official MiniMax & Meta logos.",
       ),
-      highlights: [
-        t("透明 .1cw 本地持久化缓存，按分片数自动匹配 TP 并行宽度", "Transparent .1cw local cache with automatic TP width matching"),
-        t("显存一键休眠释放，数秒原地唤醒无需重启引擎", "One-click VRAM Sleep/Wake without restarting the server"),
-        t("支持双开模型独立用卡与外部 V2 进程一键接管", "Concurrent dual-model serving & external V2 process adoption"),
-      ],
-      image: "/release-notes/1.0.0/v2-engine.png",
-      alt: t("1CatRT V2 引擎运行状态卡片：显存休眠、AOT SM70、MTP·3 与前缀缓存", "1CatRT V2 live service hero card"),
+      kind: "new-models",
+      image: "/release-notes/1.1.0/new-models.png",
+      alt: t("1Cat Studio 1.1.0 模型库：Meta 官方图标、Muse-Glimmer 多模态与 12 模型分类", "1Cat Studio 1.1.0 model catalog with Meta icon and multimodal badges"),
     },
     {
-      id: "v2-kv-spec",
+      id: "rt210-kernel-speedup",
+      accent: "mint",
+      category: t("1CatRT 2.1.0 内核全面提速", "1CatRT 2.1.0 Kernel & KV Speedup"),
+      title: t(
+        "157 项引擎提交深度重写 SM70 算子，主流旗舰吞吐与纯 GPU KV 双线暴涨",
+        "157 Engine Commits: Rewritten SM70 Kernels & Massive KV Capacity Gains",
+      ),
+      body: t(
+        "1CatRT 2.1.0 落地 NVFP4/MXFP4 专家预填单读（−42%）、d128 预填注意力（−31%）、Mistral 5 索引快 4×、Vision Tensor Core 快 23–32% 与无 NVLink 机型 PCIe P2P 独立解锁；结合默认释放 Mini-PD 显存与解码前沿滚动前缀检查点，主流模型在速度、纯 GPU KV 容量与 24-Agent 长程并发上全面跃升。",
+        "Single-read NVFP4/MXFP4 expert prefill (−42%), d128 prefill attention (−31%), 4× faster Mistral 5 indexing, +23–32% Vision TC, standalone PCIe P2P without NVLink, plus rolling prefix checkpoints driving massive gains across 24-Agent workloads.",
+      ),
+      kind: "rt210-bench",
+    },
+    {
+      id: "unified-host-kv",
       accent: "violet",
-      category: t("多精度 KV · HiCache · 投机加速", "KV Codecs · HiCache · Speculation"),
+      category: t("统一分层 Host KV · 主机内存扩显存", "Unified Tiered Host KV & Premix L2"),
       title: t(
-        "FP16 到 4-bit 全谱 KV 编码 + 原生动态 MTP / DFlash2 / DSpark",
-        "Full FP16-to-4-bit KV codecs + native dynamic speculative decoding",
+        "把主机内存无缝当作在线 KV 与状态池，24 并发多轮 Agent 提速 8.43×",
+        "Turn Host RAM into Online KV & State Pool — 8.43× Faster 24-Agent Turns",
       ),
       body: t(
-        "面向超长上下文与高并发全面开放 1CatRT V2 调优能力：支持 FP16（无损）、INT8（2× 容量）、FP8 E4M3、TQ4-NC（4-bit 极致容量）与 NVFP4 五档 KV Cache 编码，可叠加 L2 主机内存 HiCache 与最高 64 路并发；原生集成动态投机解码（MTP·3 / DFlash2 / DSpark7），单卡/多卡吞吐实现跨越式提升。",
-        "Unlocks full 1CatRT V2 tuning: FP16, INT8, FP8 E4M3, TQ4-NC (4-bit), and NVFP4 KV codecs, optional L2 pinned-RAM HiCache, up to 64 concurrent sequences, and native dynamic speculative decoding (MTP-3, DFlash2, DSpark7).",
+        "面向大权重模型与高并发多轮 Agent 的显存瓶颈，Studio 1.1.0 全面适配 1CatRT 2.1.0 Active Sparse Host KV 与零配置 Premix L1/L2 前缀状态分层：提供「自动状态池 / 指定容量 / 关闭」三态直控，并结合 onecat plan --json 实时估算主机内存占用，热路径零掉速、逐 bit 一致。",
+        "Full Studio support for 1CatRT 2.1.0 Active Sparse Host KV (Auto / Manual GB / Off) with exact onecat plan --json RAM estimates and zero-config Premix L1/L2 prefix state tiering — zero hot-path overhead and bit-exact recovery.",
+      ),
+      stats: [
+        { value: "2.06M", label: t("Flash-Next 总 KV (32G RAM)", "Flash-Next KV (32G RAM)"), tone: "violet" },
+        { value: "8.43×", label: t("24 并发 Premix L2 次轮提速", "24-Agent Premix L2 Speedup"), tone: "mint" },
+        { value: "99.17%", label: t("次轮前缀命中 (原 6.36%)", "Turn-2 Hit Rate (vs 6.36%)"), tone: "cyan" },
+        { value: t("0 次", "0"), label: t("KV 整块驱逐 · 逐 bit 无损", "KV Evictions · Bit-Exact") },
+      ],
+      highlights: [
+        t(
+          "解锁 DeepSeek-V4.1 Host KV & 高阶引擎参数：开放 Mini-PD Prefill 通道、QSA 稀疏索引存储、L3 NVMe 卸载与默认贪婪采样直控",
+          "Unlocks DeepSeek-V4.1 Host KV, Mini-PD prefill lanes, QSA sparse index storage, L3 NVMe offload & default-greedy controls",
+        ),
+        t(
+          "Premix L2 零配置默认开启：打破早期 16 槽上限，24 并发次轮总耗时从 35.32s 骤降至 4.19s，64GB 小内存主机自动钳位零 OOM",
+          "Zero-config Premix L2 slashes 24-Agent turn-2 latency from 35.32s to 4.19s with automatic cgroup/meminfo OOM clamping",
+        ),
+        t(
+          "多机与多架构生态拓展：1CatRT 2.1.0 新增 DeepSeek 12 卡 PP3×TP4（省 25% 卡）与 RTX 3090 SM86 原生后端，Studio 已就绪多架构探测兼容",
+          "Adds DeepSeek 12-GPU PP3×TP4 (25% fewer GPUs) & RTX 3090 SM86 backend compatibility with multi-arch lib1cat_sm*.so detection",
+        ),
+      ],
+      image: "/release-notes/1.1.0/host-kv-210.png",
+      alt: t("Studio 1.1.0 高级启动配置：主机内存扩容 Host KV 三态、Mini-PD 与 QSA", "Studio 1.1.0 Host KV 3-state, Mini-PD and QSA tuning controls"),
+    },
+    {
+      id: "agent-dsh-030",
+      accent: "cyan",
+      category: t("Agent 生产力与测速体验进化", "Agent Productivity & Stabilized Telemetry"),
+      title: t(
+        "内置升级 DeepSeek Harness 0.3.0-rc.5，真流式工具输出 + 稳态实时测速",
+        "Bundled DeepSeek Harness 0.3.0-rc.5, True Streaming Tools & Jitter-Free HUD",
+      ),
+      body: t(
+        "随 Studio 安装包同步内置升级 DeepSeek Harness 至 0.3.0-rc.5 并自动清理旧版残留；融合 1CatRT 2.1.0 架构级 O(n) 三协议增量工具流状态机，OpenAI / Anthropic / Responses 复杂工具调用实现逐 token 实时打字机输出，并彻底打磨粘贴图片气泡与测速条稳定性。",
+        "Bundles DeepSeek Harness 0.3.0-rc.5 with automatic stale-vendor cleanup, pairs with 1CatRT 2.1.0 O(n) incremental tool streaming across all 3 protocols, and polishes pasted-image bubbles and live tok/s telemetry.",
       ),
       highlights: [
-        t("自动调优（AUTO）按显存自动分配最优上下文与并发", "Auto-tune automatically resolves VRAM-optimal context & concurrency"),
-        t("支持 .1cw 内置 DFlash2 草稿识别与同精度本地草稿自动关联", "Built-in .1cw DFlash2 detection & precision-matched draft auto-linking"),
-        t("支持 256K / 512K / 1M 上下文预设与多模态视觉塔按需省显存开关", "256K/512K/1M context presets & on-demand multimodal vision toggle"),
+        t(
+          "实时测速稳如磐石：优先采纳 1CatRT 2.1.0 精确 usage.timings 与 onecat_* 指标，锁定速度胶囊宽度，根治工具调用期测速时有时无与数字跳变",
+          "Adopts exact 1CatRT 2.1.0 usage.timings & onecat_* metrics with width-locked HUD chips to eliminate tool-call speed drops & jitter",
+        ),
+        t(
+          "粘贴图片气泡焕新：截图直接在对话气泡内渲染圆角缩略图与全屏灯箱（防清理持久化镜像），read_image 工具卡精简为「查看图片」",
+          "Renders pasted images as clean rounded thumbnails with durable mirroring & fullscreen lightbox, simplifying read_image cards",
+        ),
       ],
-      image: "/release-notes/1.0.0/v2-profile-tuning.png",
-      alt: t("1CatRT V2 模型运行预设面板：自动调优、1M 上下文、64 并发与 MTP 加速", "1CatRT V2 profile tuning modal"),
+      image: "/release-notes/1.1.0/agent-dsh030.png",
+      alt: t("1Cat Studio 1.1.0 Agent 工作台：DeepSeek Harness 0.3.0-rc.5 与稳态速度栏", "1Cat Studio 1.1.0 Agent workbench with DeepSeek Harness 0.3.0-rc.5"),
     },
     {
-      id: "flagship-models",
-      accent: "purple",
-      category: t("旗舰新模型库", "Flagship Model Library"),
-      title: t(
-        "Mistral 5 · NemoChonk 与 Muse-Glimmer 1.5 原生入库",
-        "Mistral 5 NemoChonk & Muse-Glimmer 1.5 built-in",
-      ),
-      body: t(
-        "模型库新增两大重磅 1CatRT 原生旗舰家族：Mistral 5 架构的 NemoChonk-Nano-95B-A7B-Preview（MXFP4，支持 1M 上下文、Pixtral 图像理解、工具调用、MTP·3 与 low/high/max 三档推理思考强度）；以及 Muse-Glimmer-1.5-30B（BF16 / NVFP4，支持强制思考控制与 DFlash2 140+ tok/s 极速解码）。同步收录 Flash-Next DFlash2 草稿。",
-        "Adds two flagship 1CatRT-native families: NemoChonk-Nano-95B-A7B-Preview (MXFP4, 1M context, Pixtral vision, tool calling, MTP-3, 3-tier reasoning effort) and Muse-Glimmer-1.5-30B (BF16/NVFP4, required thinking controls, 140+ tok/s DFlash2), plus Flash-Next DFlash2 draft.",
-      ),
-      image: "/release-notes/1.0.0/flagship-models.png",
-      alt: t("模型库 12 分类与 Mistral 5 NemoChonk 卡片展示", "Model library with Mistral 5 and Muse-Glimmer categories"),
-    },
-    {
-      id: "api-gateway",
-      accent: "cyan",
-      category: t("多协议统一网关 · LoRA 热加载", "Multi-Protocol Gateway & LoRA"),
-      title: t(
-        "一套端点原生兼容 OpenAI、Responses 与 Anthropic",
-        "One endpoint for OpenAI, Responses & Anthropic (Claude Code ready)",
-      ),
-      body: t(
-        "无需额外中转层，Studio 同一地址同时提供 /v1/chat/completions、/v1/responses、/v1/messages（原生支持 x-api-key 直连 Claude Code / Cursor / Codex）与 /v1/embeddings；内置一键客户端配置复制、运行时 LoRA 适配器热加载与按名路由，并新增 3000s 长思考请求超时保护。",
-        "Zero external proxies needed: serves Chat, Responses, Anthropic Messages (x-api-key ready for Claude Code, Cursor & Codex), and Embeddings from one URL, with copy-ready snippets, live LoRA hot-loading/routing, and 3000s long-reasoning timeouts.",
-      ),
-      image: "/release-notes/1.0.0/api-gateway.png",
-      alt: t("服务页多端一键接入配置（Claude Code / dsh / Cursor / Python / cURL）", "Multi-protocol client quick-connect panel"),
-    },
-    {
-      id: "telemetry-insights",
-      accent: "sky",
-      category: t("全协议吞吐与缓存洞察", "Unified Telemetry & Cache Insights"),
-      title: t(
-        "三协议实时计量，真实解码速度与前缀缓存命中一目了然",
-        "Unified throughput & prompt-cache analytics across all protocols",
-      ),
-      body: t(
-        "无论通过内置聊天、Agent、OpenAI API 还是 Anthropic Claude Code 发起请求，均实时统计总吞吐量、平均解码速度（tok/s）、前缀缓存命中率与请求成功率，并以分时段柱状图直观呈现，方便对比不同模型、KV 精度与投机加速策略的实际收益。",
-        "Tracks tokens, live decode tok/s, prompt-cache hit ratios, and success rates uniformly across Chat, Agent, OpenAI, Responses, and Anthropic traffic with time-bucketed breakdowns.",
-      ),
-      image: "/release-notes/1.0.0/multi-protocol.png",
-      alt: t("Token 吞吐与前缀缓存命中洞察看板", "Token throughput and prefix cache hit dashboard"),
-    },
-    {
-      id: "storage-disks",
+      id: "nvlink-live-matrix",
       accent: "emerald",
-      category: t("存储盘智能管理", "Unified Storage Manager"),
+      category: t("NVLink 实时光纤互联矩阵", "Real-Time NVLink Optical Matrix"),
       title: t(
-        "自动识别本机硬盘，模型下载与 .1cw 缓存一盘搞定",
-        "Auto-detect disks, keep models & .1cw cache on one drive",
+        "直采 1CatRT 真实集合通信流量，全互联拓扑与实时示波器一目了然",
+        "Live 1CatRT Collective Telemetry with Mesh Topology & Oscilloscope",
       ),
       body: t(
-        "设置页自动扫描系统已挂载的 NVMe、本地数据盘、系统盘与 NFS 网络存储，实时展示容量使用率与读写权限并智能推荐最大本地盘；一键即可将模型下载目录、1CatRT .1cw 预打包缓存与 ModelScope 下载临时缓存统一切换到大容量盘，彻底告别系统盘爆满。",
-        "Automatically detects mounted NVMe, data disks, system root, and NFS shares, recommends the largest writable local drive, and unifies model downloads, .1cw pack cache, and ModelScope temp cache in one click.",
+        "性能与能效页全新上线 NVLink 实时光纤互联矩阵与聚合吞吐示波器，直连 1CatRT /v1/nvlink 底层集合通信字节遥测，动态呈现 4 卡全互联 Mesh 每条通路的实时双向带宽、峰值速率、通信频次与累计交互量（无 NVLink 的 PCIe 机器自动显示「不可用」）。",
+        "Fuses real 1CatRT /v1/nvlink collective byte telemetry into an interactive optical mesh & live oscilloscope showing per-lane TX/RX bandwidth, peak rates, ops/sec, and cumulative volume (gracefully marks PCIe-only rigs unavailable).",
       ),
-      image: "/release-notes/1.0.0/storage-disks.png",
-      alt: t("设置页模型与缓存存储盘自动识别与切换界面", "Unified model and pack-cache disk selector in Settings"),
+      image: "/release-notes/1.1.0/nvlink-live.png",
+      alt: t("1Cat Studio 1.1.0 性能与能效页：NVLink 实时光纤互联矩阵与示波器看板", "1Cat Studio 1.1.0 real-time NVLink optical fabric and oscilloscope"),
     },
     {
-      id: "browser-sudo-auth",
-      accent: "coral",
-      category: t("远程一键授权", "Remote Browser Authorization"),
+      id: "embedded-ssh-assist",
+      accent: "purple",
+      category: t("内嵌一键 SSH 远程协助", "Embedded One-Click SSH Remote Assist"),
       title: t(
-        "浏览器内直接完成 GPU 控制授权，无需 SSH 登录服务器",
-        "Authorize GPU power controls directly inside the browser",
+        "浏览器内免装客户端直连官方排查节点，唯一节点名杜绝并发冲突",
+        "Zero-Install Browser-Authorized Temporary SSH Tunnel with Unique Node IDs",
       ),
       body: t(
-        "面向远程浏览器运维场景，点击「授权并启用」直接弹出安全 sudo 密码窗口即可一次性完成受限 GPU 控制助手安装，解锁省电 / 均衡 / 性能三档功耗策略；自动识别当前服务账号并支持切换管理员用户名，密码仅走内存管道直传本机 sudo，绝不落盘、不写日志。",
-        "Remote operators can authorize bounded GPU power/clock controls via an in-browser sudo dialog without SSH; credentials pass strictly over a one-shot stdin pipe and are never stored or logged.",
+        "针对远程浏览器使用场景，设置页「远程诊断模式」原生内嵌一键临时 SSH 远程协助：无需用户手动在宿主机终端安装任何第三方软件，输入管理员密码授权即可建立受控临时隧道；自动按「日期 + 随机串」生成唯一节点名避免多用户冲突，到期或手动断开即刻彻底关闭。",
+        "Built straight into Settings → Remote Diagnostics: authorize with sudo in-browser to open a time-limited diagnostic tunnel without installing external agents, using collision-free date+random node IDs that tear down cleanly on expiry.",
       ),
-      image: "/release-notes/1.0.0/browser-sudo-auth.png",
-      alt: t("浏览器内服务器管理员 sudo 授权弹窗", "In-browser sudo authorization modal for GPU controls"),
+      image: "/release-notes/1.1.0/ssh-assist.png",
+      alt: t("1Cat Studio 1.1.0 设置页：远程诊断模式与内嵌一键 SSH 远程协助", "1Cat Studio 1.1.0 embedded one-click SSH remote assist panel"),
     },
   ];
 
@@ -826,96 +843,64 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
     items: { badge: "new" | "opt" | "fix"; label: string; text: string }[];
   }[] = [
     {
-      heading: t("1CatRT V2 深度适配与内核特性", "1CatRT V2 Engine Integration"),
+      heading: t("本地管理与交互细节打磨", "Local Management & UI Craft"),
       items: [
         {
-          badge: "new",
-          label: t("新增", "NEW"),
+          badge: "opt",
+          label: t("优化", "OPT"),
           text: t(
-            "自动发现本机 onecat 二进制、执行 `onecat doctor --json` 与 `onecat plan --json` 预检，并支持接管外部运行中的 V2 进程。",
-            "Auto-discovers local onecat binaries, runs doctor/plan preflight checks, and adopts external running V2 processes.",
-          ),
-        },
-        {
-          badge: "new",
-          label: t("新增", "NEW"),
-          text: t(
-            "完整透传 Compact Prefill Lane、LPM 调度、FlashStates 混合状态检查点与思考 Token 预算（thinking_token_budget）。",
-            "Exposes Compact Prefill Lane, LPM scheduling, FlashStates checkpoints, and thinking_token_budget controls.",
-          ),
-        },
-        {
-          badge: "new",
-          label: t("新增", "NEW"),
-          text: t(
-            "首次 .1cw 预打包期间实时监控分片写入字节数并展示真实 GB 进度，避免大权重打包触发卡顿误报或超时中止。",
-            "Monitors live .1cw shard write bytes during first-load auto-packing to display real GB progress and prevent false stall aborts.",
+            ".1cw 本地预打包缓存从设置页迁至「模型 → 已下载」并支持自动清理，与已下载权重同页集中管理；全站弹窗精准居中对齐工作区。",
+            "Moves .1cw pre-pack cache management to Models → Downloaded with auto-cleanup and centers all modals on the workspace column.",
           ),
         },
         {
           badge: "opt",
           label: t("优化", "OPT"),
           text: t(
-            "V2 自动配置默认显存上限提升至 90%；兼容旧版 Python 1Cat-vLLM (1.x) 并存与按模型架构自动校验运行环境兼容性。",
-            "Raises V2 auto-profile VRAM utilization default to 90% while preserving side-by-side Python 1Cat-vLLM (1.x) compatibility checks.",
+            "修复配置差异误报横幅、弹窗提示框焦点捕获、下拉弹层半透明穿帮、Agent 分屏换行与多处英文文案残留，补齐移动端顶栏与视觉对比度细节。",
+            "Eliminates false profile-diff banners, modal tooltip autofocus traps, transparent popovers, split-pane wrap issues, and i18n leaks.",
           ),
         },
       ],
     },
     {
-      heading: t("模型库与下载链路加固", "Model Library & Download Resilience"),
+      heading: t("低负载性能与静默诊断闭环", "Low-Overhead Runtime & Diagnostics"),
       items: [
-        {
-          badge: "new",
-          label: t("新增", "NEW"),
-          text: t(
-            "运行环境下载升级为 64KB 细粒度分块与 25s 停滞/龟速自动熔断，断流自动切换香港 / 德国 / 镜像节点断点续传。",
-            "Upgrades runtime downloads with 64KB chunks and 25s stall/slow-speed circuit breaking across multi-mirror fallbacks.",
-          ),
-        },
-        {
-          badge: "fix",
-          label: t("修复", "FIX"),
-          text: t(
-            "修复运行环境下载卡死时点「取消安装」无响应的问题（补齐 install_runtime 强杀白名单）。",
-            "Fixes unresponsive runtime install cancellation by adding install_runtime to the worker SIGKILL grace list.",
-          ),
-        },
-        {
-          badge: "fix",
-          label: t("修复", "FIX"),
-          text: t(
-            "修复 BF16 / ModelOpt 权重误标 UNKNOWN / MODELOPT、.1cw 打包目录与 -assistant 草稿撞名，以及本地导入 Muse-Glimmer 未自动关联草稿的问题。",
-            "Fixes BF16/ModelOpt quantization detection, .1cw pack & -assistant draft naming collisions, and local Muse-Glimmer draft auto-linking.",
-          ),
-        },
-      ],
-    },
-    {
-      heading: t("稳定性与 14 项实机体验打磨", "Stability & 14 Live-Audited Polish Fixes"),
-      items: [
-        {
-          badge: "fix",
-          label: t("修复", "FIX"),
-          text: t(
-            "修复 .1cw 内置 DFlash2 锁定保存按钮、运行时统计字段（rounds_by_k 等）污染配置库、V2 非 2 的幂显卡数未即时拦截的问题。",
-            "Fixes bundled .1cw DFlash2 locking Save/Reload, telemetry polluting speculative_config, and non-power-of-two V2 GPU count validation.",
-          ),
-        },
-        {
-          badge: "fix",
-          label: t("修复", "FIX"),
-          text: t(
-            "修复 V2 引擎日志弹窗残留 ANSI 颜色转义乱码、缓存盘空间不足缺少一键跳转引导、服务页已停止状态与「重试启动」按钮图标错位。",
-            "Fixes raw ANSI codes in engine logs, adds one-click disk-full Settings guidance, and fixes stopped-state & Retry button icon alignment.",
-          ),
-        },
         {
           badge: "opt",
           label: t("优化", "OPT"),
           text: t(
-            "全站统一 1CatRT 品牌标识与 DFlash2 / AOT SM70 文案，移除卡片重复体积显示与弹窗重复无障碍标题，补齐操作按钮胶囊徽章样式。",
-            "Unifies 1CatRT branding, DFlash2/AOT SM70 badges, removes duplicate card sizes and modal titles, and refines pill badge styling.",
+            "彻底消除空闲期 NVML / SQLite 轮询风暴，大幅降低待机 CPU 与磁盘开销，并显著加快模型目录、NVLink 与功耗档位响应速度。",
+            "Eliminates idle NVML and SQLite polling storms, slashing idle CPU load while accelerating catalog, NVLink, and power-mode endpoints.",
+          ),
+        },
+        {
+          badge: "new",
+          label: t("新增", "NEW"),
+          text: t(
+            "内置零隐私（零 PII）静默崩溃与安装失败诊断上报，仅采集脱敏环境摘要与错误栈，绝不读取提示词、代码或密钥，加速问题定位闭环。",
+            "Adds silent zero-PII crash and install-failure telemetry collecting only sanitized environment metadata and tracebacks.",
+          ),
+        },
+      ],
+    },
+    {
+      heading: t("系统稳定性与底层死锁清零", "Stability & Deadlock Elimination"),
+      items: [
+        {
+          badge: "fix",
+          label: t("修复", "FIX"),
+          text: t(
+            "合入社区 PR #41，修复宿主机重启后残留旧 PID 干扰导致无法自动恢复上次运行模型的问题；同步完善多实例互斥与代理健壮性。",
+            "Integrates community PR #41 fixing stale PID interference on boot auto-restore, alongside multi-instance and proxy hardening.",
+          ),
+        },
+        {
+          badge: "fix",
+          label: t("修复", "FIX"),
+          text: t(
+            "1CatRT 2.1.0 全面清零 mHC 80-CTA barrier 死锁、cuBLAS 首次加载互锁（error 719）、575.x 驱动普通内存拷贝死锁与 libcuda 读写锁死锁，并新增 /ready 503 stalled 活性探测。",
+            "Eliminates mHC 80-CTA, cuBLAS first-load (error 719), 575.x driver memcpy, and libcuda rwlock deadlocks, plus /ready 503 stalled probing.",
           ),
         },
       ],
@@ -960,7 +945,10 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
           <p className="oc-ota-subtitle">
             {available && release?.headline
               ? release.headline
-              : t("纯 Rust 1CatRT V2 时代 · 更轻、更快、更懂你", "Pure-Rust 1CatRT V2 era · Lighter, faster, local by design")}
+              : t(
+                  "原生 MiniMax-H3 图/音视频创作 · 1CatRT 2.1.0 全面提速 · 更轻、更快、更懂你",
+                  "Native MiniMax-H3 Creation · 1CatRT 2.1.0 Speedup · Lighter, faster, local by design",
+                )}
           </p>
         </div>
       </div>
@@ -1431,16 +1419,30 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
             <SilkHeroArt />
             <div className="oc-ota-spotlight-hero-copy">
               <span className="oc-ota-spotlight-kicker">
-                {t("重磅大版本体验升级", "MAJOR RELEASE UPGRADE")}
+                {t("重磅功能与性能大升级 · STUDIO 1.1.0 × 1CATRT 2.1.0", "MAJOR UPGRADE · STUDIO 1.1.0 × 1CATRT 2.1.0")}
               </span>
               <span className="oc-ota-spotlight-ver">{heroVersion}</span>
-              <h2>1Cat Studio</h2>
+              <h2>1Cat Studio × 1CatRT 2.1.0</h2>
               <p>
                 {t(
-                  "纯 Rust 1CatRT V2 时代 · 更快、更轻、开箱即用",
-                  "Pure-Rust 1CatRT V2 era · Faster, lighter, ready out of the box",
+                  "原生 MiniMax-H3 图/音视频创作 · 新模型与视觉解锁 · 算子与 KV 全面提速 · NVLink 实时可观测",
+                  "Native MiniMax-H3 Creation · New Models & Vision · 1CatRT 2.1.0 Speedup · Live NVLink Matrix",
                 )}
               </p>
+              <div className="oc-ota-hero-pills">
+                <span className="oc-ota-hero-pill is-warm">
+                  {t("H3 2K 生图", "H3 2K Image")} <b>3.65 s</b>
+                </span>
+                <span className="oc-ota-hero-pill">
+                  {t("H3 视频", "H3 Video")} <b>2.05×</b> {t("反超 3090", "vs 3090")}
+                </span>
+                <span className="oc-ota-hero-pill is-sky">
+                  {t("24-Agent 首字", "24-Agent TTFT")} <b>−98%</b>
+                </span>
+                <span className="oc-ota-hero-pill is-violet">
+                  {t("Host KV 扩至", "Host KV up to")} <b>2.06M</b>
+                </span>
+              </div>
             </div>
           </div>
           <div className="oc-dialog-body oc-ota-spotlight-body">
@@ -1463,19 +1465,208 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                     <h3>{chapter.title}</h3>
                     <p>{chapter.body}</p>
                   </div>
-                  <div className="oc-ota-shot-frame">
-                    <img
-                      src={chapter.image}
-                      alt={chapter.alt}
-                      loading={idx === 0 ? "eager" : "lazy"}
-                    />
-                  </div>
+                  {chapter.image && (
+                    <div className="oc-ota-shot-frame">
+                      <img
+                        src={chapter.image}
+                        alt={chapter.alt || chapter.title}
+                        loading={idx === 0 ? "eager" : "lazy"}
+                      />
+                    </div>
+                  )}
+                  {chapter.kind === "rt210-bench" && (
+                    <div className="oc-ota-shot-frame">
+                      <div className="oc-ota-bench-card">
+                        <div className="oc-ota-bench-top">
+                          <div className="oc-ota-bench-title">
+                            <span className="oc-ota-bench-dot" aria-hidden="true" />
+                            <span>{t("1CatRT 2.0.0 → 2.1.0 实测提速与 KV 扩容对比", "1CatRT 2.0.0 → 2.1.0 Speed & KV Benchmarks")}</span>
+                          </div>
+                          <span className="oc-ota-bench-env">4× V100-SXM2-32GB · 1,530 MHz</span>
+                        </div>
+                        <div className="oc-ota-bench-list">
+                          {[
+                            {
+                              model: "Gemma-4 26B FP16",
+                              sub: t("单发解码 · C4 518 / C8 796 tok/s", "Single decode · C4 518 / C8 796 tok/s"),
+                              delta: "+104% ~ +117%",
+                              tone: "mint",
+                              oldPct: 49,
+                              newPct: 100,
+                              oldLabel: "2.0.0",
+                              oldVal: "108.5 tok/s",
+                              newVal: "221.0 tok/s",
+                              barClass: "is-mint",
+                            },
+                            {
+                              model: "Flash-Next NVFP4",
+                              sub: t("纯 GPU KV · 24-Agent 聚合 2,244 t/s (+49%)", "Pure GPU KV · 24-Agent 2,244 t/s (+49%)"),
+                              delta: "KV +102% · TTFT −98%",
+                              tone: "cyan",
+                              oldPct: 49.5,
+                              newPct: 100,
+                              oldLabel: "2.0.0",
+                              oldVal: "465K KV · 21.4s TTFT",
+                              newVal: "938K KV · 408ms TTFT",
+                              barClass: "is-cyan",
+                            },
+                            {
+                              model: "Qwen4-35B-A3B NVFP4 · DF7",
+                              sub: t("纯 GPU KV · C16 满宽聚合 4,442 tok/s", "Pure GPU KV · C16 4,442 tok/s"),
+                              delta: t("+41.3% KV · C32 零抢占", "+41.3% KV · Zero Preempt"),
+                              tone: "mint",
+                              oldPct: 70.7,
+                              newPct: 100,
+                              oldLabel: "2.0.0",
+                              oldVal: "3.87M KV · FP8 18.3K",
+                              newVal: "5.47M KV · FP8 20.7K",
+                              barClass: "is-mint",
+                            },
+                            {
+                              model: "Inkling-2-Mini",
+                              sub: t("TP2 8K 冷预填提速 · TP4 KV 扩至 1.35M", "TP2 8K cold prefill · TP4 KV 1.35M"),
+                              delta: t("冷预填 +51.3%", "Prefill +51.3%"),
+                              tone: "violet",
+                              oldPct: 66,
+                              newPct: 100,
+                              oldLabel: "2.0.0",
+                              oldVal: "2.41K tok/s",
+                              newVal: "3.65K tok/s",
+                              barClass: "is-violet",
+                            },
+                            {
+                              model: "Mistral 5 & Muse-Glimmer",
+                              sub: t("滚动前缀检查点 · 24-Agent +38% / +11%", "Rolling prefix checkpoint · 24-Agent +38%/+11%"),
+                              delta: t("命中率 97.9% / 99.6%", "Hit 97.9% / 99.6%"),
+                              tone: "mint",
+                              oldPct: 50.4,
+                              newPct: 99.6,
+                              oldLabel: t("旧版", "Prev"),
+                              oldVal: t("50.2% 长对话命中", "50.2% long-chat hit"),
+                              newVal: "97.9% · Claude Code 99.6%",
+                              barClass: "is-amber",
+                            },
+                          ].map((row) => (
+                            <div key={row.model} className="oc-ota-bench-item">
+                              <div className="oc-ota-bench-row-head">
+                                <span className="oc-ota-bench-model">
+                                  {row.model}
+                                  <small>{row.sub}</small>
+                                </span>
+                                <span className={`oc-ota-bench-delta is-${row.tone}`}>{row.delta}</span>
+                              </div>
+                              <div className="oc-ota-bench-bars">
+                                <div className="oc-ota-bar-line">
+                                  <span className="oc-ota-bar-ver">{row.oldLabel}</span>
+                                  <div className="oc-ota-bar-track-sm">
+                                    <div className="oc-ota-bar-fill-sm is-old" style={{ width: `${row.oldPct}%` }} />
+                                  </div>
+                                  <span className="oc-ota-bar-num">{row.oldVal}</span>
+                                </div>
+                                <div className="oc-ota-bar-line">
+                                  <span className="oc-ota-bar-ver is-v21">2.1.0</span>
+                                  <div className="oc-ota-bar-track-sm">
+                                    <div className={`oc-ota-bar-fill-sm ${row.barClass}`} style={{ width: `${row.newPct}%` }} />
+                                  </div>
+                                  <span className="oc-ota-bar-num is-hi">{row.newVal}</span>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="oc-ota-bench-foot">
+                          <span className="oc-ota-bench-chip"><b>−42%</b> {t("专家预填单读", "Single-read MoE prefill")}</span>
+                          <span className="oc-ota-bench-chip"><b>−31%</b> {t("d128 预填注意力", "d128 prefill attn")}</span>
+                          <span className="oc-ota-bench-chip"><b>4×</b> {t("Mistral 5 索引加速", "Mistral 5 index")}</span>
+                          <span className="oc-ota-bench-chip"><b>2,668</b> {t("SM70 零溢出 AOT 核", "Zero-spill SM70 AOT kernels")}</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   {chapter.stats && (
                     <div className="oc-ota-chapter-stats">
                       {chapter.stats.map((s) => (
                         <div key={s.label}>
-                          <strong>{s.value}</strong>
+                          <strong data-tone={s.tone}>{s.value}</strong>
                           <span>{s.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {chapter.kind === "h3-vs" && (
+                    <div className="oc-ota-vs-board">
+                      <div className="oc-ota-vs-head">
+                        <span>{t("MiniMax-H3 Ref2VA 音视频同步实测（8 步 Turbo LoRA + 32kHz 立体声）", "MiniMax-H3 Ref2VA Video + 32kHz Stereo (8-Step Turbo LoRA)")}</span>
+                        <small>{t("V100 全面反超 RTX 3090 (48GB)", "V100 Outpaces RTX 3090 (48GB)")}</small>
+                      </div>
+                      <div className="oc-ota-vs-row is-hdr">
+                        <span>{t("任务规格", "Spec")}</span>
+                        <span className="is-num">RTX 3090</span>
+                        <span className="is-num">2×V100 TP2</span>
+                        <span className="is-num">4×V100 TP4</span>
+                        <span className="is-num">{t("领先倍率", "Speedup")}</span>
+                      </div>
+                      {[
+                        { spec: t("3s · 864×480 立体声", "3s · 864×480 Stereo"), r3090: "37.4 s", tp2: "30.80 s", tp4: "18.25 s", mult: "2.05×" },
+                        { spec: t("8s · 960×544 (192 帧)", "8s · 960×544 (192f)"), r3090: "161.3 s", tp2: "—", tp4: "97.04 s", mult: "1.66×" },
+                        { spec: t("5s · 1344×768 (768p HD)", "5s · 1344×768 (768p)"), r3090: "233.1 s", tp2: "207.14 s", tp4: "133.27 s", mult: "1.75×" },
+                      ].map((row) => (
+                        <div key={row.spec} className="oc-ota-vs-row">
+                          <span className="is-spec">{row.spec}</span>
+                          <span className="is-dim">{row.r3090}</span>
+                          <span className="is-dim">{row.tp2}</span>
+                          <span className="is-val">{row.tp4}</span>
+                          <span className="oc-ota-vs-badge">{row.mult}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {chapter.kind === "new-models" && (
+                    <div className="oc-ota-model-grid">
+                      {[
+                        {
+                          title: t("MiniMax-H3 图 / 音视频全家桶", "MiniMax-H3 Image & Video"),
+                          tag: t("全新创作", "NEW CREATIVE"),
+                          tone: "coral",
+                          desc: t(
+                            "原生收录 H3-Image（INT8 ConvRot / NVFP4 双精度）与 H3-Video Ref2VA（INT8 + 8 步 Turbo LoRA），补齐 MiniMax 官方图标，一站式下载与常驻加载。",
+                            "Native H3-Image (INT8 ConvRot / NVFP4) & H3-Video Ref2VA (INT8 + 8-step Turbo LoRA) with official MiniMax icon & resident loader.",
+                          ),
+                        },
+                        {
+                          title: "RedHatAI / Qwen3.8-27B-NVFP4",
+                          tag: t("全新入库", "NEW MODEL"),
+                          tone: "gold",
+                          desc: t(
+                            "混合精度 NVFP4 / FP8（Attention 与末 8 层 MLP 保持 FP8、视觉塔保留 BF16、内置 MTP），兼顾无损精度与 DFlash2 / MTP 投机加速，已验证模型扩至 49 款。",
+                            "Mixed NVFP4/FP8 (FP8 attention & last 8 MLP layers, BF16 vision tower, built-in MTP) with DFlash2/MTP support across 49 verified models.",
+                          ),
+                        },
+                        {
+                          title: t("Muse-Glimmer 1.5 30B 满血版", "Muse-Glimmer 1.5 30B Full"),
+                          tag: t("视觉解锁", "VISION"),
+                          tone: "cyan",
+                          desc: t(
+                            "全面启用多模态视觉输入（聊天 + Agent 识图），落地 SWA-2048 滑动环与原生 1M FP16 超长窗（512K 单发 276 tok/s），补齐 Meta 官方品牌图标。",
+                            "Unlocks multimodal vision input in Chat & Agent, SWA-2048 ring & native 1M FP16 context (276 tok/s @ 512K) with official Meta logo.",
+                          ),
+                        },
+                        {
+                          title: t("外挂 --mmproj · GLM-5 · 95B 满宽", "--mmproj · GLM-5 · 95B"),
+                          tag: t("生态扩容", "ECOSYSTEM"),
+                          tone: "mint",
+                          desc: t(
+                            "支持 GGUF 多模态外挂 --mmproj 视觉编码器与 GLM-5 工具调用语法；Mistral 5 95B 达成 256K 零衰减（8.34ms）与 24 并发 2,332 tok/s 满宽输出。",
+                            "Adds external GGUF --mmproj vision projectors & GLM-5 tool parser; Mistral 5 95B reaches zero-decay 256K (8.34ms) & 2,332 tok/s at C24.",
+                          ),
+                        },
+                      ].map((item) => (
+                        <div key={item.title} className="oc-ota-model-tile">
+                          <div className="oc-ota-model-tile-head">
+                            <strong>{item.title}</strong>
+                            <span className={`oc-ota-model-pill is-${item.tone}`}>{item.tag}</span>
+                          </div>
+                          <p>{item.desc}</p>
                         </div>
                       ))}
                     </div>
@@ -1495,11 +1686,11 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
 
               <section className="oc-ota-more-card">
                 <div className="oc-ota-more-head">
-                  <h3>{t("更多好用功能与修复", "More Enhancements & Fixes")}</h3>
+                  <h3>{t("更多实用体验优化与底层稳定性深修", "More Enhancements & Deep Stability Fixes")}</h3>
                   <p>
                     {t(
-                      "覆盖 v0.8.0 至 1.0.0 的全部核心能力演进与实机细节打磨",
-                      "All core upgrades and live-audited fixes from v0.8.0 to 1.0.0",
+                      "覆盖 v1.0.1 至 1.1.0（Studio 30+ 提交）与 1CatRT 2.1.0（157 项引擎提交）的全链路打磨",
+                      "All core upgrades across Studio 1.0.1→1.1.0 and 1CatRT 2.1.0 (157 commits)",
                     )}
                   </p>
                 </div>
@@ -1523,7 +1714,9 @@ export function StudioUpdates({ saving }: { saving: boolean }) {
                 <div className="oc-ota-spotlight-signoff">
                   <span>1Cat Studio {heroVersion}</span>
                   <span>·</span>
-                  <span>1CatRT 2.0.0</span>
+                  <span>1CatRT 2.1.0</span>
+                  <span>·</span>
+                  <span>DeepSeek Harness 0.3.0-rc.5</span>
                   <span>·</span>
                   <span>{t("Ed25519 官方签名校验", "Ed25519 Signed")}</span>
                 </div>
