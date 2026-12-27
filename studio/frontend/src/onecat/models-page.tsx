@@ -9,6 +9,7 @@ import { Link } from "@tanstack/react-router";
 import {
   Download,
   FolderInput,
+  HardDrive,
   Check,
   ChevronRight,
   Play,
@@ -23,6 +24,7 @@ import {
   Sparkles,
   Zap,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/onecat/ui";
 import { Input } from "@/onecat/ui";
 import { Textarea } from "@/onecat/ui";
@@ -1468,6 +1470,22 @@ export function ModelsPage() {
   const { data: gpus } = useQuery<{ gpus: GPU[] }>("/api/gpu");
   const { data: engine } = useQuery<Engine>("/api/inference/status", 3000);
   const { data: settings } = useQuery<Settings>("/api/settings");
+  const { data: packCache, refresh: refreshPackCache } = useQuery<{
+    cache_dir: string;
+    total_bytes: number;
+    items: {
+      id: string;
+      path: string;
+      rank_files: number;
+      bytes: number;
+      model_path?: string | null;
+      architecture?: string | null;
+      tp?: number;
+      accelerator?: string | null;
+      in_use?: boolean;
+      modified_at?: number;
+    }[];
+  }>("/api/cache/packs", 15000);
   const [importOpen, setImportOpen] = useState(false),
     [path, setPath] = useState(""),
     [editor, setEditor] = useState<{ profile: Profile; modelId?: string } | null>(null),
@@ -1536,8 +1554,8 @@ export function ModelsPage() {
               <p className="oc-muted">
                 {allDownloaded.length > 0
                   ? t(
-                      `共 ${primaryDownloaded.length} 个本地就绪模型${draftDownloadedCount > 0 ? `（另含 ${draftDownloadedCount} 个加速草稿）` : ""}${runningDownloadedCount ? ` · ${runningDownloadedCount} 个运行中` : ""}${totalDownloadedBytes > 0 ? ` · 占用 ${bytes(totalDownloadedBytes)}` : ""}`,
-                      `${primaryDownloaded.length} models ready${draftDownloadedCount > 0 ? ` (+${draftDownloadedCount} draft)` : ""}${runningDownloadedCount ? ` · ${runningDownloadedCount} running` : ""}${totalDownloadedBytes > 0 ? ` · ${bytes(totalDownloadedBytes)} on disk` : ""}`,
+                      `共 ${primaryDownloaded.length} 个本地就绪模型${draftDownloadedCount > 0 ? `（另含 ${draftDownloadedCount} 个加速草稿）` : ""}${runningDownloadedCount ? ` · ${runningDownloadedCount} 个运行中` : ""}${totalDownloadedBytes > 0 ? ` · 原始权重 ${bytes(totalDownloadedBytes)}` : ""}${packCache?.total_bytes ? ` · 预打包缓存 ${bytes(packCache.total_bytes)}` : ""}`,
+                      `${primaryDownloaded.length} models ready${draftDownloadedCount > 0 ? ` (+${draftDownloadedCount} draft)` : ""}${runningDownloadedCount ? ` · ${runningDownloadedCount} running` : ""}${totalDownloadedBytes > 0 ? ` · ${bytes(totalDownloadedBytes)} weights` : ""}${packCache?.total_bytes ? ` · ${bytes(packCache.total_bytes)} pack cache` : ""}`,
                     )
                   : t(
                       "从「全部模型」下载，或点击右上角导入本地权重目录。",
@@ -1752,6 +1770,126 @@ export function ModelsPage() {
                 </article>
                 );
               })}
+            </div>
+          )}
+          {packCache && (packCache.items.length > 0 || allDownloaded.length > 0) && (
+            <div className="oc-panel oc-spaced" id="models-pack-cache">
+              <div className="oc-list-row" style={{ alignItems: "flex-start" }}>
+                <div>
+                  <h2 style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <HardDrive size={17} />
+                    {t("1CatRT 本地预打包缓存 (.1cw)", "1CatRT Local Pre-Pack Cache (.1cw)")}
+                  </h2>
+                  <p className="oc-muted">
+                    {t(
+                      "首次加载原始模型时自动生成按拓扑分片的 .1cw 缓存，二次启动直接秒级就绪；保留原始权重以便随时切换卡数或加速方式，删除模型时会自动联动清理关联缓存。",
+                      "Auto-packed .1cw shards enable instant restarts while raw weights stay intact for switching TP or accelerators. Deleting a downloaded model automatically cleans up its cached packs.",
+                    )}
+                  </p>
+                </div>
+                <div className="oc-actions">
+                  <Action
+                    variant="outline"
+                    disabled={!packCache.items.some((item) => !item.in_use)}
+                    run={async () => {
+                      const res = await mutation<{ freed_bytes?: number; skipped_in_use?: number }>(
+                        "/api/cache/packs",
+                        undefined,
+                        "DELETE",
+                      );
+                      const skipped = res?.skipped_in_use || 0;
+                      toast.success(
+                        skipped > 0
+                          ? t(
+                              `已清理闲置 .1cw 缓存（释放 ${bytes(res?.freed_bytes || 0)}，已保留 ${skipped} 个运行中缓存）`,
+                              `Cleared idle .1cw packs (${bytes(res?.freed_bytes || 0)} freed; kept ${skipped} active pack(s))`,
+                            )
+                          : t(
+                              `已清空 .1cw 预打包缓存（释放 ${bytes(res?.freed_bytes || 0)}）`,
+                              `Cleared .1cw pack cache (${bytes(res?.freed_bytes || 0)} freed)`,
+                            ),
+                      );
+                      refreshPackCache();
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    {t("清空闲置缓存", "Clear idle packs")}
+                  </Action>
+                </div>
+              </div>
+              <div className="oc-spaced">
+                <div className="oc-list-row">
+                  <div>
+                    <strong>
+                      {packCache.items.length > 0
+                        ? t(
+                            `${packCache.items.length} 个已缓存模型包 · 共 ${bytes(packCache.total_bytes)}`,
+                            `${packCache.items.length} cached pack(s) · ${bytes(packCache.total_bytes)} total`,
+                          )
+                        : t("暂无已缓存的 .1cw 模型包", "No cached .1cw packs yet")}
+                    </strong>
+                    <p className="oc-muted">
+                      <code>{packCache.cache_dir}</code>
+                    </p>
+                  </div>
+                </div>
+                {packCache.items.map((item) => {
+                  const matchedModel = item.model_path
+                    ? allDownloaded.find((m) => m.path === item.model_path)
+                    : undefined;
+                  const folderName = item.model_path ? item.model_path.split("/").pop() || item.id : item.id;
+                  const displayName = matchedModel
+                    ? modelLabel(matchedModel.name)
+                    : modelLabel(folderName.replace(/--[0-9a-f]{8,}$/i, "").replace(/--/g, "/"));
+                  return (
+                    <div className="oc-list-row" key={item.id}>
+                      <div>
+                        <strong style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          {displayName}
+                          {item.in_use && (
+                            <span className="oc-status-good" style={{ fontSize: 12, fontWeight: 550 }}>
+                              {t("使用中", "In use")}
+                            </span>
+                          )}
+                        </strong>
+                        <p className="oc-muted">
+                          TP{item.tp || item.rank_files || 1}
+                          {item.accelerator ? ` · ${item.accelerator}` : ""}
+                          {item.architecture ? ` · ${item.architecture}` : ""}
+                          {` · ${bytes(item.bytes)} · `}
+                          <code>{item.id.slice(0, 12)}</code>
+                        </p>
+                      </div>
+                      <Action
+                        variant="ghost"
+                        disabled={!!item.in_use}
+                        title={
+                          item.in_use
+                            ? t("运行中的模型正在使用此缓存，请先停止模型后再移除", "In use by a running model; stop the model first")
+                            : t("移除此预打包缓存（不影响原始模型权重）", "Remove this pack cache (keeps raw model weights)")
+                        }
+                        run={async () => {
+                          await mutation(
+                            `/api/cache/packs?pack_id=${encodeURIComponent(item.id)}`,
+                            undefined,
+                            "DELETE",
+                          );
+                          toast.success(
+                            t(
+                              `已移除缓存（释放 ${bytes(item.bytes)}）`,
+                              `Removed pack cache (${bytes(item.bytes)} freed)`,
+                            ),
+                          );
+                          refreshPackCache();
+                        }}
+                      >
+                        <Trash2 size={14} />
+                        {t("移除", "Remove")}
+                      </Action>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
           {!runtimes?.items.length && (

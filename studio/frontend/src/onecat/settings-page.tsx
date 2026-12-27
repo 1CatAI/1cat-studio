@@ -586,80 +586,36 @@ export function SettingsPage() {
                 </Field>
               </div>
             </details>
-          </div>
-        )}
-      </div>
-      <div className="oc-panel">
-        <h2>{t("1CatRT 本地预打包缓存 (.1cw)", "1CatRT Local Pre-Pack Cache (.1cw)")}</h2>
-        <p className="oc-muted">
-          {t(
-            "1CatRT 首次加载原始模型时会自动预打包 .1cw 分片到此持久化目录，二次加载可跳过打包步骤直接秒级就绪。",
-            "1CatRT auto-packs raw checkpoints into .1cw shards here on first load so subsequent launches skip packing and start in seconds.",
-          )}
-        </p>
-        {packCache && (
-          <div className="oc-spaced">
-            <div className="oc-list-row">
-              <div>
-                <strong>
-                  {t(
-                    `${packCache.items.length} 个已缓存模型包 · 共 ${bytes(packCache.total_bytes)}`,
-                    `${packCache.items.length} cached pack(s) · ${bytes(packCache.total_bytes)} total`,
-                  )}
-                </strong>
-                <p className="oc-muted">
-                  <code>{packCache.cache_dir}</code>
-                </p>
-              </div>
-              <div className="oc-actions">
-                <Action
-                  variant="outline"
-                  disabled={!packCache.items.length}
-                  run={async () => {
-                    const res = await mutation<{ freed_bytes?: number }>(
-                      "/api/cache/packs",
-                      undefined,
-                      "DELETE",
-                    );
-                    toast.success(
-                      t(
-                        `已清空 .1cw 预打包缓存（释放 ${bytes(res?.freed_bytes || 0)}）`,
-                        `Cleared .1cw pack cache (${bytes(res?.freed_bytes || 0)} freed)`,
-                      ),
-                    );
-                    refreshPackCache();
-                  }}
-                >
-                  <Trash2 size={14} />
-                  {t("清空全部缓存", "Clear all packs")}
-                </Action>
-              </div>
-            </div>
-            {packCache.items.map((item) => (
-              <div className="oc-list-row" key={item.id}>
+            {packCache && (
+              <div className="oc-list-row oc-spaced" style={{ paddingTop: 12, borderTop: "1px solid var(--border)" }}>
                 <div>
-                  <strong>{item.model_path ? item.model_path.split("/").pop() : item.id}</strong>
+                  <strong>{t("1CatRT 本地预打包缓存 (.1cw)", "1CatRT Local Pre-Pack Cache (.1cw)")}</strong>
                   <p className="oc-muted">
-                    {item.architecture ? `${item.architecture} · ` : ""}
-                    TP{item.tp || item.rank_files || 1} · {bytes(item.bytes)} · <code>{item.id.slice(0, 16)}</code>
+                    {packCache.items.length > 0
+                      ? t(
+                          `当前已缓存 ${packCache.items.length} 个模型包 · 共 ${bytes(packCache.total_bytes)}，可在「模型库 → 已下载」查看明细或单独清理。`,
+                          `${packCache.items.length} cached pack(s) · ${bytes(packCache.total_bytes)} total. Manage or clear packs in Model library → Downloaded.`,
+                        )
+                      : t(
+                          "首次加载原始模型时会自动生成 .1cw 加速缓存，可在「模型库 → 已下载」中统一管理。",
+                          "Auto-packed .1cw caches are managed alongside downloaded models in Model library → Downloaded.",
+                        )}
                   </p>
                 </div>
-                <Action
-                  variant="ghost"
-                  run={async () => {
-                    await mutation(
-                      `/api/cache/packs?pack_id=${encodeURIComponent(item.id)}`,
-                      undefined,
-                      "DELETE",
-                    );
-                    refreshPackCache();
-                  }}
-                >
-                  <Trash2 size={14} />
-                  {t("移除", "Remove")}
-                </Action>
+                <Button variant="outline" asChild>
+                  <Link
+                    to="/models"
+                    onClick={() => {
+                      try {
+                        sessionStorage.setItem("onecat:models-tab", JSON.stringify("local"));
+                      } catch { /* ignore storage restrictions */ }
+                    }}
+                  >
+                    {t("前往模型库管理", "Manage in Models")}
+                  </Link>
+                </Button>
               </div>
-            ))}
+            )}
           </div>
         )}
       </div>

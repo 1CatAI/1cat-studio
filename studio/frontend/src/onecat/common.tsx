@@ -274,6 +274,7 @@ export function Action({
   variant = "default",
   size,
   disabled = false,
+  title,
   style,
 }: {
   children: ReactNode;
@@ -282,6 +283,7 @@ export function Action({
   variant?: "default" | "outline" | "ghost" | "destructive";
   size?: "default" | "sm" | "lg" | "icon" | "icon-sm";
   disabled?: boolean;
+  title?: string;
   style?: CSSProperties;
 }) {
   const [state, setState] = useState("idle");
@@ -291,7 +293,7 @@ export function Action({
   const nodes = Children.toArray(children);
   const icon = isValidElement(nodes[0]) ? nodes.shift() : null;
   return (
-    <Button variant={variant} size={size} style={style} aria-busy={state === "busy" || undefined} disabled={state === "busy" || disabled}
+    <Button variant={variant} size={size} style={style} title={title} aria-busy={state === "busy" || undefined} disabled={state === "busy" || disabled}
       onClick={async () => {
         if (inFlight.current) return;
         inFlight.current = true;

@@ -820,7 +820,13 @@ export function DiagnosticModeSection() {
                 ))}
               </Segments>
             </Field>
-            <Field label={t("节点名称（可选）", "Node name (optional)")}>
+            <Field
+              label={t("节点名称（可选）", "Node name (optional)")}
+              hint={t(
+                "默认按「主机名-6位安装ID-日期」自动生成，避免多台客户机同日维护时撞名；也可手动填写客户备注。",
+                "Defaults to hostname-6charInstallID-MMDD to prevent name collisions across hosts; you can also enter a custom note.",
+              )}
+            >
               <Input
                 value={nodeName}
                 maxLength={64}

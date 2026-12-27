@@ -1459,7 +1459,10 @@ def create_app() -> FastAPI:
 
     @admin.delete("/cache/packs")
     def delete_pack_cache(pack_id: str | None = None):
-        return engine.clear_pack_cache(pack_id=pack_id)
+        try:
+            return engine.clear_pack_cache(pack_id=pack_id)
+        except ValueError as err:
+            raise HTTPException(status_code=409, detail=str(err)) from err
 
     @admin.post("/inference/sleep")
     def inference_sleep(payload: dict | None = None):

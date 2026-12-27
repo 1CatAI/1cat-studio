@@ -724,7 +724,14 @@ def remove(id: str, remove_files: bool = False) -> dict:
             if other.get("path") == record["path"]:
                 still_referenced = True
                 break
+    removed_packs = 0
     if not still_referenced:
+        if remove_files:
+            from .engine import clear_pack_cache_for_model
+
+            pack_res = clear_pack_cache_for_model(record_path)
+            removed_packs = int(pack_res.get("removed") or 0)
+            freed_bytes += int(pack_res.get("freed_bytes") or 0)
         for profile in db.all_records("profiles"):
             if profile.get("id") in active_profile_ids:
                 continue
@@ -738,4 +745,9 @@ def remove(id: str, remove_files: bool = False) -> dict:
             if p_matches:
                 db.delete("profiles", profile["id"])
 
-    return {"ok": True, "removed_files": removed_files, "freed_bytes": freed_bytes}
+    return {
+        "ok": True,
+        "removed_files": removed_files,
+        "removed_packs": removed_packs,
+        "freed_bytes": freed_bytes,
+    }

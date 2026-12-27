@@ -124,11 +124,17 @@ def _local_ssh_listening() -> bool:
 
 
 def _default_node_name() -> str:
+    from . import crash_reporter
+
     diag = diagnostic_mode._load_session()
     code = str(diag.get("code") or "").strip()
-    host = (socket.gethostname().split(".")[0] or "studio")[:24]
+    host = (socket.gethostname().split(".")[0] or "studio")[:20]
     host = re.sub(r"[^A-Za-z0-9._-]", "-", host) or "studio"
-    suffix = code if code else time.strftime("%m%d", time.localtime())
+    install_short = re.sub(r"[^A-Za-z0-9]", "", crash_reporter.get_install_id())[:6].lower()
+    day = time.strftime("%m%d", time.localtime())
+    suffix = code if code else day
+    if install_short:
+        return f"{host}-{install_short}-{suffix}"[:64]
     return f"{host}-{suffix}"[:64]
 
 

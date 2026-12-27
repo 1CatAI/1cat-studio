@@ -959,26 +959,80 @@ def native_v2_pack_cache_dir() -> Path:
     return cache_dir
 
 
+def _read_pack_meta(pack_dir: Path) -> dict:
+    for meta_name in ("pack_meta.json", "manifest.json"):
+        mp = pack_dir / meta_name
+        if mp.is_file():
+            try:
+                raw = json.loads(mp.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(raw, dict):
+                    return raw
+            except (OSError, ValueError):
+                pass
+    return {}
+
+
+def _pack_accelerator(meta: dict) -> str | None:
+    if meta.get("has_dflash2"):
+        return "DFlash2"
+    if meta.get("has_dspark"):
+        return "DSpark"
+    if meta.get("has_mtp"):
+        return "MTP"
+    return None
+
+
+def _paths_equal(a: str | Path | None, b: str | Path | None) -> bool:
+    if not a or not b:
+        return False
+    try:
+        return Path(a).expanduser().resolve() == Path(b).expanduser().resolve()
+    except OSError:
+        return str(a) == str(b)
+
+
+def _is_pack_in_use(pack_dir: Path, meta: dict) -> bool:
+    active: list[dict] = list(running_instances())
+    primary = private_state()
+    if primary.get("state") not in {None, "stopped", "failed"}:
+        active.append(primary)
+    source_model = meta.get("source_model") or meta.get("model_path")
+    pack_tp = meta.get("tp_size") or meta.get("tp")
+    pack_accel = _pack_accelerator(meta)
+    for inst in active:
+        if inst.get("state") in {None, "stopped", "failed"}:
+            continue
+        prof = inst.get("profile") or {}
+        if _paths_equal(prof.get("pack_dir"), pack_dir) or _paths_equal(prof.get("model_path"), pack_dir):
+            return True
+        if source_model and _paths_equal(prof.get("model_path"), source_model):
+            inst_tp = prof.get("tensor_parallel_size")
+            if pack_tp and inst_tp and int(pack_tp) != int(inst_tp):
+                continue
+            spec = prof.get("speculative_config") or {}
+            method = str(spec.get("method") or "").lower()
+            if pack_accel == "DFlash2" and method and method not in {"dflash", "dflash2"}:
+                continue
+            if pack_accel == "MTP" and method and method != "mtp":
+                continue
+            if pack_accel == "DSpark" and method and method != "dspark":
+                continue
+            return True
+    return False
+
+
 def list_pack_cache() -> dict:
     """Inspect cached `.1cw` pre-packed weight directories and total disk usage."""
     root = native_v2_pack_cache_dir()
     items = []
     total_bytes = 0
     for child in sorted(root.iterdir()):
-        if not child.is_dir():
+        if not child.is_dir() or child.name.startswith(".tmp-"):
             continue
         ranks = sorted(child.glob("rank*.1cw"))
         size = sum(f.stat().st_size for f in child.rglob("*") if f.is_file())
         total_bytes += size
-        meta: dict = {}
-        for meta_name in ("pack_meta.json", "manifest.json"):
-            mp = child / meta_name
-            if mp.is_file():
-                try:
-                    meta = json.loads(mp.read_text(encoding="utf-8", errors="ignore"))
-                    break
-                except (OSError, ValueError):
-                    pass
+        meta = _read_pack_meta(child)
         items.append(
             {
                 "id": child.name,
@@ -993,20 +1047,28 @@ def list_pack_cache() -> dict:
                     or meta.get("model_family")
                 ),
                 "tp": meta.get("tp_size") or meta.get("tp") or len(ranks),
+                "accelerator": _pack_accelerator(meta),
+                "in_use": _is_pack_in_use(child, meta),
                 "modified_at": child.stat().st_mtime,
             }
         )
+    items.sort(key=lambda it: (not bool(it.get("in_use")), -(it.get("bytes") or 0), it["id"]))
     return {"cache_dir": str(root), "total_bytes": total_bytes, "items": items}
 
 
 def clear_pack_cache(pack_id: str | None = None) -> dict:
-    """Remove one cached `.1cw` pack (by id) or clear all cached packs."""
+    """Remove one cached `.1cw` pack (by id) or clear all unused cached packs."""
     import shutil
 
     root = native_v2_pack_cache_dir()
     removed = 0
     freed_bytes = 0
-    targets = [root / pack_id] if pack_id else [c for c in root.iterdir() if c.is_dir()]
+    skipped_in_use = 0
+    targets = (
+        [root / pack_id]
+        if pack_id
+        else [c for c in root.iterdir() if c.is_dir() and not c.name.startswith(".tmp-")]
+    )
     for target in targets:
         try:
             resolved = target.resolve()
@@ -1016,11 +1078,51 @@ def clear_pack_cache(pack_id: str | None = None) -> dict:
             continue
         if not resolved.exists():
             continue
+        meta = _read_pack_meta(resolved)
+        if _is_pack_in_use(resolved, meta):
+            if pack_id:
+                raise ValueError(
+                    "该预打包缓存正在被运行中的模型使用，请先停止模型后再移除 / "
+                    "This pack cache is in use by a running model; stop the model first"
+                )
+            skipped_in_use += 1
+            continue
         size = sum(f.stat().st_size for f in resolved.rglob("*") if f.is_file())
         shutil.rmtree(resolved, ignore_errors=False)
         removed += 1
         freed_bytes += size
-    return {"removed": removed, "freed_bytes": freed_bytes, "cache_dir": str(root)}
+    return {
+        "removed": removed,
+        "freed_bytes": freed_bytes,
+        "skipped_in_use": skipped_in_use,
+        "cache_dir": str(root),
+    }
+
+
+def clear_pack_cache_for_model(model_path: str | Path) -> dict:
+    """Remove all non-in-use cached `.1cw` packs whose source_model matches model_path."""
+    import shutil
+
+    root = native_v2_pack_cache_dir()
+    removed = 0
+    freed_bytes = 0
+    for child in list(root.iterdir()):
+        if not child.is_dir() or child.name.startswith(".tmp-"):
+            continue
+        meta = _read_pack_meta(child)
+        src = meta.get("source_model") or meta.get("model_path")
+        if not _paths_equal(src, model_path):
+            continue
+        if _is_pack_in_use(child, meta):
+            continue
+        try:
+            size = sum(f.stat().st_size for f in child.rglob("*") if f.is_file())
+            shutil.rmtree(child, ignore_errors=False)
+            removed += 1
+            freed_bytes += size
+        except OSError:
+            continue
+    return {"removed": removed, "freed_bytes": freed_bytes}
 
 
 def runtime_env(runtime: dict, profile: dict) -> dict:

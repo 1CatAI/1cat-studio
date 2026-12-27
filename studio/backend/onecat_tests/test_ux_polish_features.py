@@ -899,4 +899,94 @@ def test_pack_cache_model_arch_prune_logs_and_incomplete_map(client, tmp_path):
     assert res_map.get("org/other", 0) == 0
 
 
+def test_ssh_node_name_unique_install_id_and_pack_cache_in_use_and_model_delete(client, tmp_path, monkeypatch):
+    import socket
+    from onecat import auth, crash_reporter, engine, ssh_assist
+
+    # 1. Default SSH node name includes persistent 6-char install_id + MMDD and avoids collisions across installs
+    monkeypatch.setattr(socket, "gethostname", lambda: "ubuntu")
+    monkeypatch.setattr(crash_reporter, "get_install_id", lambda: "a1b2c3d4-1111-2222-3333-444455556666")
+    n1 = ssh_assist._default_node_name()
+    monkeypatch.setattr(crash_reporter, "get_install_id", lambda: "f9e8d7c6-1111-2222-3333-444455556666")
+    n2 = ssh_assist._default_node_name()
+    assert n1.startswith("ubuntu-a1b2c3-")
+    assert n2.startswith("ubuntu-f9e8d7-")
+    assert n1 != n2
+
+    # 2. list_pack_cache skips .tmp-*, exposes accelerator + in_use, protects active pack from deletion
+    model_dir = Path(db.settings()["model_directory"]).expanduser() / "org--test-model--abcdef01"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    (model_dir / "model.safetensors").write_bytes(b"w" * 50)
+    db.put(
+        "models",
+        "m-del-test",
+        {
+            "id": "m-del-test",
+            "name": "org/test-model",
+            "path": str(model_dir),
+            "source": "modelscope",
+            "bytes": 50,
+            "quantization": "NVFP4",
+        },
+    )
+
+    cache_root = engine.native_v2_pack_cache_dir()
+    (cache_root / ".tmp-inprogress-999").mkdir(parents=True, exist_ok=True)
+    p_active = cache_root / "pack_dflash"
+    p_active.mkdir(parents=True, exist_ok=True)
+    (p_active / "rank0.1cw").write_bytes(b"a" * 200)
+    (p_active / "pack_meta.json").write_text(
+        json.dumps({"source_model": str(model_dir), "model_arch": "Qwen4", "tp_size": 4, "has_dflash2": True})
+    )
+    p_idle = cache_root / "pack_mtp"
+    p_idle.mkdir(parents=True, exist_ok=True)
+    (p_idle / "rank0.1cw").write_bytes(b"b" * 150)
+    (p_idle / "pack_meta.json").write_text(
+        json.dumps({"source_model": str(model_dir), "model_arch": "Qwen4", "tp_size": 4, "has_mtp": True})
+    )
+
+    # Mark DFlash2 instance as actively running -> pack_dflash is in_use, pack_mtp is idle
+    db.put(
+        "engine",
+        "active",
+        {
+            "state": "ready",
+            "profile": {
+                "model_path": str(model_dir),
+                "tensor_parallel_size": 4,
+                "speculative_config": {"method": "dflash2"},
+            },
+        },
+    )
+    listing = engine.list_pack_cache()
+    ids = [i["id"] for i in listing["items"]]
+    assert ".tmp-inprogress-999" not in ids
+    by_id = {i["id"]: i for i in listing["items"]}
+    assert by_id["pack_dflash"]["accelerator"] == "DFlash2"
+    assert by_id["pack_dflash"]["in_use"] is True
+    assert by_id["pack_mtp"]["accelerator"] == "MTP"
+    assert by_id["pack_mtp"]["in_use"] is False
+
+    admin_key = auth.issue("pack-del-test", scope="admin")
+    hdr = {"Authorization": f"Bearer {admin_key}"}
+    assert client.delete("/api/cache/packs?pack_id=pack_dflash", headers=hdr).status_code == 409
+
+    # Clear all skips active pack_dflash and removes idle pack_mtp
+    clear_all = client.delete("/api/cache/packs", headers=hdr)
+    assert clear_all.status_code == 200
+    assert clear_all.json()["removed"] == 1
+    assert clear_all.json()["skipped_in_use"] == 1
+    assert p_active.is_dir()
+    assert not p_idle.exists()
+
+    # 3. Stop engine, delete model with remove_files=True -> linked .1cw pack is auto-cleaned!
+    db.put("engine", "active", {"state": "stopped"})
+    del_res = models.remove("m-del-test", remove_files=True)
+    assert del_res["removed_files"] is True
+    assert del_res["removed_packs"] == 1
+    assert del_res["freed_bytes"] >= 250
+    assert not p_active.exists()
+
+
+
 
