@@ -5,7 +5,8 @@ set -euo pipefail
 
 PRIMARY_SITE="${ONECAT_SITE_URL:-https://studio.1catai.com}"
 MANIFEST_URL="${ONECAT_MANIFEST_URL:-${PRIMARY_SITE}/releases/latest.json}"
-FALLBACK_MANIFEST_URL="http://45.192.107.73:8089/onecat/studio/latest.json"
+FALLBACK_MANIFEST_URL="http://156.226.174.161:8089/onecat/studio/latest.json"
+HK_FALLBACK_MANIFEST_URL="http://45.192.107.73:8089/onecat/studio/latest.json"
 
 log()  { printf '\033[1;38;5;202m[1Cat Studio]\033[0m %s\n' "$*"; }
 err()  { printf '\033[1;31m[1Cat Studio ERROR]\033[0m %s\n' "$*" >&2; exit 1; }
@@ -41,11 +42,13 @@ MANIFEST_FILE="${TMP_DIR}/latest.json"
 log "获取最新版本清单..."
 if ! curl -fsSL --connect-timeout 15 --retry 2 "$MANIFEST_URL" -o "$MANIFEST_FILE" 2>/dev/null; then
   log "主站连接失败，尝试备用源..."
-  curl -fsSL --connect-timeout 15 --retry 2 "$FALLBACK_MANIFEST_URL" -o "$MANIFEST_FILE" \
-    || err "无法获取版本清单，请检查网络连接。"
+  if ! curl -fsSL --connect-timeout 15 --retry 2 "$FALLBACK_MANIFEST_URL" -o "$MANIFEST_FILE" 2>/dev/null; then
+    curl -fsSL --connect-timeout 15 --retry 2 "$HK_FALLBACK_MANIFEST_URL" -o "$MANIFEST_FILE" \
+      || err "无法获取版本清单，请检查网络连接。"
+  fi
 fi
 
-read -r VERSION DEB_FILE EXPECTED_SHA256 FALLBACK_URL < <(
+read -r VERSION DEB_FILE EXPECTED_SHA256 PRIMARY_URL FALLBACK_URL < <(
   python3 - "$MANIFEST_FILE" <<'PY'
 import json, os, sys
 from urllib.parse import urlparse
@@ -54,19 +57,20 @@ url = data.get("url") or ""
 fname = os.path.basename(urlparse(url).path)
 mirrors = data.get("mirrors") or []
 fallback = mirrors[0] if mirrors else url
-print(data.get("version", "latest"), fname, data.get("sha256", ""), fallback)
+print(data.get("version", "latest"), fname, data.get("sha256", ""), url, fallback)
 PY
 )
 
 [ -n "$DEB_FILE" ] || err "版本清单中未找到有效的 .deb 文件名。"
 
 DEB_PATH="${TMP_DIR}/${DEB_FILE}"
-PRIMARY_DEB_URL="${PRIMARY_SITE}/releases/${DEB_FILE}"
+PRIMARY_DEB_URL="${PRIMARY_URL:-${PRIMARY_SITE}/releases/${DEB_FILE}}"
+SECONDARY_DEB_URL="${FALLBACK_URL:-${PRIMARY_SITE}/releases/${DEB_FILE}}"
 
 log "准备安装 1Cat Studio ${VERSION} (${DEB_FILE})"
 if ! curl -fL --progress-bar --connect-timeout 15 --retry 2 "$PRIMARY_DEB_URL" -o "$DEB_PATH"; then
-  log "主站下载失败，切换至镜像源下载..."
-  curl -fL --progress-bar --connect-timeout 15 --retry 2 "$FALLBACK_URL" -o "$DEB_PATH" \
+  log "主下载节点失败，切换至备用镜像源下载..."
+  curl -fL --progress-bar --connect-timeout 15 --retry 2 "$SECONDARY_DEB_URL" -o "$DEB_PATH" \
     || err "安装包下载失败。"
 fi
 

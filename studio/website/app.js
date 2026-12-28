@@ -1,14 +1,14 @@
 (() => {
   const FALLBACK_RELEASE = {
-    version: "1.1.0-d73454db83",
-    deb_version: "1.1.0+1798361187.d73454db83",
-    display_name: "1Cat Studio 1.1.0",
-    headline: "全面适配 1CatRT 2.1.0 · 原生 MiniMax-H3 图/视频 · NVLink 实时光纤看板 · 内置 DSH 0.3.0-rc.5",
-    url: "/releases/onecat-studio_1.1.0+1798361187.d73454db83_amd64.deb",
-    mirrors: ["http://156.226.174.161:8089/onecat/studio/onecat-studio_1.1.0+1798361187.d73454db83_amd64.deb"],
-    sha256: "dd71de1c02befc214642fbc375bb0185c831eb61ab4e95b72993eab4d0bbce66",
-    size: 163388244,
-    release_date: "2026-12-27T08:50:00Z",
+    version: "1.1.1-b42e64a851",
+    deb_version: "1.1.1+1798389504.b42e64a851",
+    display_name: "1Cat Studio 1.1.1",
+    headline: "原生 MiniMax-H3 图/音视频全面放开 4×16GB 与 2×32GB 显卡支持 · 自动启用 --low-vram 低显存模式",
+    url: "http://156.226.174.161:8089/onecat/studio/onecat-studio_1.1.1+1798389504.b42e64a851_amd64.deb",
+    mirrors: ["http://45.192.107.73:8089/onecat/studio/onecat-studio_1.1.1+1798389504.b42e64a851_amd64.deb"],
+    sha256: "8ab6a68200828c705612f1c0d80f7243bbf9667970147a75f0571966b07f061f",
+    size: 162940234,
+    release_date: "2026-12-27T16:45:19Z",
     runtime: {
       name: "1CatRT 2.1.0",
       version: "2.1.0",
@@ -656,9 +656,12 @@
       };
     }
     if (tab === "deb") {
+      const debUrl = /^https?:\/\//i.test(activeDebHref)
+        ? activeDebHref
+        : `${origin}${activeDebHref}`;
       return {
-        raw: `curl -fLO ${origin}${activeDebHref}\nsudo apt-get update && sudo apt-get install -y ./${activeDebFilename}`,
-        html: `<span class="comment"># 1. 下载最新 .deb 安装包</span>\n<span class="prompt">$ </span>curl -fLO ${origin}${activeDebHref}\n\n<span class="comment"># 2. 使用 apt 安装（自动补齐依赖并完成 GPU 授权）</span>\n<span class="prompt">$ </span>sudo apt-get update && sudo apt-get install -y ./${activeDebFilename}`
+        raw: `curl -fLO ${debUrl}\nsudo apt-get update && sudo apt-get install -y ./${activeDebFilename}`,
+        html: `<span class="comment"># 1. 下载最新 .deb 安装包</span>\n<span class="prompt">$ </span>curl -fLO ${debUrl}\n\n<span class="comment"># 2. 使用 apt 安装（自动补齐依赖并完成 GPU 授权）</span>\n<span class="prompt">$ </span>sudo apt-get update && sudo apt-get install -y ./${activeDebFilename}`
       };
     }
     if (tab === "ops") {
@@ -685,7 +688,10 @@
   function renderRelease(rel) {
     activeRelease = rel || FALLBACK_RELEASE;
     activeDebFilename = extractFilename(activeRelease.url);
-    activeDebHref = "/releases/" + activeDebFilename;
+    activeDebHref =
+      typeof activeRelease.url === "string" && /^https?:\/\//i.test(activeRelease.url)
+        ? activeRelease.url
+        : "/releases/" + activeDebFilename;
     const sv = shortVersion(activeRelease.version);
     const sizeStr = formatBytes(activeRelease.size);
     const dateStr = formatDate(activeRelease.release_date);
