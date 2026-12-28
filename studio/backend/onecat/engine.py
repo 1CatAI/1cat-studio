@@ -490,10 +490,120 @@ def diagnose_unexpected_exit(data: dict) -> tuple[str, dict]:
         msg = f"推理引擎异常退出：{cause} / Engine process exited unexpectedly: {cause}"
         return msg, {"kind": "runtime_error", "summary": cause, "gpu_processes": ext_procs}
 
+    # 4. Graceful shutdown / teardown watchdog exit (never misclassify as OOM)
+    graceful_line = next(
+        (
+            line
+            for line in reversed(lines)
+            if any(
+                marker in line.lower()
+                for marker in (
+                    "teardown timed out; forcing process exit",
+                    "server entering graceful drain",
+                    "received sigint",
+                )
+            )
+        ),
+        None,
+    )
+    if graceful_line:
+        detail_short = graceful_line[-240:]
+        msg = (
+            f"推理引擎在停机退出阶段超时强制结束（{detail_short}），并非显存不足。 / "
+            f"Engine exited during graceful shutdown teardown: {detail_short}"
+        )
+        return msg, {"kind": "graceful_stop_timeout", "summary": detail_short, "gpu_processes": ext_procs}
+
     return (
-        "推理引擎进程已异常退出（未捕获具体报错，请查看运行日志或系统 dmesg 是否触发 OOM killer）。 / Engine process has exited unexpectedly.",
+        "推理引擎进程已异常退出（未捕获具体报错，请查看运行日志或系统 dmesg 日志）。 / Engine process has exited unexpectedly.",
         {"kind": "unknown", "summary": "", "gpu_processes": ext_procs},
     )
+
+
+_EXPECTED_STOP_MAINT_KINDS = frozenset(
+    {
+        "stop_model",
+        "releasing_model",
+        "creative_start",
+        "creative_stop",
+        "start_model",
+        "restart_model",
+        "switch_model",
+        "apply_gpu_settings",
+        "factory_reset",
+    }
+)
+
+
+def _is_expected_stop(inst: dict | None, maint: dict | None = None) -> bool:
+    if not isinstance(inst, dict):
+        return False
+    if inst.get("state") in {"stopping", "stopped", "failed"}:
+        return True
+    job_id = inst.get("job_id")
+    if job_id:
+        job = db.get("jobs", str(job_id), {})
+        if isinstance(job, dict) and job.get("cancel_requested"):
+            return True
+    active_maint = db.get("engine", "maintenance") if maint is None else maint
+    if (
+        isinstance(active_maint, dict)
+        and active_maint.get("kind") in _EXPECTED_STOP_MAINT_KINDS
+        and is_instance_under_maintenance(inst, active_maint)
+    ):
+        return True
+    return False
+
+
+def _mark_instance_stopping(data: dict) -> dict:
+    """Atomically mark an owned instance stopping in DB before teardown signals."""
+    iid = instance_id_of(data)
+    pid = data.get("pid")
+    created = data.get("process_created")
+    unit = data.get("systemd_unit")
+    updated: dict | None = None
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if iid:
+            row = conn.execute(
+                "SELECT data FROM records WHERE bucket='engine_instances' AND id=?",
+                (iid,),
+            ).fetchone()
+            if row:
+                cur = json.loads(row[0])
+                same_target = (
+                    (pid and cur.get("pid") == pid and cur.get("process_created") == created)
+                    or (unit and cur.get("systemd_unit") == unit)
+                    or (not pid and not unit)
+                )
+                if same_target:
+                    cur["state"] = "stopping"
+                    cur["phase"] = "stopping"
+                    conn.execute(
+                        "UPDATE records SET data=?,updated=? WHERE bucket='engine_instances' AND id=?",
+                        (json.dumps(cur), time.time(), iid),
+                    )
+                    updated = cur
+        row = conn.execute(
+            "SELECT data FROM records WHERE bucket='engine' AND id='active'"
+        ).fetchone()
+        if row:
+            active = json.loads(row[0])
+            same_active = (
+                (iid and instance_id_of(active) == iid)
+                or (pid and active.get("pid") == pid and active.get("process_created") == created)
+                or (unit and active.get("systemd_unit") == unit)
+            )
+            if same_active:
+                active["state"] = "stopping"
+                active["phase"] = "stopping"
+                conn.execute(
+                    "UPDATE records SET data=?,updated=? WHERE bucket='engine' AND id='active'",
+                    (json.dumps(active), time.time()),
+                )
+                if updated is None:
+                    updated = active
+    return updated or {**data, "state": "stopping", "phase": "stopping"}
 
 
 def _public_instance_view(data: dict, maint: dict | None, terminal: set[str]) -> dict:
@@ -534,12 +644,17 @@ def status() -> dict:
     from .lifecycle import patch_instance
 
     # Check every tracked instance for unexpected process exits and lazy acceleration readout.
+    maint_now = db.get("engine", "maintenance")
     tracked = list_instances()
     changed_any = False
     refreshed: list[dict] = []
     for item in tracked:
         cur = item
-        if cur.get("pid") and not same_process(cur["pid"], cur.get("process_created")):
+        if (
+            cur.get("pid")
+            and not same_process(cur["pid"], cur.get("process_created"))
+            and not _is_expected_stop(cur, maint_now)
+        ):
             crash_msg, crash_detail = diagnose_unexpected_exit(cur)
             patched = patch_instance(
                 cur,
@@ -553,20 +668,20 @@ def status() -> dict:
                     "crash_detail": crash_detail,
                 },
             )
-            with contextlib.suppress(Exception):
-                from . import crash_reporter
-
-                log_name = str(cur.get("log_file") or "engine.log")
-                crash_reporter.report_llm_failure(
-                    event_type="llm_runtime_crash",
-                    profile=cur.get("profile") or db.get("profiles", cur.get("profile_id", "")),
-                    error=crash_msg,
-                    logfile=state_root() / "logs" / log_name,
-                    runtime_id=cur.get("runtime_id"),
-                    crash_kind=crash_detail.get("kind"),
-                    exit_code=crash_detail.get("exit_code"),
-                )
             if patched:
+                with contextlib.suppress(Exception):
+                    from . import crash_reporter
+
+                    log_name = str(cur.get("log_file") or "engine.log")
+                    crash_reporter.report_llm_failure(
+                        event_type="llm_runtime_crash",
+                        profile=cur.get("profile") or db.get("profiles", cur.get("profile_id", "")),
+                        error=crash_msg,
+                        logfile=state_root() / "logs" / log_name,
+                        runtime_id=cur.get("runtime_id"),
+                        crash_kind=crash_detail.get("kind"),
+                        exit_code=crash_detail.get("exit_code"),
+                    )
                 cur = patched
                 changed_any = True
         if (
@@ -591,36 +706,39 @@ def status() -> dict:
         sync_primary_active()
 
     data = private_state()
-    if data.get("pid") and not same_process(data["pid"], data.get("process_created")):
+    if (
+        data.get("pid")
+        and not same_process(data["pid"], data.get("process_created"))
+        and not _is_expected_stop(data, maint_now)
+    ):
         crash_msg, crash_detail = diagnose_unexpected_exit(data)
-        with contextlib.suppress(Exception):
-            from . import crash_reporter
-
-            log_name = str(data.get("log_file") or "engine.log")
-            crash_reporter.report_llm_failure(
-                event_type="llm_runtime_crash",
-                profile=data.get("profile") or db.get("profiles", data.get("profile_id", "")),
-                error=crash_msg,
-                logfile=state_root() / "logs" / log_name,
-                runtime_id=data.get("runtime_id"),
-                crash_kind=crash_detail.get("kind"),
-                exit_code=crash_detail.get("exit_code"),
-            )
-        data = (
-            patch_instance(
-                data,
-                {
-                    "state": "failed",
-                    "phase": "failed",
-                    "pid": None,
-                    "error": crash_msg,
-                    "crashed_at": time.time(),
-                    "crash_kind": crash_detail.get("kind"),
-                    "crash_detail": crash_detail,
-                },
-            )
-            or private_state()
+        patched_active = patch_instance(
+            data,
+            {
+                "state": "failed",
+                "phase": "failed",
+                "pid": None,
+                "error": crash_msg,
+                "crashed_at": time.time(),
+                "crash_kind": crash_detail.get("kind"),
+                "crash_detail": crash_detail,
+            },
         )
+        if patched_active:
+            with contextlib.suppress(Exception):
+                from . import crash_reporter
+
+                log_name = str(data.get("log_file") or "engine.log")
+                crash_reporter.report_llm_failure(
+                    event_type="llm_runtime_crash",
+                    profile=data.get("profile") or db.get("profiles", data.get("profile_id", "")),
+                    error=crash_msg,
+                    logfile=state_root() / "logs" / log_name,
+                    runtime_id=data.get("runtime_id"),
+                    crash_kind=crash_detail.get("kind"),
+                    exit_code=crash_detail.get("exit_code"),
+                )
+        data = patched_active or private_state()
     if (
         data.get("state") == "ready"
         and data.get("acceleration") is None
@@ -2037,12 +2155,12 @@ def _stop_single(job: Job, data: dict, force: bool = False):
         return
     iid = instance_id_of(data)
     alias = (data.get("profile") or {}).get("served_model_name")
+    # Atomically mark stopping in DB before drain / teardown signals so concurrent
+    # status() / lifecycle polls never misclassify an intentional stop as a crash.
+    if data.get("pid") or data.get("systemd_unit"):
+        data = _mark_instance_stopping(data)
     if not force:
         drain(job, model=alias)
-    if data.get("pid"):
-        from .lifecycle import patch_instance
-
-        patch_instance(data, {"state": "stopping", "phase": "stopping"})
     if data.get("systemd_unit"):
         job.update("stopping", ignore_cancel=True)
         if data.get("adopted_service"):
@@ -2193,6 +2311,10 @@ def stop(
             )
         return
     last_stopped = targets[-1]
+    targets = [
+        _mark_instance_stopping(t) if (t.get("pid") or t.get("systemd_unit")) else t
+        for t in targets
+    ]
     for target in targets:
         _stop_single(job, target, force=force)
     if stop_all or not (instance_id or profile_id):
@@ -2212,8 +2334,6 @@ def stop(
 
 
 def validate_profile(profile: dict) -> tuple[dict, dict]:
-    from .runtimes import is_native_v2_runtime
-
     p = Profile.model_validate(profile).model_dump()
     runtime = db.get("runtimes", p["runtime_id"])
     if not runtime or not runtime.get("validated"):
@@ -2395,7 +2515,6 @@ def start(job: Job, profile_id: str):
     logs_dir.mkdir(parents=True, exist_ok=True)
     legacy_log = logs_dir / "engine.log"
     for conf in conflicts:
-        cid = instance_id_of(conf)
         conf_log = instance_log_path(conf)
         _stop_single(job, conf, force=False)
         if conf_log == legacy_log:

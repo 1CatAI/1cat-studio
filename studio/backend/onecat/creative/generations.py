@@ -135,7 +135,10 @@ def configured_models():
         if presets.model_id(service) is not None:
             continue  # Already represented by a bundled checkpoint/adapter recipe.
         runtime = db.get("runtimes", service.get("runtime_id"), {})
-        if not workbench_runtime(runtime, "h3-local"):
+        if h3_video.is_checkpoint(service.get("checkpoint")):
+            if not h3_video.supported(runtime):
+                continue
+        elif not workbench_runtime(runtime, "h3-local"):
             continue
         yield {
             **MODELS[1],
@@ -290,11 +293,13 @@ def required_components(identity):
 
 
 def workbench_runtime(runtime, kind):
-    if not services.runtime_support(runtime, kind):
+    from .. import native_rt
+
+    if native_rt.is_native(runtime):
+        return False
+    if not services.python_media_runtime_support(runtime, kind):
         return False
     if kind == "image-local":
-        return True
-    if kind == "h3-local" and h3_video.supported(runtime):
         return True
     from pathlib import Path
 

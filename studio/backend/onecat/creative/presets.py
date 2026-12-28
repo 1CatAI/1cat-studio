@@ -197,7 +197,7 @@ def select_default_native_h3_gpus(devices: list[dict] | None = None) -> list[dic
 
 
 def candidates() -> tuple[list[dict], list[dict]]:
-    runtimes = [r for r in db.all_records("runtimes") if services.runtime_support(r)]
+    runtimes = [r for r in db.all_records("runtimes") if services.python_media_runtime_support(r, "h3-local")]
     devices = v100_devices(V100_32G_MIN_MIB)
     return runtimes, devices
 

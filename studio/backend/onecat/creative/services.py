@@ -52,13 +52,12 @@ def endpoint(value: str) -> str:
     return value.strip().rstrip("/").removesuffix("/v1")
 
 
-def runtime_support(runtime: dict, kind: str = "h3-local") -> bool:
-    from . import h3_image, h3_video
+def python_media_runtime_support(runtime: dict, kind: str = "h3-local") -> bool:
+    """Return True only for validated legacy Python 1Cat-vLLM media runtimes (never native Rust 1CatRT)."""
+    from .. import native_rt
 
-    if kind == "image-local" and h3_image.supported(runtime):
-        return True
-    if kind == "h3-local" and h3_video.supported(runtime):
-        return True
+    if native_rt.is_native(runtime):
+        return False
     raw_source = str(runtime.get("capabilities", {}).get("source_path") or "").strip()
     if not raw_source:
         return False
@@ -79,6 +78,50 @@ def runtime_support(runtime: dict, kind: str = "h3-local") -> bool:
         )
     except OSError:
         return False
+
+
+def _ensure_legacy_python_media_runtime(runtime: dict, kind: str, *, for_launch: bool = False) -> None:
+    """Reject binding or launching legacy Python media presets on a native Rust 1CatRT runtime."""
+    from .. import native_rt
+
+    if native_rt.is_native(runtime):
+        if kind == "image-local":
+            raise ValueError(
+                "当前图片服务为旧版 Python 预设（Z-Image），不支持使用原生 1CatRT 运行环境启动。"
+                "请切换至原生 MiniMax-H3-Image 权重，或在设置中改选兼容的 Python 运行环境。 / "
+                "This legacy Z-Image preset requires a Python runtime and cannot run on native 1CatRT. "
+                "Switch to a native MiniMax-H3-Image preset or select a compatible Python runtime."
+            )
+        raise ValueError(
+            "当前视频服务为旧版 Python H3 预设，不支持使用原生 1CatRT 运行环境启动。"
+            "请在创作页切换至原生 MiniMax-H3 视频权重（支持 1CatRT 原生推理），或在设置中改选兼容的 Python 1Cat-vLLM 运行环境。 / "
+            "This legacy video preset requires a Python 1Cat-vLLM runtime and cannot run on native 1CatRT. "
+            "Switch to a native MiniMax-H3 video preset or select a compatible Python runtime."
+        )
+    if not runtime_support(runtime, kind):
+        if for_launch:
+            raise ValueError("The runtime no longer provides the required native media API")
+        raise ValueError("Import a runtime with the required native media API in Setup.")
+
+
+def runtime_support(runtime: dict, kind: str = "h3-local", *, checkpoint: str | None = None) -> bool:
+    from . import h3_image, h3_video
+
+    if checkpoint is not None:
+        if kind == "image-local":
+            if h3_image.is_checkpoint(checkpoint):
+                return h3_image.supported(runtime)
+            return python_media_runtime_support(runtime, "image-local")
+        if kind == "h3-local":
+            if h3_video.is_checkpoint(checkpoint):
+                return h3_video.supported(runtime)
+            return python_media_runtime_support(runtime, "h3-local")
+
+    if kind == "image-local" and h3_image.supported(runtime):
+        return True
+    if kind == "h3-local" and h3_video.supported(runtime):
+        return True
+    return python_media_runtime_support(runtime, kind)
 
 
 def local_paths(record: dict):
@@ -173,10 +216,8 @@ def save(value: Service) -> dict:
                 raise ValueError(
                     "Import a 1CatRT runtime with native MiniMax-H3-Video support in Setup."
                 )
-        elif not runtime_support(runtime, record["kind"]):
-            raise ValueError(
-                "Import a runtime with the required native media API in Setup."
-            )
+        else:
+            _ensure_legacy_python_media_runtime(runtime, record["kind"], for_launch=False)
         if not value.gpu_uuids or len(value.gpu_uuids) != len(set(value.gpu_uuids)):
             raise ValueError("Select an explicit set of GPUs")
         gpu_by_uuid = {g["uuid"]: g for g in gpu.snapshot()["gpus"]}
@@ -668,8 +709,8 @@ def _lifecycle(job: Job):
         elif is_h3_video:
             if not h3_video.supported(runtime):
                 raise ValueError("The runtime no longer provides native MiniMax-H3-Video support")
-        elif not runtime_support(runtime, record["kind"]):
-            raise ValueError("The runtime no longer provides the required native media API")
+        else:
+            _ensure_legacy_python_media_runtime(runtime, record["kind"], for_launch=True)
         from .fasth3 import is_service, supported
 
         if is_service(record) and not supported(runtime, record["attention_backend"] == "FASTVIDEO_VSA"):
@@ -733,6 +774,7 @@ def _lifecycle(job: Job):
                     runtime, record, output, port, len(devices), force_low_vram=force_low_vram
                 )
         elif record["kind"] == "image-local":
+            _ensure_legacy_python_media_runtime(runtime, "image-local", for_launch=True)
             argv = [
                 runtime["python_path"],
                 "-m",
@@ -750,6 +792,7 @@ def _lifecycle(job: Job):
                 str(port),
             ]
         else:
+            _ensure_legacy_python_media_runtime(runtime, "h3-local", for_launch=True)
             argv = [
                 runtime["python_path"],
                 "-m",

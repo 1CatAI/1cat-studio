@@ -211,6 +211,19 @@ def _tail_sanitized_file(
         return ""
 
 
+_UNKNOWN_EXIT_FALLBACK_MARKERS = (
+    "未捕获具体报错",
+    "是否触发 oom killer",
+    "engine process has exited unexpectedly.",
+)
+
+_GRACEFUL_STOP_MARKERS = (
+    "teardown timed out; forcing process exit",
+    "server entering graceful drain",
+    "received sigint",
+)
+
+
 def classify_error(error_text: str, log_tail: str = "", crash_kind: str | None = None) -> str:
     if crash_kind and crash_kind not in {"unknown", ""}:
         low_kind = str(crash_kind).strip().lower()
@@ -219,7 +232,13 @@ def classify_error(error_text: str, log_tail: str = "", crash_kind: str | None =
         if low_kind in {"sigsegv", "sigabrt", "segfault"}:
             return "sigsegv"
         return low_kind[:32]
-    blob = f"{error_text}\n{log_tail[-4000:]}".lower()
+    err_low = (error_text or "").lower()
+    log_tail_low = (log_tail or "")[-4000:].lower()
+    # Exclude Studio's own generic unknown-exit fallback hint so phrases like
+    # "dmesg 是否触发 OOM killer" never fabricate a false OOM classification.
+    is_unknown_fallback = any(marker in err_low for marker in _UNKNOWN_EXIT_FALLBACK_MARKERS)
+    effective_err = "" if is_unknown_fallback else err_low
+    blob = f"{effective_err}\n{log_tail_low}"
     if any(k in blob for k in ("out of memory", "cuda out of memory", "oom killer", "cannot allocate memory", "std::bad_alloc")):
         return "oom"
     if any(k in blob for k in ("sigsegv", "segmentation fault", "sigabrt", "core dumped", "corrupted unsorted chunks", "double free")):
@@ -236,6 +255,8 @@ def classify_error(error_text: str, log_tail: str = "", crash_kind: str | None =
         return "arg_error"
     if any(k in blob for k in ("sha256", "checksum", "connectionerror", "connecttimeout", "readtimeout", "http 4", "http 5", "ssl", "tls", "download failed")):
         return "network_download"
+    if any(k in log_tail_low for k in _GRACEFUL_STOP_MARKERS):
+        return "graceful_stop_timeout"
     if any(k in blob for k in ("did not become ready", "timed out", "timeout")):
         return "timeout"
     return "unknown"

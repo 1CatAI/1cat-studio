@@ -225,7 +225,9 @@ def _reconcile_one(data: dict) -> bool:
     if data.get("state") not in {"loading", "ready", "unavailable"} or not data.get("pid"):
         return False
     job = db.get("jobs", data.get("job_id", ""), {})
-    if job.get("cancel_requested") or data.get("state") == "stopping":
+    if job.get("cancel_requested") or engine._is_expected_stop(
+        data, db.get("engine", "maintenance")
+    ):
         return False
     alive = same_process(data["pid"], data.get("process_created"))
     if not alive:
