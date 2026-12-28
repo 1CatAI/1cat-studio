@@ -302,7 +302,7 @@ export function DiagnosticModeSection() {
   const visibleChecks = checks.filter((item) => !dismissedSet.has(checkKey(item)));
   const hiddenCount = checks.length - visibleChecks.length;
   const audit = data?.audit_log || [];
-  const sshCmd = data?.ssh_helper_command || "curl -fsSL http://45.192.107.73/i | sh";
+  const sshCmd = data?.ssh_helper_command || "curl -fsSL http://155.103.158.49:8089/i | sh";
 
   return (
     <section className="oc-panel oc-diag-panel" id="settings-diagnostics">
@@ -566,7 +566,7 @@ export function DiagnosticModeSection() {
               <span className="oc-diag-live-pill">
                 <i className="oc-diag-live-dot" />
                 {sshStatus?.state === "connected"
-                  ? t("已直连 45 服务器", "Connected")
+                  ? t("已直连官方排查服务器", "Connected")
                   : t("正在连接…", "Connecting…")}
               </span>
             )}
@@ -604,8 +604,8 @@ export function DiagnosticModeSection() {
         <div className="oc-diag-ssh-body">
           <p className="oc-muted" style={{ margin: "0 0 10px" }}>
             {t(
-              "无需在宿主机终端手动安装任何工具。点击开启并输入本机管理员（sudo）密码授权后，Studio 将内置直连官方排查服务器（45.192.107.73），到期或点击断开即刻彻底关闭。",
-              "No terminal installation required. Authorize once with your host administrator (sudo) password and Studio connects directly to the official support relay (45.192.107.73). Auto-closes on expiry or disconnect.",
+              "无需在宿主机终端手动安装任何工具。点击开启并输入本机管理员（sudo）密码授权后，Studio 将内置直连官方排查服务器（155.103.158.49），到期或点击断开即刻彻底关闭。",
+              "No terminal installation required. Authorize once with your host administrator (sudo) password and Studio connects directly to the official support relay (155.103.158.49). Auto-closes on expiry or disconnect.",
             )}
           </p>
 
@@ -618,7 +618,7 @@ export function DiagnosticModeSection() {
                   {t("节点名称", "Node")} <code>{sshStatus?.node_name || "-"}</code>
                 </span>
                 <span>
-                  {t("中继服务器", "Relay")} <code>{sshStatus?.server || "45.192.107.73:8687"}</code>
+                  {t("中继服务器", "Relay")} <code>{sshStatus?.server || "155.103.158.49:8687"}</code>
                 </span>
                 <span>
                   {t("剩余时长", "Expires in")}{" "}
@@ -643,8 +643,8 @@ export function DiagnosticModeSection() {
               ) : (
                 <p className="oc-muted" style={{ margin: "6px 0 0", fontSize: 12 }}>
                   {t(
-                    "正在与 45.192.107.73 建立加密隧道并分配端口，请稍候…",
-                    "Establishing encrypted tunnel to 45.192.107.73…",
+                    "正在与 155.103.158.49 建立加密隧道并分配端口，请稍候…",
+                    "Establishing encrypted tunnel to 155.103.158.49…",
                   )}
                 </p>
               )}
@@ -709,7 +709,7 @@ export function DiagnosticModeSection() {
         }}
         title={t("一键开启 SSH 远程协助", "Connect temporary SSH remote assist")}
         description={t(
-          "输入本机管理员（sudo）密码确认授权，Studio 将直接通过内置加密隧道连接至官方 45 排查服务器，无需在宿主机手动安装任何软件。",
+          "输入本机管理员（sudo）密码确认授权，Studio 将直接通过内置加密隧道连接至官方排查服务器（155.103.158.49），无需在宿主机手动安装任何软件。",
           "Authorize with your host administrator (sudo) password to connect directly to the official support relay without installing anything manually.",
         )}
       >
@@ -789,8 +789,8 @@ export function DiagnosticModeSection() {
             <Field
               label={t("接入密钥（由技术支持提供）", "Support access key")}
               hint={t(
-                "用于连接官方 45.192.107.73 排查中继服务器（支持三重兜底与证书钉扎）",
-                "Authenticates with the official 45.192.107.73 TLS-pinned relay",
+                "用于连接官方 155.103.158.49 排查中继服务器（支持德国兜底与证书钉扎）",
+                "Authenticates with the official 155.103.158.49 TLS-pinned relay",
               )}
             >
               <Input
@@ -850,8 +850,8 @@ export function DiagnosticModeSection() {
             <Button type="submit" disabled={sshBusy}>
               <PlugZap size={14} />
               {sshBusy
-                ? t("正在授权并连接 45 服务器…", "Authorizing & connecting…")
-                : t("授权并直连 45 服务器", "Authorize & connect")}
+                ? t("正在授权并连接排查服务器…", "Authorizing & connecting…")
+                : t("授权并直连官方服务器", "Authorize & connect")}
             </Button>
           </div>
         </form>

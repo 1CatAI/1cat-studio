@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 from . import __version__, db, update_protocol as protocol
 from .config import state_root
 
-DEFAULT_CHANNEL = "http://45.192.107.73:8089/onecat/studio/latest.json"
+DEFAULT_CHANNEL = "http://155.103.158.49:8089/onecat/studio/latest.json"
 FALLBACK_CHANNELS = (
     "http://156.226.174.161:8089/onecat/studio/latest.json",
 )
@@ -39,10 +39,12 @@ def _short_version(raw: str | None) -> str:
 
 def _host_label(url: str) -> str:
     host = urlsplit(url).hostname or url
-    if host in {"45.192.107.73", "studio.1catai.com"}:
-        return "香港主节点"
+    if host == "155.103.158.49":
+        return "香港直连节点"
     if host == "156.226.174.161":
-        return "德国备节点"
+        return "德国高速节点"
+    if host == "studio.1catai.com":
+        return "官方节点"
     return host
 
 

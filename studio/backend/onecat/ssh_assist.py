@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LicenseRef-1Cat-Community-1.0
-"""Embedded one-click temporary SSH remote assist tunnel to 45.192.107.73.
+"""Embedded one-click temporary SSH remote assist tunnel to 155.103.158.49.
 
 Security contract:
 - Off by default; only started when explicitly authorized by the host administrator.
@@ -39,22 +39,21 @@ from .config import state_root
 
 TUNNEL_VERSION = "0.3.5"
 TUNNEL_MIRRORS = (
-    "http://45.192.107.73/tf",
-    "http://39.109.58.55/tf",
+    "http://155.103.158.49:8089/tf",
+    "http://156.226.174.161:8089/tf",
 )
 # Pinned official SHA256 digests for tunnel-client v0.3.5; never trust plain-HTTP checksums.txt.
 PINNED_SHA256: dict[str, str] = {
     "tunnel-client-linux-amd64": "98efa05036f48188f9fd8dc00c3337c66228be18a63de78a97ed0692edc07a0c",
-    "tunnel-client-linux-arm64": "39ef82c53c343fb3f3d8607ad05ad68294a6780e36e74347bf90016ce8da27a",
+    "tunnel-client-linux-arm64": "39ef82c53c343fb3f3d8607ad05ad868294a6780e36e74347bf90016ce8da27a",
     "tunnel-client-darwin-amd64": "886353958f94ecbcc06e4037f370d6560fcd574914d9347fb3220feced1580d7",
     "tunnel-client-darwin-arm64": "9ab68ce62732cb04e312705d4bafb8848aaf8ba656fe49eae136a115e9d87b9e",
 }
-TUNNEL_PRIMARY_SERVER = "45.192.107.73:8687"
-TUNNEL_FALLBACK_SERVERS = (
-    "39.109.58.55:8687",
-    "156.226.174.161:8687",
+TUNNEL_PRIMARY_SERVER = "155.103.158.49:8687"
+TUNNEL_TLS_PIN = "599391c03a14041cbfafb95ecec821a4922ec3d4e841dc6f7c2db3e6ad8379e4"
+TUNNEL_FALLBACK_SERVERS: tuple[tuple[str, str], ...] = (
+    ("156.226.174.161:8687", "4ef3e5adc3757be1d5ba790524f13922149e2d214e4119cf70396edab1e4d426"),
 )
-TUNNEL_TLS_PIN = "4ef3e5adc3757be1d5ba790524f13922149e2d214e4119cf70396edab1e4d426"
 
 DEFAULT_DURATION_HOURS = 4
 MIN_DURATION_HOURS = 1
@@ -297,7 +296,7 @@ def _write_ephemeral_config(token: str, node_name: str) -> Path:
     payload = {
         "server_addr": TUNNEL_PRIMARY_SERVER,
         "fallback_servers": [
-            {"addr": addr, "tls_cert_sha256": TUNNEL_TLS_PIN} for addr in TUNNEL_FALLBACK_SERVERS
+            {"addr": addr, "tls_cert_sha256": pin} for addr, pin in TUNNEL_FALLBACK_SERVERS
         ],
         "token": token,
         "node_name": node_name,

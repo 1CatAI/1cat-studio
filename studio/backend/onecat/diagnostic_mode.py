@@ -34,8 +34,7 @@ from . import __version__, db, engine, gpu, gpu_diagnostics, jobs, runtimes, upd
 from .config import state_root
 
 DEFAULT_RELAY_URLS = (
-    "https://studio.1catai.com/api/diag",
-    "http://45.192.107.73:8089/api/diag",
+    "http://155.103.158.49:8089/api/diag",
 )
 DIAG_BUCKET = "diagnostics"
 SESSION_RECORD_ID = "session"
@@ -846,10 +845,10 @@ def _tail_file_lines(path: Path, lines: int = 200, max_bytes: int = 128000) -> s
 
 def _probe_mirrors() -> list[dict[str, Any]]:
     targets = [
-        ("studio_official", "https://studio.1catai.com/releases/latest.json"),
-        ("hk_ota_mirror", "http://45.192.107.73:8089/onecat/studio/latest.json"),
-        ("hk_runtime_catalog", "http://45.192.107.73:8089/onecat/runtimes/index.json"),
+        ("hk_ota_mirror", "http://155.103.158.49:8089/onecat/studio/latest.json"),
+        ("hk_runtime_catalog", "http://155.103.158.49:8089/onecat/runtimes/index.json"),
         ("de_ota_mirror", "http://156.226.174.161:8089/onecat/studio/latest.json"),
+        ("de_runtime_catalog", "http://156.226.174.161:8089/onecat/runtimes/index.json"),
         ("modelscope_api", "https://modelscope.cn/api/v1/models/Qwen/Qwen3.6-27B-FP8"),
         ("nju_pytorch", "https://mirrors.nju.edu.cn/pytorch/whl/cu128/"),
         ("tsinghua_pypi", "https://pypi.tuna.tsinghua.edu.cn/simple/"),
@@ -1076,7 +1075,7 @@ def status() -> dict[str, Any]:
         "events_sent": sent_count,
         "audit_log": get_audit_log()[:25],
         "auto_checks": auto_checks,
-        "ssh_helper_command": "curl -fsSL http://45.192.107.73/i | sh",
+        "ssh_helper_command": "curl -fsSL http://155.103.158.49:8089/i | sh",
     }
 
 

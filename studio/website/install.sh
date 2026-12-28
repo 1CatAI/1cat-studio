@@ -4,9 +4,9 @@
 set -euo pipefail
 
 PRIMARY_SITE="${ONECAT_SITE_URL:-https://studio.1catai.com}"
-MANIFEST_URL="${ONECAT_MANIFEST_URL:-${PRIMARY_SITE}/releases/latest.json}"
+MANIFEST_URL="${ONECAT_MANIFEST_URL:-http://155.103.158.49:8089/onecat/studio/latest.json}"
 FALLBACK_MANIFEST_URL="http://156.226.174.161:8089/onecat/studio/latest.json"
-HK_FALLBACK_MANIFEST_URL="http://45.192.107.73:8089/onecat/studio/latest.json"
+HK_FALLBACK_MANIFEST_URL="${PRIMARY_SITE}/releases/latest.json"
 
 log()  { printf '\033[1;38;5;202m[1Cat Studio]\033[0m %s\n' "$*"; }
 err()  { printf '\033[1;31m[1Cat Studio ERROR]\033[0m %s\n' "$*" >&2; exit 1; }

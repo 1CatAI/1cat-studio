@@ -371,7 +371,7 @@ def test_ssh_assist_lifecycle_and_security(tmp_path, monkeypatch):
     ssh_assist.stop()
     idle = ssh_assist.status()
     assert idle["active"] is False
-    assert idle["server"] == "45.192.107.73:8687"
+    assert idle["server"] == "155.103.158.49:8687"
 
     # Missing access key raises clean ValueError.
     with pytest.raises(ValueError, match="接入密钥"):
@@ -383,7 +383,7 @@ def test_ssh_assist_lifecycle_and_security(tmp_path, monkeypatch):
     fake_script = (
         "#!/bin/sh\n"
         "echo 'connecting token=top-secret-key-999'\n"
-        "echo 'tunnel ready public=45.192.107.73:38123'\n"
+        "echo 'tunnel ready public=155.103.158.49:38123'\n"
         "sleep 30\n"
     ).encode("utf-8")
     fake_bin.write_bytes(fake_script)
@@ -404,8 +404,8 @@ def test_ssh_assist_lifecycle_and_security(tmp_path, monkeypatch):
         )
         assert st["active"] is True
         assert st["state"] == "connected"
-        assert st["public_addr"] == "45.192.107.73:38123"
-        assert st["ssh_command"] == "ssh -p 38123 ubuntu@45.192.107.73"
+        assert st["public_addr"] == "155.103.158.49:38123"
+        assert st["ssh_command"] == "ssh -p 38123 ubuntu@155.103.158.49"
         assert st["node_name"] == "dev-node-01"
         assert ssh_assist.is_active() is True
         # Token must be scrubbed from logs!
@@ -415,7 +415,7 @@ def test_ssh_assist_lifecycle_and_security(tmp_path, monkeypatch):
         persisted = db.get("diagnostics", "ssh_assist")
         assert isinstance(persisted, dict)
         assert persisted["node_name"] == "dev-node-01"
-        assert persisted["public_addr"] == "45.192.107.73:38123"
+        assert persisted["public_addr"] == "155.103.158.49:38123"
         assert "top-secret-key-999" not in json.dumps(persisted)
         assert "my-sudo-password" not in json.dumps(persisted)
 
@@ -423,7 +423,7 @@ def test_ssh_assist_lifecycle_and_security(tmp_path, monkeypatch):
         assert cfg_path.is_file()
         assert stat.S_IMODE(cfg_path.stat().st_mode) == 0o600
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-        assert cfg["server_addr"] == "45.192.107.73:8687"
+        assert cfg["server_addr"] == "155.103.158.49:8687"
         assert cfg["tls_cert_sha256"] == ssh_assist.TUNNEL_TLS_PIN
         assert cfg["presets"][0]["local_addr"] == "127.0.0.1:22"
 

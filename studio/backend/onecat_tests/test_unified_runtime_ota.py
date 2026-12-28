@@ -424,7 +424,7 @@ def test_register_staged_runtime_saves_main_settings_and_migrates_default_profil
 def test_runtime_mirror_catalog_uses_hk_primary_and_de_fallback(monkeypatch):
     monkeypatch.delenv("ONECAT_RUNTIME_CATALOG_URL", raising=False)
     urls = runtime_releases.candidate_mirror_catalog_urls()
-    assert urls[0] == "http://45.192.107.73:8089/onecat/runtimes/index.json"
+    assert urls[0] == "http://155.103.158.49:8089/onecat/runtimes/index.json"
     assert urls[1] == "http://156.226.174.161:8089/onecat/runtimes/index.json"
     assert all("211.154.19.149" not in u for u in urls)
 
@@ -444,7 +444,7 @@ def test_runtime_mirror_catalog_uses_hk_primary_and_de_fallback(monkeypatch):
                     {
                         "name": name,
                         "url": f"https://github.com/1CatAI/1Cat-vLLM/releases/download/v1.5.5/{name}",
-                        "mirror_url": f"http://45.192.107.73:8089/onecat/runtimes/{name}",
+                        "mirror_url": f"http://155.103.158.49:8089/onecat/runtimes/{name}",
                         "mirror_urls": [f"http://156.226.174.161:8089/onecat/runtimes/{name}"],
                         "sha256": sha,
                         "bytes": 202345401,
@@ -482,10 +482,10 @@ def test_runtime_mirror_catalog_uses_hk_primary_and_de_fallback(monkeypatch):
 
     items = runtime_releases.fetch_mirror_releases()
     assert len(tried) == 2
-    assert tried[0].startswith("http://45.192.107.73:8089/")
+    assert tried[0].startswith("http://155.103.158.49:8089/")
     assert tried[1].startswith("http://156.226.174.161:8089/")
     dl_urls = runtime_releases.wheel_download_urls(items[0]["assets"][0])
-    assert dl_urls[0] == f"http://45.192.107.73:8089/onecat/runtimes/{name}"
+    assert dl_urls[0] == f"http://155.103.158.49:8089/onecat/runtimes/{name}"
     assert dl_urls[1] == f"http://156.226.174.161:8089/onecat/runtimes/{name}"
 
 

@@ -27,7 +27,7 @@ ALLOWED_REPOSITORIES = ("1CatAI/1CatRT", "1CatAI/1Cat-vLLM")
 RELEASES_URL = f"https://github.com/{REPOSITORY}/releases"
 API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases"
 DEFAULT_RELEASE_PROXY = "https://ghfast.top"
-DEFAULT_MIRROR_CATALOG_URL = "http://45.192.107.73:8089/onecat/runtimes/index.json"
+DEFAULT_MIRROR_CATALOG_URL = "http://155.103.158.49:8089/onecat/runtimes/index.json"
 FALLBACK_MIRROR_CATALOG_URLS = (
     "http://156.226.174.161:8089/onecat/runtimes/index.json",
 )

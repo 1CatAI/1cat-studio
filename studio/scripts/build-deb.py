@@ -43,10 +43,10 @@ ONECAT_STUDIO_HOME=/var/lib/onecat-studio-data
 ONECAT_DOMESTIC_MIRRORS=1
 
 # Optional: domestic signed runtime catalog URL (leave empty to use GitHub API directly)
-# ONECAT_RUNTIME_CATALOG_URL=http://45.192.107.73:8089/onecat/runtimes/index.json
+# ONECAT_RUNTIME_CATALOG_URL=http://155.103.158.49:8089/onecat/runtimes/index.json
 
-# Optional: override OTA software update channel (default: Hong Kong primary + Germany mirror)
-# ONECAT_UPDATE_CHANNEL=http://45.192.107.73:8089/onecat/studio/latest.json
+# Optional: override OTA software update channel (default: Hong Kong direct + Germany high-speed mirror)
+# ONECAT_UPDATE_CHANNEL=http://155.103.158.49:8089/onecat/studio/latest.json
 
 # Optional: HTTPS download proxy prefix for GitHub release wheels (empty = direct)
 # ONECAT_RUNTIME_RELEASE_PROXY=https://ghfast.top

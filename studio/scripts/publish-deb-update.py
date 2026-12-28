@@ -178,7 +178,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--deb", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--base-url", default="http://45.192.107.73:8089/onecat/studio")
+    parser.add_argument("--base-url", default="http://156.226.174.161:8089/onecat/studio")
     parser.add_argument(
         "--mirror",
         action="append",
@@ -207,7 +207,7 @@ def main() -> None:
     parser.add_argument("--runtime-cuda", default="12.8")
     parser.add_argument("--runtime-torch", default="2.10.0")
     parser.add_argument("--runtime-python", default="3.12")
-    parser.add_argument("--runtime-base-url", default="http://45.192.107.73:8089/onecat/runtime")
+    parser.add_argument("--runtime-base-url", default="http://156.226.174.161:8089/onecat/runtime")
     parser.add_argument("--runtime-mirror", action="append", default=[])
     parser.add_argument("--runtime-out", type=Path, help="Optional directory to stage runtime files for upload")
     parser.add_argument("--runtime-notes", default="")

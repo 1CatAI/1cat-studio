@@ -5,7 +5,7 @@
     display_name: "1Cat Studio 1.1.1",
     headline: "原生 MiniMax-H3 图/音视频全面放开 4×16GB 与 2×32GB 显卡支持 · 自动启用 --low-vram 低显存模式",
     url: "http://156.226.174.161:8089/onecat/studio/onecat-studio_1.1.1+1798389504.b42e64a851_amd64.deb",
-    mirrors: ["http://45.192.107.73:8089/onecat/studio/onecat-studio_1.1.1+1798389504.b42e64a851_amd64.deb"],
+    mirrors: ["http://155.103.158.49:8089/onecat/studio/onecat-studio_1.1.1+1798389504.b42e64a851_amd64.deb"],
     sha256: "8ab6a68200828c705612f1c0d80f7243bbf9667970147a75f0571966b07f061f",
     size: 162940234,
     release_date: "2026-12-27T16:45:19Z",
