@@ -46,6 +46,10 @@ type Control = {
   binding_mode?: string | null;
   missing_gpu_count: number;
   hardware_changed: boolean;
+  stale_profile_count?: number;
+  stale_creative_count?: number;
+  stale_policy_count?: number;
+  stale_binding_count?: number;
   can_authorize: boolean;
   service_user?: string;
   user_in_sudo?: boolean;
@@ -109,15 +113,21 @@ export function GPUControls({
   const [sudoPassword, setSudoPassword] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState("");
-  const busy = !!data?.job || authBusy;
+  const [rebinding, setRebinding] = useState(false);
+  const [rebindBusy, setRebindBusy] = useState(false);
+  const busy = !!data?.job || authBusy || rebindBusy;
   const stage = data?.stage;
-  const choosing = data ? BINDING_STAGES.includes(data.stage) : false;
-  const mode: Choice = choice ?? (data?.binding_mode === "uuids" ? "class" : (data?.binding_mode as Choice)) ?? "class";
+  const choosing = data ? BINDING_STAGES.includes(data.stage) || (data.stage === "ready" && rebinding) : false;
+  const mode: Choice = choice ?? (data?.binding_mode === "uuids" ? "all" : (data?.binding_mode as Choice)) ?? "all";
   const devices = data?.devices ?? [];
+  const staleCount = data?.stale_binding_count ?? 0;
+  const needsRebind = Boolean(
+    data && (data.hardware_changed || staleCount > 0 || (data.gpu_count > 0 && data.allowed_gpu_count < data.gpu_count)),
+  );
   if (showWhen === "ready" && stage !== "ready") return null;
   // The setup page owns the guided flow until GPU control actually works, so
   // the wizard is never hidden behind a collapsed section when it is needed.
-  if (showWhen === "incomplete" && ((!data && !error) || stage === "ready")) return null;
+  if (showWhen === "incomplete" && ((!data && !error) || (stage === "ready" && !needsRebind))) return null;
 
   const statusLabels: Record<Stage, string> = {
     unsupported: t("缺少控制组件", "Control component missing"),
@@ -231,15 +241,16 @@ export function GPUControls({
               await mutation("/api/gpu/control/authorize", {
                 mode,
                 uuids: mode === "uuids" ? picked : [],
-                rebind: Boolean(data?.hardware_changed),
+                rebind: Boolean(data?.hardware_changed || rebinding || data?.stage === "ready"),
                 sudo_password: sudoPassword,
                 ...(sudoUser.trim() ? { sudo_user: sudoUser.trim() } : {}),
               });
               setSudoPassword("");
               setAuthOpen(false);
+              setRebinding(false);
               refresh();
               refreshData();
-              toast.success(t("GPU 控制已授权并启用", "GPU controls authorized and enabled"));
+              toast.success(t("显卡已重新绑定并完成授权", "GPUs rebound and authorized"));
             } catch (err) {
               setAuthError(String((err as Error).message || err));
             } finally {
@@ -309,30 +320,126 @@ export function GPUControls({
         </p>
       );
     if (data.stage === "no_gpus") return renderDiagnostic(data.diagnostic);
-    if (data.stage === "ready")
+    if (data.stage === "ready" && !rebinding) {
+      const modeLabel =
+        data.binding_mode === "all"
+          ? t("全部可控显卡", "All controllable GPUs")
+          : data.binding_mode === "uuids"
+            ? t("指定序列号", "Pinned UUIDs")
+            : t("按架构绑定", "By architecture");
       return (
         <div className="oc-spaced">
-          <span className="oc-status-good oc-row" style={{ justifyContent: "flex-start", gap: 8 }}>
-            <CheckCircle2 size={16} />
-            {t(
-              `已绑定 ${data.allowed_gpu_count} / ${data.gpu_count} 张显卡`,
-              `${data.allowed_gpu_count} of ${data.gpu_count} GPUs bound`,
-            )}
-          </span>
+          <div className="oc-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+            <span className="oc-status-good oc-row" style={{ justifyContent: "flex-start", gap: 8 }}>
+              <CheckCircle2 size={16} />
+              {t(
+                `已绑定 ${data.allowed_gpu_count} / ${data.gpu_count} 张显卡`,
+                `${data.allowed_gpu_count} of ${data.gpu_count} GPUs bound`,
+              )}
+              <span className="oc-badge">{modeLabel}</span>
+            </span>
+            <div className="oc-actions">
+              <Button
+                type="button"
+                variant={staleCount > 0 ? "default" : "outline"}
+                size="sm"
+                disabled={busy}
+                onClick={async () => {
+                  setRebindBusy(true);
+                  try {
+                    const res = await mutation<{
+                      rebound?: number;
+                      creative_rebound?: number;
+                      stale_policies_removed?: number;
+                      detected_gpu_count?: number;
+                      warnings?: string[];
+                    }>("/api/gpu/activate", { adapt_topology: true });
+                    refresh();
+                    refreshData();
+                    const total =
+                      (res?.rebound || 0) +
+                      (res?.creative_rebound || 0) +
+                      (res?.stale_policies_removed || 0);
+                    if (res?.warnings?.length && total === 0) {
+                      toast.warning(res.warnings[0]);
+                    } else {
+                      toast.success(
+                        total > 0
+                          ? t(
+                              `已重新绑定本机显卡（更新 ${res?.rebound || 0} 个模型配置、${res?.creative_rebound || 0} 个创作服务、清理 ${res?.stale_policies_removed || 0} 条旧卡策略）`,
+                              `Rebound local GPUs (${res?.rebound || 0} profiles, ${res?.creative_rebound || 0} creative services, ${res?.stale_policies_removed || 0} stale policies cleaned)`,
+                            )
+                          : t(
+                              `本机 ${res?.detected_gpu_count ?? data.gpu_count} 张显卡绑定均已与当前设备一致`,
+                              `All ${res?.detected_gpu_count ?? data.gpu_count} local GPUs are already in sync`,
+                            ),
+                      );
+                    }
+                  } catch (err) {
+                    toast.error(String((err as Error).message || err));
+                  } finally {
+                    setRebindBusy(false);
+                  }
+                }}
+              >
+                {rebindBusy ? <LoaderCircle className="animate-spin" size={14} /> : <RefreshCw size={14} />}
+                {t("重新绑定本机显卡", "Rebind local GPUs")}
+              </Button>
+              {data.bundled && data.can_authorize && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => {
+                    setChoice(data.binding_mode === "uuids" ? "all" : ((data.binding_mode as Choice) || "all"));
+                    setPicked(devices.filter((d) => d.bound).map((d) => d.uuid));
+                    setRebinding(true);
+                  }}
+                >
+                  <SlidersHorizontal size={14} />
+                  {t("更改授权范围", "Change scope")}
+                </Button>
+              )}
+            </div>
+          </div>
           {bindingWarning()}
-          <p className="oc-muted">
-            {t(
-              "在「性能与能效」切换功耗模式。更换显卡后，Studio 会按原范围重新绑定。",
-              "Change power modes on the Performance page. Studio rebinds the same scope when you replace GPUs.",
-            )}
-          </p>
-          {data.restricted && (
-            <p className="oc-muted">
-              {t("管理员设置的显卡范围会保留。", "The administrator's GPU scope is preserved.")}
+          {staleCount > 0 && (
+            <p className="oc-status-warn oc-row" style={{ justifyContent: "flex-start", gap: 7 }}>
+              <AlertTriangle size={15} />
+              {t(
+                `检测到 ${staleCount} 条配置仍绑定着其他机器或旧显卡的序列号（克隆盘 / 换卡常见情况），点击上方「重新绑定本机显卡」即可一键修复。`,
+                `Detected ${staleCount} record(s) still pinned to GPUs from another machine or replaced cards. Click "Rebind local GPUs" above to repair.`,
+              )}
             </p>
           )}
+          {data.binding_mode === "uuids" && (
+            <p className="oc-muted">
+              {t(
+                "当前按具体显卡序列号锁定；如需制作克隆盘分发或更换显卡，建议点击「更改授权范围」切换为「绑定全部显卡」或「按架构绑定」。",
+                "Currently pinned to exact GPU serial numbers. For cloned disks or card swaps, switch to 'Bind every GPU' or 'Bind by architecture'.",
+              )}
+            </p>
+          )}
+          {devices.length > 0 && (
+            <div className="oc-row" style={{ justifyContent: "flex-start", flexWrap: "wrap", gap: 6 }}>
+              {devices.map((d) => (
+                <span key={d.uuid} className={d.bound ? "oc-badge oc-badge-ready" : "oc-badge"}>
+                  GPU {d.index} · {(d.name || "GPU").replace(/^NVIDIA\s+|Tesla\s+/i, "")} ({memory(d.memory_total_mib)})
+                  {!d.bound ? t(" · 未授权", " · unbound") : ""}
+                </span>
+              ))}
+            </div>
+          )}
+          <p className="oc-muted">
+            {t(
+              "在「性能与能效」切换功耗模式；克隆系统盘或更换显卡后，可随时在此一键重新绑定本地设备。",
+              "Change power modes on the Performance page. Rebind local devices anytime after disk cloning or GPU replacement.",
+            )}
+          </p>
         </div>
       );
+    }
     if (data.stage === "authorizing")
       return (
         <div className="oc-spaced">
@@ -450,42 +557,59 @@ export function GPUControls({
           </>
         )}
         <div className="oc-spaced">
-          {data.passwordless_sudo ? (
-            <Action
-              disabled={busy || !data.bundled || !data.can_authorize || (mode === "uuids" && !picked.length)}
-              run={async () => {
-                await mutation("/api/gpu/control/authorize", {
-                  mode,
-                  uuids: mode === "uuids" ? picked : [],
-                  rebind: data.hardware_changed,
-                });
-                refresh();
-                refreshData();
-              }}
-              success={t("GPU 控制已授权并启用", "GPU controls authorized and enabled")}
-            >
-              {data.upgrade_required ? <RefreshCw /> : <ShieldCheck />}
-              {data.upgrade_required
-                ? t("更新 GPU 控制", "Update GPU controls")
-                : t("授权并启用", "Authorize and enable")}
-            </Action>
-          ) : (
-            <Button
-              type="button"
-              disabled={busy || !data.bundled || !data.can_authorize || (mode === "uuids" && !picked.length)}
-              onClick={() => {
-                setAuthError("");
-                setSudoPassword("");
-                setCustomUserOpen(data.user_in_sudo === false);
-                setAuthOpen(true);
-              }}
-            >
-              {data.upgrade_required ? <RefreshCw /> : <ShieldCheck />}
-              {data.upgrade_required
-                ? t("更新 GPU 控制", "Update GPU controls")
-                : t("授权并启用", "Authorize and enable")}
-            </Button>
-          )}
+          <div className="oc-actions">
+            {data.passwordless_sudo ? (
+              <Action
+                disabled={busy || !data.bundled || !data.can_authorize || (mode === "uuids" && !picked.length)}
+                run={async () => {
+                  await mutation("/api/gpu/control/authorize", {
+                    mode,
+                    uuids: mode === "uuids" ? picked : [],
+                    rebind: Boolean(data.hardware_changed || rebinding || data.stage === "ready"),
+                  });
+                  setRebinding(false);
+                  refresh();
+                  refreshData();
+                }}
+                success={t("显卡已重新绑定并完成授权", "GPUs rebound and authorized")}
+              >
+                {data.upgrade_required || rebinding ? <RefreshCw /> : <ShieldCheck />}
+                {data.upgrade_required
+                  ? t("更新 GPU 控制", "Update GPU controls")
+                  : rebinding || data.stage === "changed"
+                    ? t("重新绑定并授权", "Rebind and authorize")
+                    : t("授权并启用", "Authorize and enable")}
+              </Action>
+            ) : (
+              <Button
+                type="button"
+                disabled={busy || !data.bundled || !data.can_authorize || (mode === "uuids" && !picked.length)}
+                onClick={() => {
+                  setAuthError("");
+                  setSudoPassword("");
+                  setCustomUserOpen(data.user_in_sudo === false);
+                  setAuthOpen(true);
+                }}
+              >
+                {data.upgrade_required || rebinding ? <RefreshCw /> : <ShieldCheck />}
+                {data.upgrade_required
+                  ? t("更新 GPU 控制", "Update GPU controls")
+                  : rebinding || data.stage === "changed"
+                    ? t("重新绑定并授权", "Rebind and authorize")
+                    : t("授权并启用", "Authorize and enable")}
+              </Button>
+            )}
+            {rebinding && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => setRebinding(false)}
+              >
+                {t("取消", "Cancel")}
+              </Button>
+            )}
+          </div>
           <p className="oc-muted">{authorizationHint()}</p>
         </div>
       </div>

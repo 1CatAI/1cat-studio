@@ -46,7 +46,7 @@ def profile(tmp_path, monkeypatch):
         portable_gpu_binding=True,
     ).model_dump()
     db.put("profiles", value["id"], value)
-    monkeypatch.setattr(catalog, "capabilities", lambda *_: {})
+    monkeypatch.setattr(catalog, "capabilities", lambda *_, **__: {})
     return value
 
 

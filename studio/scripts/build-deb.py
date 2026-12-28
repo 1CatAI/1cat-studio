@@ -161,6 +161,72 @@ case "${1:-}" in
     echo "1Cat Studio GPU authorization updated (mode: ${MODE})."
     exit 0
     ;;
+  rebind-gpus)
+    shift
+    if [[ "$(id -u)" -ne 0 ]]; then
+      exec sudo "$0" rebind-gpus "$@"
+    fi
+    MODE="all"
+    if [[ "${1:-}" == "--mode" && -n "${2:-}" ]]; then
+      MODE="$2"
+      shift 2
+    fi
+    if [[ -f "$OPT_ROOT/scripts/configure-gpu-helper.py" ]]; then
+      PYTHONDONTWRITEBYTECODE=1 "$OPT_ROOT/env/bin/python" "$OPT_ROOT/scripts/configure-gpu-helper.py" --user onecat --mode "$MODE" --rebind || true
+    fi
+    runuser -u onecat -- env \
+      ONECAT_STUDIO_HOME=/var/lib/onecat-studio-data \
+      PYTHONPATH="$OPT_ROOT/studio/backend" \
+      "$OPT_ROOT/env/bin/python" -c "import json; from onecat.activation import rebind_profiles; print(json.dumps(rebind_profiles(apply=True, adapt_topology=True), ensure_ascii=False, indent=2))"
+    echo "1Cat Studio local GPUs rebound."
+    exit 0
+    ;;
+  factory-reset)
+    shift
+    if [[ "$(id -u)" -ne 0 ]]; then
+      exec sudo "$0" factory-reset "$@"
+    fi
+    OEM_FLAG=""
+    KEEP_PACK_FLAG=""
+    NO_RESTART=0
+    ASSUME_YES=0
+    for arg in "$@"; do
+      case "$arg" in
+        --oem) OEM_FLAG="--oem" ;;
+        --keep-pack-cache) KEEP_PACK_FLAG="--keep-pack-cache" ;;
+        --no-restart) NO_RESTART=1 ;;
+        --yes|-y) ASSUME_YES=1 ;;
+        *)
+          echo "Usage: sudo onecat-studio factory-reset [--oem] [--keep-pack-cache] [--no-restart] [--yes]" >&2
+          exit 2
+          ;;
+      esac
+    done
+    if [[ "$ASSUME_YES" -ne 1 ]]; then
+      echo "This will reset 1Cat Studio password, sessions, conversations, logs, and machine IDs."
+      echo "Downloaded models and installed runtimes will be PRESERVED."
+      read -r -p "Continue? [y/N] " CONFIRM
+      [[ "$CONFIRM" == "y" || "$CONFIRM" == "Y" ]] || exit 1
+    fi
+    if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+      systemctl stop onecat-studio.service || true
+    fi
+    runuser -u onecat -- env \
+      ONECAT_STUDIO_HOME=/var/lib/onecat-studio-data \
+      PYTHONPATH="$OPT_ROOT/studio/backend" \
+      "$OPT_ROOT/env/bin/python" -m onecat.factory_reset $OEM_FLAG $KEEP_PACK_FLAG
+    if [[ -n "$OEM_FLAG" ]]; then
+      rm -f /var/lib/onecat-studio/ledger.json /var/lib/onecat-studio/journal.json
+      if [[ -f "$OPT_ROOT/scripts/configure-gpu-helper.py" ]]; then
+        PYTHONDONTWRITEBYTECODE=1 "$OPT_ROOT/env/bin/python" "$OPT_ROOT/scripts/configure-gpu-helper.py" --user onecat --mode all --rebind || true
+      fi
+    fi
+    if [[ "$NO_RESTART" -ne 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+      systemctl start onecat-studio.service || true
+    fi
+    echo "1Cat Studio factory reset complete."
+    exit 0
+    ;;
   serve)
     shift
     exec "$OPT_ROOT/run" "$@"

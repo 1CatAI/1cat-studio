@@ -79,18 +79,45 @@ def choose(pool: list[dict], profile: dict, wanted: int) -> tuple[list[dict], li
     return chosen, notes
 
 
-def rebind_profiles(*, apply: bool = True) -> dict:
-    """Re-bind presets whose GPUs are gone. Idempotent; returns a report."""
-    from . import db
+def _adapt_tp_width(wanted: int, available_count: int) -> int:
+    """Pick the largest valid power-of-2 TP width <= min(wanted, available_count)."""
+    cap = max(1, min(wanted, available_count))
+    width = 1
+    while width * 2 <= cap:
+        width *= 2
+    return width
 
-    from . import gpu_setup
-    from .portable_gpu import remember_devices, replacement, apply_binding
 
-    devices = detected_gpus()
+def rebind_profiles(
+    *,
+    apply: bool = True,
+    adapt_topology: bool = False,
+    devices: list[dict] | None = None,
+    allowed_uuids: list[str] | None = None,
+) -> dict:
+    """Re-bind presets & creative services whose GPUs are gone. Idempotent; returns a report.
+
+    When `adapt_topology=True` (explicit operator rebind action), profiles cloned across
+    different GPU counts or VRAM tiers are also adapted to the best available local GPUs
+    instead of staying permanently blocked on absent UUIDs.
+    """
+    from . import db, gpu_setup
+    from .portable_gpu import (
+        apply_binding,
+        cleanup_stale_gpu_records,
+        rebind_creative_services,
+        remember_devices,
+        replacement,
+    )
+
+    devices = list(devices) if devices is not None else detected_gpus()
     if apply:
         remember_devices(devices)
-    present = {d["uuid"]: d for d in devices}
-    allowed, binding = authorized_uuids()
+    present = {d["uuid"]: d for d in devices if d.get("uuid")}
+    if allowed_uuids is not None:
+        allowed, binding = list(allowed_uuids), None
+    else:
+        allowed, binding = authorized_uuids()
     if allowed is None:
         pool = list(devices) if gpu_setup.stored_binding() is None else []
         authorized = False
@@ -104,6 +131,7 @@ def rebind_profiles(*, apply: bool = True) -> dict:
         "binding": binding,
         "usable_uuids": [d["uuid"] for d in pool],
         "profiles": [],
+        "creative_services": [],
         "warnings": [],
     }
     if not pool:
@@ -128,23 +156,31 @@ def rebind_profiles(*, apply: bool = True) -> dict:
             continue
         wanted = int(profile.get("tensor_parallel_size") or 0) or len(pool)
         wanted = max(1, wanted)
+        adapted_tp = False
         if missing:
             uuids = replacement(profile, devices, pool)
             chosen = [present[u] for u in uuids or []]
             notes = []
+            if not chosen and adapt_topology:
+                target_width = _adapt_tp_width(wanted, len(pool))
+                chosen, notes = choose(pool, profile, target_width)
+                adapted_tp = len(chosen) != wanted
         else:
-            chosen, notes = choose(pool, profile, wanted)
-        if len(chosen) != wanted:
+            target_width = _adapt_tp_width(wanted, len(pool)) if adapt_topology else wanted
+            chosen, notes = choose(pool, profile, target_width)
+            adapted_tp = len(chosen) != wanted
+        if not chosen or (not adapt_topology and len(chosen) != wanted):
             entry["action"] = "blocked"
             report["warnings"].append("%s: no compatible %d-GPU binding" % (profile.get("name"), wanted))
             report["profiles"].append(entry)
             continue
+        new_uuids = [d["uuid"] for d in chosen]
         entry.update(
             {
                 "action": "rebound",
                 "missing": len(missing),
                 "from": pinned,
-                "to": [d["uuid"] for d in chosen],
+                "to": new_uuids,
                 "tensor_parallel_size": {"from": profile.get("tensor_parallel_size"), "to": len(chosen)},
             }
         )
@@ -153,18 +189,38 @@ def rebind_profiles(*, apply: bool = True) -> dict:
             report["warnings"].extend("%s: %s" % (profile.get("name"), note) for note in notes)
         rebound += 1
         if apply:
-            apply_binding(profile, [d["uuid"] for d in chosen])
+            if adapted_tp:
+                updated = dict(profile)
+                updated["gpu_uuids"] = new_uuids
+                updated["tensor_parallel_size"] = len(chosen)
+                db.put("profiles", profile["id"], updated)
+                profile["gpu_uuids"] = new_uuids
+                profile["tensor_parallel_size"] = len(chosen)
+            else:
+                apply_binding(profile, new_uuids)
         report["profiles"].append(entry)
 
-    stale = [
-        record["id"]
-        for record in db.all_records("gpu_policies")
-        if record["id"] not in present
-    ]
+    creative_report = (
+        rebind_creative_services(devices, pool, apply=apply)
+        if pool
+        else {"rebound": 0, "kept": 0, "blocked": 0, "services": []}
+    )
+    report["creative_services"] = creative_report["services"]
+    report["creative_rebound"] = creative_report["rebound"]
+
     if apply:
-        for uuid in stale:
-            db.delete("gpu_policies", uuid)
-    report["stale_policies_removed"] = len(stale)
+        cleanup = cleanup_stale_gpu_records(set(present.keys()))
+    else:
+        cleanup = {
+            "stale_policies_removed": sum(
+                1 for r in db.all_records("gpu_policies") if r.get("id") not in present
+            ),
+            "stale_hardware_removed": sum(
+                1 for r in db.all_records("hardware") if r.get("id") not in present
+            ),
+            "restore_error_cleared": False,
+        }
+    report.update(cleanup)
     report["kept"] = kept
     report["rebound"] = rebound
     report["applied"] = apply

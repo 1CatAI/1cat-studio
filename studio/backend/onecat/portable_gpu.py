@@ -117,6 +117,112 @@ def rebind_profile(profile):
     return True
 
 
+def cleanup_stale_gpu_records(present_uuids: set[str]) -> dict:
+    """Remove persisted per-GPU power/clock policies and errors for GPUs absent on this host."""
+    if not present_uuids:
+        return {"stale_policies_removed": 0, "stale_hardware_removed": 0, "restore_error_cleared": False}
+    stale_policies = [
+        record["id"]
+        for record in db.all_records("gpu_policies")
+        if record.get("id") and record["id"] not in present_uuids
+    ]
+    for uuid in stale_policies:
+        db.delete("gpu_policies", uuid)
+    stale_hardware = [
+        record["id"]
+        for record in db.all_records("hardware")
+        if record.get("id") and record["id"] not in present_uuids
+    ]
+    for uuid in stale_hardware:
+        db.delete("hardware", uuid)
+    restore_error_cleared = False
+    if stale_policies and db.get("gpu_control", "restore_error"):
+        db.delete("gpu_control", "restore_error")
+        restore_error_cleared = True
+    return {
+        "stale_policies_removed": len(stale_policies),
+        "stale_hardware_removed": len(stale_hardware),
+        "restore_error_cleared": restore_error_cleared,
+    }
+
+
+def rebind_creative_services(devices: list[dict], pool: list[dict], *, apply: bool = True) -> dict:
+    """Re-bind local creative services (H3-Image / H3-Video / Z-Image) whose GPUs are gone."""
+    from .creative import h3_image, h3_video, presets
+
+    present = {d["uuid"]: d for d in devices if d.get("uuid")}
+    pool_by_uuid = {d["uuid"]: d for d in pool if d.get("uuid")}
+    v100_pool = [
+        d
+        for d in sorted(pool, key=lambda item: item.get("index", 0))
+        if "V100" in (d.get("name") or "") and (d.get("memory_total_mib") or 0) >= presets.V100_16G_MIN_MIB
+    ]
+    v100_32g_pool = [
+        d for d in v100_pool if (d.get("memory_total_mib") or 0) >= presets.V100_32G_MIN_MIB
+    ]
+
+    report = {"rebound": 0, "kept": 0, "blocked": 0, "services": []}
+    for svc in db.all_records("creative_services"):
+        if svc.get("kind") not in {"h3-local", "image-local"}:
+            continue
+        pinned = list(svc.get("gpu_uuids") or [])
+        missing = [u for u in pinned if u not in present]
+        if pinned and not missing:
+            report["kept"] += 1
+            report["services"].append({"id": svc["id"], "name": svc.get("name"), "action": "kept"})
+            continue
+
+        is_native_h3 = (
+            (svc.get("kind") == "image-local" and h3_image.is_checkpoint(svc.get("checkpoint")))
+            or (svc.get("kind") == "h3-local" and h3_video.is_checkpoint(svc.get("checkpoint")))
+        )
+        chosen: list[dict] = []
+        desired_low_vram: bool | None = None
+        if is_native_h3:
+            chosen = presets.select_default_native_h3_gpus(v100_pool)
+            if chosen:
+                try:
+                    requires_low = presets.validate_native_h3_gpus(chosen)
+                    desired_low_vram = (
+                        (bool(svc.get("low_vram")) or requires_low) if len(chosen) == 4 else False
+                    )
+                except ValueError:
+                    chosen = []
+        elif svc.get("kind") == "image-local":
+            if v100_32g_pool:
+                chosen = v100_32g_pool[:1]
+            elif v100_pool:
+                chosen = v100_pool[:1]
+            elif pool_by_uuid:
+                chosen = [sorted(pool, key=lambda item: item.get("index", 0))[0]]
+        else:
+            if len(v100_32g_pool) >= 4:
+                chosen = v100_32g_pool[:4]
+
+        if not chosen:
+            report["blocked"] += 1
+            report["services"].append({"id": svc["id"], "name": svc.get("name"), "action": "blocked"})
+            continue
+
+        new_uuids = [d["uuid"] for d in chosen]
+        if apply:
+            patch = {"gpu_uuids": new_uuids, "updated_at": time.time()}
+            if desired_low_vram is not None:
+                patch["low_vram"] = desired_low_vram
+            db.patch("creative_services", svc["id"], patch)
+        report["rebound"] += 1
+        report["services"].append(
+            {
+                "id": svc["id"],
+                "name": svc.get("name"),
+                "action": "rebound",
+                "from": pinned,
+                "to": new_uuids,
+            }
+        )
+    return report
+
+
 def rebind(*, wait_seconds: float = 0) -> list[str]:
     deadline = time.monotonic() + max(0, wait_seconds)
     while True:
@@ -128,7 +234,8 @@ def rebind(*, wait_seconds: float = 0) -> list[str]:
         time.sleep(min(1, remaining))
     if devices:
         remember_devices(devices)
-        present = {d.get("uuid") for d in devices}
+        present = {d.get("uuid") for d in devices if d.get("uuid")}
+        cleanup_stale_gpu_records(present)
         pool = None
         for profile in db.all_records("profiles"):
             if profile.get("gpu_uuids") and set(profile["gpu_uuids"]) <= present:
@@ -138,6 +245,10 @@ def rebind(*, wait_seconds: float = 0) -> list[str]:
             chosen = replacement(profile, devices, pool)
             if chosen:
                 apply_binding(profile, chosen)
+        if pool is None:
+            pool = _pool(devices)
+        if pool:
+            rebind_creative_services(devices, pool, apply=True)
     return uuids
 
 

@@ -2,13 +2,16 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
+  AlertTriangle,
   Check,
   Download,
   HardDrive,
+  LoaderCircle,
   Monitor,
   Moon,
   PackageOpen,
   RefreshCw,
+  RotateCcw,
   FileDown,
   Sparkles,
   Sun,
@@ -122,7 +125,36 @@ export function SettingsPage() {
     [restore, setRestore] = useState(""),
     [passwordOpen, setPasswordOpen] = useState(false),
     [oldPassword, setOldPassword] = useState(""),
-    [newPassword, setNewPassword] = useState("");
+    [newPassword, setNewPassword] = useState(""),
+    [resetOpen, setResetOpen] = useState(false),
+    [resetPassword, setResetPassword] = useState(""),
+    [resetClearPackCache, setResetClearPackCache] = useState(true),
+    [resetOemMode, setResetOemMode] = useState(false),
+    [resetBusy, setResetBusy] = useState(false),
+    [resetError, setResetError] = useState("");
+  const { data: resetPreview, refresh: refreshResetPreview } = useQuery<{
+    preserved: {
+      models_count: number;
+      creative_components_count: number;
+      runtimes_count: number;
+      model_directory: string;
+      pack_cache_directory: string;
+      pack_cache_entries: number;
+      pack_cache_bytes: number;
+    };
+    cleared: {
+      chat_threads_count: number;
+      api_keys_count: number;
+      agent_projects_count: number;
+      creative_runs_count: number;
+      requests_count: number;
+      gpu_policies_count: number;
+    };
+    running_models: string[];
+    blocking_jobs: string[];
+    gpu_binding_mode?: string | null;
+    gpu_pinned_to_uuids?: boolean;
+  }>(resetOpen ? "/api/system/factory-reset/preview" : null, 0);
   useEffect(() => { setSaved(undefined); }, [data]);
   useEffect(() => {
     let mounted = true;
@@ -436,7 +468,7 @@ export function SettingsPage() {
           </div>
         </>
       )}
-      <GPUControls showWhen="incomplete" />
+      <GPUControls />
       <div className="oc-panel" id="settings-data">
         <div className="oc-row oc-spaced" style={{ alignItems: "center", justifyContent: "space-between", marginTop: 0 }}>
           <div>
@@ -688,6 +720,222 @@ export function SettingsPage() {
           </Action>
         </details>
       </div>
+      <div className="oc-panel" id="settings-factory-reset">
+        <div className="oc-row" style={{ justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <h2>{t("恢复出厂设置（保留预装模型）", "Factory Reset (Keep Preloaded Models)")}</h2>
+            <p className="oc-muted" style={{ marginTop: 4 }}>
+              {t(
+                "清空管理员密码、API 密钥、测试对话、Agent 工作区、压测日志、显卡绑定与机器唯一 ID，回到全新开机激活引导；已下载的模型权重与运行环境将完整保留在模型库中，适合预装系统盘封装或整机移交。",
+                "Reset administrator password, API keys, chats, Agent workspaces, logs, GPU bindings, and install ID back to first-boot activation while preserving downloaded models and runtimes.",
+              )}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="destructive"
+            onClick={() => {
+              setResetPassword("");
+              setResetError("");
+              setResetClearPackCache(true);
+              setResetOemMode(false);
+              setResetOpen(true);
+              refreshResetPreview();
+            }}
+          >
+            <RotateCcw size={15} />
+            {t("恢复出厂设置", "Factory reset")}
+          </Button>
+        </div>
+      </div>
+      <Modal
+        open={resetOpen}
+        onOpenChange={(open) => {
+          if (resetBusy) return;
+          setResetOpen(open);
+          if (!open) {
+            setResetPassword("");
+            setResetError("");
+          }
+        }}
+        title={t("确认恢复出厂设置", "Confirm Factory Reset")}
+        description={t(
+          "执行后 Studio 会回到首次激活引导页，新用户可自行设置密码并直接使用模型库中的已下载模型。",
+          "Studio will return to the first-boot activation wizard. The next user sets their own password and can immediately use preloaded models.",
+        )}
+        footer={
+          <div className="oc-actions">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={resetBusy}
+              onClick={() => {
+                setResetOpen(false);
+                setResetPassword("");
+                setResetError("");
+              }}
+            >
+              {t("取消", "Cancel")}
+            </Button>
+            <Button
+              type="submit"
+              form="oc-factory-reset-form"
+              variant="destructive"
+              disabled={
+                resetBusy ||
+                !resetPassword ||
+                Boolean(resetPreview?.blocking_jobs?.length)
+              }
+            >
+              {resetBusy ? <LoaderCircle className="animate-spin" size={14} /> : <RotateCcw size={14} />}
+              {resetBusy ? t("正在重置…", "Resetting…") : t("确认恢复出厂设置", "Reset to factory state")}
+            </Button>
+          </div>
+        }
+      >
+        <form
+          id="oc-factory-reset-form"
+          className="oc-spaced"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (resetBusy || !resetPassword) return;
+            setResetBusy(true);
+            setResetError("");
+            try {
+              await mutation("/api/system/factory-reset", {
+                current_password: resetPassword,
+                clear_pack_cache: resetClearPackCache,
+                oem_mode: resetOemMode,
+              });
+              try {
+                for (const key of Object.keys(localStorage)) {
+                  if (key.startsWith("onecat")) localStorage.removeItem(key);
+                }
+                for (const key of Object.keys(sessionStorage)) {
+                  if (key.startsWith("onecat")) sessionStorage.removeItem(key);
+                }
+              } catch {
+                /* ignore storage restrictions */
+              }
+              toast.success(
+                t("已恢复出厂设置，正在进入开机激活引导…", "Factory reset complete; opening activation wizard…"),
+              );
+              window.location.href = "/";
+            } catch (err) {
+              setResetError(String((err as Error).message || err));
+            } finally {
+              setResetBusy(false);
+            }
+          }}
+        >
+          {resetPreview && (
+            <div className="oc-stack" style={{ gap: 10 }}>
+              <div className="oc-list-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
+                <strong style={{ color: "var(--status-good, #16a34a)" }}>
+                  {t("将完整保留", "Will be preserved")}
+                </strong>
+                <span className="oc-muted" style={{ fontSize: 13 }}>
+                  {t(
+                    `${resetPreview.preserved.models_count} 个已下载模型、${resetPreview.preserved.creative_components_count} 项创作权重组件、${resetPreview.preserved.runtimes_count} 个运行环境（1CatRT），模型目录 ${resetPreview.preserved.model_directory} 不受影响。`,
+                    `${resetPreview.preserved.models_count} downloaded model(s), ${resetPreview.preserved.creative_components_count} creative weight component(s), ${resetPreview.preserved.runtimes_count} validated runtime(s).`,
+                  )}
+                </span>
+              </div>
+              <div className="oc-list-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
+                <strong>{t("将彻底清空", "Will be cleared")}</strong>
+                <span className="oc-muted" style={{ fontSize: 13 }}>
+                  {t(
+                    `管理员密码与登录态、${resetPreview.cleared.api_keys_count} 个 API 密钥、${resetPreview.cleared.chat_threads_count} 条对话、${resetPreview.cleared.agent_projects_count} 个 Agent 工作区、${resetPreview.cleared.creative_runs_count} 条创作记录、${resetPreview.cleared.requests_count} 条推理日志、显卡策略与机器唯一 ID。`,
+                    `Admin password & sessions, ${resetPreview.cleared.api_keys_count} API key(s), ${resetPreview.cleared.chat_threads_count} chat(s), ${resetPreview.cleared.agent_projects_count} Agent project(s), ${resetPreview.cleared.creative_runs_count} creative run(s), ${resetPreview.cleared.requests_count} request log(s), GPU policies, and install ID.`,
+                  )}
+                </span>
+              </div>
+              {resetPreview.running_models.length > 0 && (
+                <p className="oc-status-warn oc-row" style={{ justifyContent: "flex-start", gap: 7, fontSize: 13 }}>
+                  <AlertTriangle size={15} />
+                  {t(
+                    `执行前将自动停止当前运行中的模型：${resetPreview.running_models.join("、")}。`,
+                    `Running models will be stopped automatically: ${resetPreview.running_models.join(", ")}.`,
+                  )}
+                </p>
+              )}
+              {resetPreview.gpu_pinned_to_uuids && (
+                <p className="oc-status-warn oc-row" style={{ justifyContent: "flex-start", gap: 7, fontSize: 13 }}>
+                  <AlertTriangle size={15} />
+                  {t(
+                    "提醒：当前 GPU 控制授权按具体显卡序列号锁定；如需克隆系统盘发给其他机器，请先在「GPU 控制 → 更改授权范围」中改为「绑定全部显卡」或「按架构绑定」。",
+                    "Note: GPU authorization is currently pinned to exact GPU UUIDs. For disk cloning, switch GPU scope to 'Bind every GPU' or 'By architecture' first.",
+                  )}
+                </p>
+              )}
+              {resetPreview.blocking_jobs.length > 0 && (
+                <p className="oc-status-warn" style={{ fontSize: 13 }}>
+                  {t(
+                    "当前有正在进行的模型下载或运行环境安装任务，请等待完成后再执行恢复出厂设置。",
+                    "Active model download or runtime installation detected. Wait for it to finish first.",
+                  )}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="oc-list-row" style={{ justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+            <div>
+              <strong style={{ fontSize: 13 }}>
+                {t("同时清理 .1cw 预打包缓存", "Also clear .1cw pack cache")}
+                {resetPreview?.preserved.pack_cache_bytes
+                  ? ` (${bytes(resetPreview.preserved.pack_cache_bytes)})`
+                  : ""}
+              </strong>
+              <p className="oc-muted" style={{ fontSize: 12, marginTop: 2 }}>
+                {t(
+                  "跨显卡型号/卡数分发克隆盘建议勾选；如全批次均为完全相同显卡拓扑（如统一 4×V100 32GB）可取消勾选以保留秒载加速。",
+                  "Recommended when cloning across different GPU topologies. Uncheck only for identical hardware batches.",
+                )}
+              </p>
+            </div>
+            <Switch
+              checked={resetClearPackCache}
+              disabled={resetBusy}
+              onCheckedChange={setResetClearPackCache}
+            />
+          </div>
+
+          <div className="oc-list-row" style={{ justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+            <div>
+              <strong style={{ fontSize: 13 }}>
+                {t("OEM 克隆盘模式（不预绑定本机 GPU 序列号）", "OEM clone mode (leave profiles unbound to host GPUs)")}
+              </strong>
+              <p className="oc-muted" style={{ fontSize: 12, marginTop: 2 }}>
+                {t(
+                  "勾选后不向模型配置写入当前机器的显卡序列号，克隆到目标机器首次开机时自动按目标显卡拓扑生成最佳配置。",
+                  "Skip binding model profiles to this host's GPU UUIDs so target machines auto-configure on first boot.",
+                )}
+              </p>
+            </div>
+            <Switch
+              checked={resetOemMode}
+              disabled={resetBusy}
+              onCheckedChange={setResetOemMode}
+            />
+          </div>
+
+          <Field
+            label={t("输入当前管理员密码以确认", "Enter current administrator password to confirm")}
+          >
+            <Input
+              type="password"
+              autoComplete="current-password"
+              placeholder={t("输入当前 Studio 登录密码", "Current Studio password")}
+              value={resetPassword}
+              onChange={(e) => setResetPassword(e.target.value)}
+              disabled={resetBusy}
+              required
+            />
+          </Field>
+          <ErrorNotice error={resetError} />
+        </form>
+      </Modal>
       <Modal
         open={!!deleteTarget}
         onOpenChange={(open) => {

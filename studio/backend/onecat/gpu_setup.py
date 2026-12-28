@@ -113,7 +113,24 @@ def status():
     latest = jobs[0] if jobs else None
     pending = latest if latest and latest["state"] not in TERMINAL else None
     stored = stored_binding()
-    absent = [u for u in pinned_uuids(stored) if u not in {d["uuid"] for d in devices}]
+    present_uuids = {d["uuid"] for d in devices}
+    absent = [u for u in pinned_uuids(stored) if u not in present_uuids]
+    stale_profile_count = sum(
+        1
+        for p in db.all_records("profiles")
+        if p.get("gpu_uuids") and any(u not in present_uuids for u in p["gpu_uuids"])
+    ) if present_uuids else 0
+    stale_creative_count = sum(
+        1
+        for s in db.all_records("creative_services")
+        if s.get("kind") in {"h3-local", "image-local"}
+        and s.get("gpu_uuids")
+        and any(u not in present_uuids for u in s["gpu_uuids"])
+    ) if present_uuids else 0
+    stale_policy_count = sum(
+        1 for p in db.all_records("gpu_policies") if p.get("id") and p["id"] not in present_uuids
+    ) if present_uuids else 0
+    stale_binding_count = stale_profile_count + stale_creative_count + stale_policy_count
     available = bool(helper.get("available")) and helper.get("protocol", 0) >= HELPER_PROTOCOL
     upgrade_required = bool(helper.get("available")) and helper.get("protocol", 0) < HELPER_PROTOCOL
     bundled = installer().is_file()
@@ -140,6 +157,10 @@ def status():
         or (stored.get("mode") if isinstance(stored, dict) else "uuids" if stored else None),
         "missing_gpu_count": len(absent),
         "hardware_changed": bool(absent),
+        "stale_profile_count": stale_profile_count,
+        "stale_creative_count": stale_creative_count,
+        "stale_policy_count": stale_policy_count,
+        "stale_binding_count": stale_binding_count,
         "can_authorize": can_authorize,
         "service_user": getpass.getuser(),
         "user_in_sudo": user_in_sudo,
@@ -272,8 +293,18 @@ def configure(job: Job):
             )
         if checked.get("protocol", 0) < HELPER_PROTOCOL:
             raise ValueError("GPU 控制组件更新未完成，请重试 / GPU component update did not complete; retry")
+        from .activation import rebind_profiles
         from .gpu_control import reconcile_saved
 
+        try:
+            rebind_profiles(
+                apply=True,
+                adapt_topology=True,
+                devices=[d for d in gpu.snapshot().get("gpus", []) if d.get("uuid")],
+                allowed_uuids=list(checked.get("allowed_uuids") or []),
+            )
+        except Exception:
+            pass
         reconcile_saved()
         return {"available": True, "allowed_uuids": checked.get("allowed_uuids", [])}
     finally:
@@ -476,7 +507,17 @@ def authorize_with_sudo(payload: dict) -> dict:
         )
     if checked.get("protocol", 0) < HELPER_PROTOCOL:
         raise ValueError("GPU 控制组件更新未完成，请重试 / GPU component update did not complete; retry")
+    from .activation import rebind_profiles
     from .gpu_control import reconcile_saved
 
+    try:
+        rebind_profiles(
+            apply=True,
+            adapt_topology=True,
+            devices=[d for d in gpu.snapshot().get("gpus", []) if d.get("uuid")],
+            allowed_uuids=list(checked.get("allowed_uuids") or []),
+        )
+    except Exception:
+        pass
     reconcile_saved()
     return status()

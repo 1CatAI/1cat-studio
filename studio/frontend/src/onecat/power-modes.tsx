@@ -10,6 +10,7 @@ import {
 	ChevronDown,
 	Cpu,
 	Eraser,
+	RefreshCw,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/onecat/ui";
@@ -165,10 +166,25 @@ export function PowerModes() {
 	const [scopeOpen, setScopeOpen] = useState(false);
 	const [taskOpen, setTaskOpen] = useState(false);
 	const [vramOpen, setVramOpen] = useState(false);
+	const [rebindOpen, setRebindOpen] = useState(false);
 	const scopeTrigger = useRef<HTMLButtonElement>(null);
 	const manualTrigger = useRef<HTMLButtonElement>(null);
 	const vramTrigger = useRef<HTMLButtonElement>(null);
+	const rebindTrigger = useRef<HTMLButtonElement>(null);
 	const taskTrigger = useRef<HTMLButtonElement>(null);
+	const { data: gpuControl } = useQuery<{
+		stale_binding_count?: number;
+		hardware_changed?: boolean;
+		gpu_count?: number;
+		allowed_gpu_count?: number;
+	}>("/api/gpu/control", 6000);
+	const gpuNeedsRebind = Boolean(
+		gpuControl &&
+			((gpuControl.stale_binding_count ?? 0) > 0 ||
+				gpuControl.hardware_changed ||
+				((gpuControl.gpu_count ?? 0) > 0 &&
+					(gpuControl.allowed_gpu_count ?? 0) < (gpuControl.gpu_count ?? 0))),
+	);
 	function openTask(event: React.MouseEvent<HTMLButtonElement>) {
 		taskTrigger.current = event.currentTarget;
 		setTaskOpen(true);
@@ -449,6 +465,17 @@ export function PowerModes() {
 						</span>
 					</div>
 					<div className="oc-power-status-actions">
+                    <Button
+                      ref={rebindTrigger}
+                      variant={gpuNeedsRebind ? "outline" : "ghost"}
+                      onClick={() => setRebindOpen(true)}
+                    >
+                      <RefreshCw size={15} />
+                      {t("重新绑定显卡", "Rebind GPUs")}
+                      {gpuNeedsRebind && (
+                        <span className="oc-vram-alert-dot" title={t("检测到显卡变更或旧设备绑定", "GPU binding mismatch detected")} />
+                      )}
+                    </Button>
                     <Button
                       ref={vramTrigger}
                       variant={externalDevices.length ? "outline" : "ghost"}
@@ -757,6 +784,18 @@ export function PowerModes() {
 				gpuUuids={scope === "custom" && selected.length ? selected : undefined}
 				returnFocusRef={vramTrigger}
 			/>
+			<Modal
+				open={rebindOpen}
+				returnFocusRef={rebindTrigger}
+				onOpenChange={setRebindOpen}
+				title={t("重新绑定显卡", "Rebind local GPUs")}
+				description={t(
+					"克隆系统盘或更换显卡后，可在此一键重新绑定本机设备并刷新授权范围。",
+					"After cloning a disk or swapping GPUs, rebind local devices and refresh authorization scope here.",
+				)}
+			>
+				<GPUControls compact />
+			</Modal>
           </section>
           <LiveGPUs changes={data?.recent_changes || []} devices={devices} pending={waiting ? {mode: waiting.mode, uuids: pendingTargets} : undefined}/>
         </div>

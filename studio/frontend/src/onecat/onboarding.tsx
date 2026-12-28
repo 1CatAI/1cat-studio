@@ -60,6 +60,7 @@ type OnboardingProbe = {
   };
   has_runtime: boolean;
   has_models: boolean;
+  models_count?: number;
   matched_models_count: number;
   recommended_models: ProbeModel[];
 };
@@ -862,7 +863,7 @@ export function OnboardingExperience({
 
   useEffect(() => {
     if (probe?.has_models) {
-      setDestination("/chat");
+      setDestination("/models");
     }
   }, [probe?.has_models]);
 
@@ -1037,6 +1038,13 @@ export function OnboardingExperience({
           locale,
           restore_model_on_boot: restoreOnBoot,
         });
+      }
+      if (destination === "/models" && probe?.has_models) {
+        try {
+          sessionStorage.setItem("onecat:models-tab", JSON.stringify("local"));
+        } catch {
+          /* ignore */
+        }
       }
 
       if (!motionEnabled) {
@@ -1416,7 +1424,12 @@ export function OnboardingExperience({
               >
                 <h2>{t("一切就绪", "You're All Set")}</h2>
                 <p className="oc-ob-lead">
-                  {t("选择首个入口，开始你的本地 AI 体验", "Choose where to begin")}
+                  {probe?.has_models
+                    ? t(
+                        `已检测到 ${probe.models_count || ""} 款预装模型${probe.has_runtime ? "与原生运行环境" : ""}，进入模型库即可一键加载使用`,
+                        `${probe.models_count || ""} preloaded model(s) ready — open Models to load right away`,
+                      )
+                    : t("选择首个入口，开始你的本地 AI 体验", "Choose where to begin")}
                 </p>
                 <div className="oc-ob-choice-row" role="radiogroup" aria-label={t("首屏入口", "Destination")}>
                   <button

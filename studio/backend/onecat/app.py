@@ -542,6 +542,7 @@ def create_app() -> FastAPI:
             },
             "has_runtime": any(r.get("validated") for r in db.all_records("runtimes")),
             "has_models": bool(db.all_records("models")),
+            "models_count": len(db.all_records("models")),
             "matched_models_count": matched_count,
             "recommended_models": recommended,
         }
@@ -704,11 +705,13 @@ def create_app() -> FastAPI:
         return queue(payload.get("gpu_uuids", (state.get("profile") or {}).get("gpu_uuids", [])), mode=str(payload.get("id", "")))
 
     @admin.post("/gpu/activate")
-    def activate_machine_gpus():
-        # Re-bind presets that were delivered bound to another machine's cards.
+    def activate_machine_gpus(payload: dict | None = None):
+        # Re-bind presets & creative services that were delivered bound to another machine's cards.
         from .activation import rebind_profiles
 
-        return rebind_profiles()
+        body = payload or {}
+        adapt_topology = bool(body.get("adapt_topology", True))
+        return rebind_profiles(apply=True, adapt_topology=adapt_topology)
 
     @admin.get("/gpu/vram")
     def gpu_vram(gpu_uuids: Annotated[list[str] | None, Query()] = None):
@@ -739,7 +742,7 @@ def create_app() -> FastAPI:
         from .gpu_setup import binding_request, status
 
         current = status()
-        if current["available"]:
+        if current["available"] and not (payload or {}).get("rebind"):
             return {"available": True}
         if not current["bundled"] or not current["gpu_count"]:
             raise ValueError("GPU 控制组件或 NVIDIA GPU 不可用 / GPU component or NVIDIA GPUs unavailable")
@@ -2279,6 +2282,32 @@ def create_app() -> FastAPI:
         from .maintenance import restore_backup as restore
 
         return restore(str(payload.get("path", "")))
+
+    @admin.get("/system/factory-reset/preview")
+    def factory_reset_preview():
+        from . import factory_reset
+
+        return factory_reset.preview()
+
+    @admin.post("/system/factory-reset")
+    def run_factory_reset(payload: dict, response: Response):
+        from . import factory_reset
+        from .passwords import verify_password
+
+        body = payload or {}
+        password = str(body.get("current_password") or "")
+        admin_rec = db.get("auth", "admin")
+        if not admin_rec or not verify_password(password, admin_rec["salt"], admin_rec["hash"]):
+            raise HTTPException(401, "当前管理员密码错误 / Incorrect administrator password")
+        clear_pack_cache = bool(body.get("clear_pack_cache", True))
+        oem_mode = bool(body.get("oem_mode", False))
+        result = factory_reset.execute(
+            clear_pack_cache=clear_pack_cache,
+            oem_mode=oem_mode,
+            stop_running=True,
+        )
+        response.delete_cookie(auth.COOKIE)
+        return result
 
     app.include_router(admin)
 
