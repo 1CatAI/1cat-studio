@@ -267,24 +267,46 @@ def instance(identity: str) -> dict:
     if (
         result.get("pid")
         and not same_process(result["pid"], result.get("process_created"))
-        and result.get("state") not in {"stopped", "failed"}
+        and result.get("state") not in {"stopped", "failed", "stopping"}
     ):
-        result = db.patch(
-            "creative_instances",
-            identity,
-            {"state": "failed", "error": "Creative service process exited; load it again"},
-        )
-        try:
-            from .. import crash_reporter
+        transitioned = None
+        with db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT data FROM records WHERE bucket='creative_instances' AND id=?",
+                (identity,),
+            ).fetchone()
+            if row:
+                current = json.loads(row[0])
+                if (
+                    current.get("pid") == result.get("pid")
+                    and current.get("process_created") == result.get("process_created")
+                    and current.get("state") not in {"stopped", "failed", "stopping"}
+                ):
+                    current.update(
+                        state="failed",
+                        error="Creative service process exited; load it again",
+                    )
+                    conn.execute(
+                        "UPDATE records SET data=?,updated=? WHERE bucket='creative_instances' AND id=?",
+                        (json.dumps(current), time.time(), identity),
+                    )
+                    transitioned = current
+        if transitioned is not None:
+            result = transitioned
+            try:
+                from .. import crash_reporter
 
-            crash_reporter.report_creative_failure(
-                event_type="creative_runtime_crash",
-                service=db.get("creative_services", identity),
-                error="Creative service process exited unexpectedly",
-                logfile=state_root() / "logs" / f"creative-{identity}.log",
-            )
-        except Exception:
-            pass
+                crash_reporter.report_creative_failure(
+                    event_type="creative_runtime_crash",
+                    service=db.get("creative_services", identity),
+                    error="Creative service process exited unexpectedly",
+                    logfile=state_root() / "logs" / f"creative-{identity}.log",
+                )
+            except Exception:
+                pass
+        else:
+            result = db.get("creative_instances", identity, {"state": "stopped"})
     return result
 
 
@@ -534,7 +556,7 @@ def check(record: dict) -> dict:
 
 
 def stop_owned(identity: str):
-    status = instance(identity)
+    status = db.get("creative_instances", identity, {"state": "stopped"})
     pid = status.get("pid")
     if same_process(pid, status.get("process_created")):
         proc = psutil.Process(pid)
@@ -542,7 +564,11 @@ def stop_owned(identity: str):
         if command != status.get("argv") or os.getpgid(pid) != pid:
             raise ValueError("Process identity changed; refusing to stop an unrelated service")
     tracked = processes(status)
-    db.patch("creative_instances", identity, {"owned_processes": tracked})
+    db.patch(
+        "creative_instances",
+        identity,
+        {"state": "stopping", "phase": "stopping", "owned_processes": tracked},
+    )
     for child, created in tracked.items():
         if same_process(child, created):
             with contextlib.suppress(ProcessLookupError):

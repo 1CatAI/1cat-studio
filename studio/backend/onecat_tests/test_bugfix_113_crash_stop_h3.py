@@ -310,3 +310,80 @@ def test_bug03_legacy_h3_service_with_1catrt_rejected_before_popen(tmp_path, mon
                 gpu_uuids=["GPU-0", "GPU-1", "GPU-2", "GPU-3"],
             )
         )
+
+
+def test_bug02_creative_stop_owned_and_instance_skip_stopping_crash(tmp_path, monkeypatch):
+    monkeypatch.setenv("ONECAT_STUDIO_HOME", str(tmp_path))
+    (tmp_path / "logs").mkdir(parents=True, exist_ok=True)
+
+    sid = "svc-h3-video-stop-race"
+    db.put("creative_services", sid, {"id": sid, "name": "H3 Video", "kind": "h3-local", "checkpoint": "h3-video-int8"})
+    db.put(
+        "creative_instances",
+        sid,
+        {
+            "state": "stopping",
+            "phase": "stopping",
+            "pid": 888888,
+            "process_created": 555.0,
+            "argv": ["/opt/onecat", "video-serve"],
+        },
+    )
+
+    reported = []
+    monkeypatch.setattr(crash_reporter, "report_creative_failure", lambda **kw: reported.append(kw))
+    monkeypatch.setattr(services, "same_process", lambda pid, created: False)
+
+    # 1. instance() with state == "stopping" must NOT overwrite to failed or report crash
+    inst = services.instance(sid)
+    assert inst["state"] == "stopping"
+    assert not reported
+
+    # 2. stop_owned() must persist state="stopping" + owned_processes BEFORE sending SIGTERM
+    db.put(
+        "creative_instances",
+        sid,
+        {
+            "state": "ready",
+            "phase": "ready",
+            "pid": 888889,
+            "process_created": 556.0,
+            "argv": ["/opt/onecat", "video-serve"],
+        },
+    )
+    alive = [True]
+    seen_before_kill = []
+
+    class FakeProc:
+        def cmdline(self):
+            return ["/opt/onecat", "video-serve"]
+
+    def fake_kill(pid, sig):
+        if sig == signal.SIGTERM:
+            cur = db.get("creative_instances", sid)
+            seen_before_kill.append((cur.get("state"), dict(cur.get("owned_processes") or {})))
+            alive[0] = False
+
+    monkeypatch.setattr(services, "same_process", lambda pid, created: alive[0])
+    monkeypatch.setattr(services.psutil, "Process", lambda pid: FakeProc())
+    monkeypatch.setattr(services.os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(services, "processes", lambda st: {888889: 556.0})
+    monkeypatch.setattr(services.os, "kill", fake_kill)
+    monkeypatch.setattr(services.gpu, "snapshot", lambda: {"gpus": []})
+
+    services.stop_owned(sid)
+    assert seen_before_kill == [("stopping", {"888889": 556.0})]
+    assert db.get("creative_instances", sid)["state"] == "stopped"
+    assert not reported
+
+    # 3. Genuine unexpected creative crash (state == "ready") MUST still fail & report
+    db.put(
+        "creative_instances",
+        sid,
+        {"state": "ready", "phase": "ready", "pid": 888890, "process_created": 557.0},
+    )
+    monkeypatch.setattr(services, "same_process", lambda pid, created: False)
+    crashed = services.instance(sid)
+    assert crashed["state"] == "failed"
+    assert len(reported) == 1
+    assert reported[0]["event_type"] == "creative_runtime_crash"
